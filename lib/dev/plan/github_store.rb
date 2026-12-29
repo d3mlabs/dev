@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "json"
+require "time"
 require_relative "body"
 require_relative "closure"
 require_relative "command_line"
@@ -9,6 +10,7 @@ require_relative "issue_ref"
 require_relative "node"
 require_relative "plan"
 require_relative "pull_request"
+require_relative "read_meter"
 require_relative "store"
 require_relative "workflows_patch"
 
@@ -25,6 +27,12 @@ module Dev
     # one, else a merged one, else an open one; a closed, unmerged PR is no
     # mark. A closed issue with no state reason (GitHub's older closures)
     # reads as completed; a duplicate as not planned.
+    #
+    # Every query asks `rateLimit { cost remaining resetAt }` beside what
+    # it reads and records the answer on the read meter (plans#136): what
+    # the query cost against the login's hour, what is left, and when the
+    # hour resets — the number a driver's `budget` says per pass, and the
+    # reset a rate-limited read is held to.
     class GitHubStore < Store
       extend T::Sig
 
@@ -43,6 +51,9 @@ module Dev
       RATE_LIMITED_TEXT = "API rate limit exceeded"
       # Seconds a rate-limited read is held when the reset cannot be read.
       RATE_LIMIT_FALLBACK = 60
+      # What every query asks beside its read: the points it cost, the
+      # points left in the hour, and when the hour resets.
+      RATE_LIMIT_FIELDS = "rateLimit { cost remaining resetAt }"
 
       NODE_FIELDS = T.let(<<~GRAPHQL.freeze, String)
         fragment NodeFields on Issue {
@@ -67,6 +78,7 @@ module Dev
 
       PLAN_QUERY = T.let(<<~GRAPHQL.freeze, String)
         query($owner: String!, $name: String!, $number: Int!) {
+          #{RATE_LIMIT_FIELDS}
           repository(owner: $owner, name: $name) {
             issue(number: $number) {
               ...NodeFields
@@ -79,6 +91,7 @@ module Dev
 
       OPEN_PLANS_QUERY = T.let(<<~GRAPHQL.freeze, String)
         query($owner: String!, $name: String!, $after: String) {
+          #{RATE_LIMIT_FIELDS}
           repository(owner: $owner, name: $name) {
             issues(states: OPEN, first: #{PAGE}, after: $after, orderBy: { field: CREATED_AT, direction: ASC }) {
               pageInfo { hasNextPage endCursor }
@@ -89,10 +102,14 @@ module Dev
       GRAPHQL
 
       # @param executor [CommandLine] the CLI boundary (injectable for tests)
-      sig { params(executor: CommandLine).void }
-      def initialize(executor: CommandLine.new)
+      # @param meter [ReadMeter] where every query's `rateLimit` answer is
+      #   recorded — the driver's, shared so it reads what its pass cost;
+      #   a one-shot read's own otherwise
+      sig { params(executor: CommandLine, meter: ReadMeter).void }
+      def initialize(executor: CommandLine.new, meter: ReadMeter.new)
         super()
         @executor = executor
+        @meter = meter
       end
 
       sig { override.params(ref: IssueRef).returns(Plan) }
@@ -134,22 +151,40 @@ module Dev
 
       private
 
-      # Run one query; the `data` object back.
+      # Run one query; its `rateLimit` answer onto the meter, the `data`
+      # object back.
       #
       # @param query [String]
       # @param variables [Hash]
       # @return [Hash]
       # @raise [Store::UnreadableError] a NOT_FOUND or FORBIDDEN error
-      # @raise [Error] any other gh failure
+      # @raise [Store::RateLimitedError] the hour's budget spent
+      # @raise [Error] any other gh failure, or an answer without its `rateLimit`
       sig { params(query: String, variables: T::Hash[String, T.untyped]).returns(T::Hash[String, T.untyped]) }
       def graphql(query, variables)
         payload = JSON.generate({ "query" => query, "variables" => variables })
         out, err, ok = @executor.capture("gh", "api", "graphql", "--input", "-", stdin: payload)
         refuse(out, err) unless ok
 
-        parse(out).fetch("data")
-      rescue KeyError => e
+        data = parse(out).fetch("data")
+        meter(data.fetch("rateLimit"))
+        data
+      rescue KeyError, TypeError, ArgumentError => e
         raise Error, "unexpected gh api response: #{e.message}"
+      end
+
+      # Record what the query cost, as its own answer says.
+      #
+      # @param rate_limit [Hash] the answer's `rateLimit` object
+      # @return [void]
+      # @raise [KeyError, TypeError, ArgumentError] a block of another shape
+      sig { params(rate_limit: T::Hash[String, T.untyped]).void }
+      def meter(rate_limit)
+        @meter.record(
+          cost: Integer(rate_limit.fetch("cost")),
+          remaining: Integer(rate_limit.fetch("remaining")),
+          resets_at: Time.iso8601(rate_limit.fetch("resetAt").to_s).utc,
+        )
       end
 
       # Name a failed call: a missing or unauthenticated gh, an issue the
@@ -175,13 +210,18 @@ module Dev
         raise Error, "gh api graphql failed: #{said}"
       end
 
-      # When GraphQL's budget is whole again, as the REST `rate_limit`
-      # resource says — a read that costs no GraphQL point; a minute
-      # from now when it cannot be read either.
+      # When GraphQL's budget is whole again: as the last query's own
+      # answer said, when one has been seen — exact, and already paid
+      # for — else as the REST `rate_limit` resource says, a read that
+      # costs no GraphQL point but lags the truth by minutes; a minute
+      # from now when that cannot be read either.
       #
       # @return [Time]
       sig { returns(Time) }
       def rate_limit_reset
+        metered = @meter.budget
+        return metered.resets_at unless metered.nil?
+
         out, _err, ok = @executor.capture("gh", "api", "rate_limit")
         reset = ok ? JSON.parse(out).dig("resources", "graphql", "reset") : nil
         reset.is_a?(Integer) ? Time.at(reset).utc : Time.now + RATE_LIMIT_FALLBACK

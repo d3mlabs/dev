@@ -11,6 +11,7 @@ require_relative "graph_reader"
 require_relative "issue_ref"
 require_relative "node"
 require_relative "reach"
+require_relative "read_meter"
 require_relative "run"
 require_relative "state"
 
@@ -49,6 +50,13 @@ module Dev
     # finishes and is reaped as today. The loop goes on while the flag
     # holds, and the pass after it lifts dispatches. The flag is said on
     # the stream as a `pause` event when its value changes.
+    #
+    # Each pass says what it cost (plans#136): the read meter the store
+    # records every query's `rateLimit` answer on is reset as the pass
+    # starts and read as it ends, and the `budget` event carries the
+    # pass's points, what is left of the hour and when it resets — once
+    # per pass, never per query. A meter nothing writes into — a store
+    # that meters nothing — says no budget.
     class Orchestrator
       extend T::Sig
 
@@ -193,6 +201,9 @@ module Dev
       # @param attended [Boolean] whether a watcher with a screen sits over
       #   the driver — one that can end it: an attended driver idles at a
       #   lull while a member is open, an unattended one ends there
+      # @param meter [ReadMeter] the meter the store records each query's
+      #   cost on — the same instance, so a pass reads what its walk cost;
+      #   one nothing writes into says no budget
       sig do
         params(
           graph_reader: GraphReader,
@@ -210,10 +221,12 @@ module Dev
           sleeper: Sleeper,
           paused: Paused,
           attended: T::Boolean,
+          meter: ReadMeter,
         ).void
       end
       def initialize(graph_reader:, executor:, listener:, requester:, runner:, watch_tick:, reach: false, model: nil, dry: false,
-        driver_run: nil, driver_runner: nil, clock: DEFAULT_CLOCK, sleeper: DEFAULT_SLEEPER, paused: DEFAULT_PAUSED, attended: false)
+        driver_run: nil, driver_runner: nil, clock: DEFAULT_CLOCK, sleeper: DEFAULT_SLEEPER, paused: DEFAULT_PAUSED, attended: false,
+        meter: ReadMeter.new)
         @graph_reader = graph_reader
         @executor = executor
         @listener = listener
@@ -229,6 +242,7 @@ module Dev
         @sleeper = sleeper
         @paused = paused
         @attended = attended
+        @meter = meter
         # The flag as the stream last heard it — not a fact of the build
         # (each pass reads the flag itself) but the stream's economy: the
         # `pause` event is said when the value changes, and a driver is
@@ -255,11 +269,11 @@ module Dev
 
       # One pass: read, derive, report, start what is ready — nothing
       # while the driver is paused (dev#1225) — then report what was
-      # started as its run now is. The first report is what `dry` prints
-      # and what the refusals read; the second is the stream's last word
-      # on a dispatched node until the next pass — `running` or `queued`,
-      # as the executor answered, never the `ready` it was started from
-      # (dev#1162).
+      # started as its run now is, and say what the pass cost. The first
+      # report is what `dry` prints and what the refusals read; the
+      # second is the stream's last word on a dispatched node until the
+      # next pass — `running` or `queued`, as the executor answered,
+      # never the `ready` it was started from (dev#1162).
       #
       # @param plan [IssueRef] the ref the build stands on
       # @return [Pass]
@@ -267,6 +281,7 @@ module Dev
       # @raise [Store::UnreadableError] when the ref itself cannot be read
       sig { params(plan: IssueRef).returns(Pass) }
       def reconcile(plan)
+        @meter.reset
         reach = @graph_reader.reach(plan)
         runs, derivation = derive(reach)
         derived = derivation.call
@@ -278,6 +293,7 @@ module Dev
         ready = paused ? [] : scheduled(reach).select { |ref| startable?(ref, derived, runs) }
         started = ready.to_h { |ref| [ref, start(reach, ref)] }
         report_started(reach, runs, started.transform_values(&:last).compact)
+        say_budget(reach)
         Pass.new(reach: reach, derived: derived, runs: runs, members: members, dispatched: started.values.map(&:first), paused: paused)
       end
 
@@ -387,6 +403,19 @@ module Dev
 
         @said_paused = paused
         emit(BuildEvent::Paused.new(plan: reach.scope, paused: paused))
+      end
+
+      # What the pass cost, as the meter tallied its reads: said once,
+      # after the pass's states; nothing when no read was metered.
+      #
+      # @param reach [Reach]
+      # @return [void]
+      sig { params(reach: Reach).void }
+      def say_budget(reach)
+        budget = @meter.budget
+        return if budget.nil?
+
+        emit(BuildEvent::Budget.new(plan: reach.scope, budget: budget))
       end
 
       # One pass — or, when GitHub refuses the read for its budget, the

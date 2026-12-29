@@ -465,6 +465,50 @@ class Dev::Plan::BoardTest < Minitest::Test
     lines(errored, Dev::Plan::Board.new, status: Status::Finished).fetch(-2) == "tally — built: demo#10 — error: gh api graphql failed: 502"
   end
 
+  # plans#136: the footer carries what the own driver's last pass cost
+  # against the hour, from its last `budget` event, after where the
+  # driver is; a tally or an abandoned driver is the footer whole.
+  test "the footer shows the budget from the last `budget` event — #{label} (plans#136)" do
+    Given "the board's own driver said two budgets; the second stands"
+    resets_at = Time.utc(2026, 12, 29, 16, 34, 7)
+    budget = lambda do |cost, remaining|
+      { "schema" => "dev-plan-build/1", "event" => "budget", "plan" => "#{PLANS}#1", "cost" => cost, "remaining" => remaining, "resets_at" => "2026-12-29T16:34:07Z" }
+    end
+    tree = Dev::Plan::BoardState.new
+    tree.apply(budget.call(131, 4251), own: true)
+    tree.apply(budget.call(31, 4120), own: true)
+    later.each { |event, own| tree.apply(event, own: own) }
+    caption = "budget 4,120 left · this pass 31 · resets #{resets_at.getlocal.strftime("%H:%M")}"
+
+    Expect "the footer whole on a screen wide enough for it; a narrower one cuts it as any line"
+    tree.budget.fetch("cost") == 31
+    lines(tree, Dev::Plan::Board.new, status: status, paused: paused, width: 140).fetch(-2) == footer.call(caption)
+
+    Where
+    label | later | status | paused | footer
+    "driving" | [] | Status::Running | false | ->(caption) { "driving · #{caption}" }
+    "paused" | [] | Status::Running | true | ->(caption) { "paused — nothing dispatched until b · #{caption}" }
+    "holding for the reset" | [[{ "schema" => "dev-plan-build/1", "event" => "wait", "plan" => "#{PLANS}#1", "until" => "2026-12-29T16:34:07Z", "reason" => "gh: API rate limit exceeded" }, true]] | Status::Running | false | ->(caption) { "waiting until 2026-12-29T16:34:07Z — gh: API rate limit exceeded · #{caption}" }
+    "at a lull" | [[{ "schema" => "dev-plan-build/1", "event" => "state", "ref" => "#{REPO}#10", "plan" => "#{PLANS}#1", "title" => "Base", "state" => "built", "glyph" => "🛠️", "reason" => nil, "pr" => nil, "pull_request" => nil, "run" => nil, "external" => false, "sub_plan" => false, "nodes" => 0 }, true]] | Status::Running | false | ->(caption) { "driving — nothing ready: 1 PR to merge · #{caption}" }
+    "the tally is the footer whole" | [[{ "schema" => "dev-plan-build/1", "event" => "tally", "plan" => "#{PLANS}#1", "built" => ["#{REPO}#10"], "failed" => [], "busy" => [], "held" => [], "not_planned" => [], "manual" => [], "worktrees" => {}, "logs" => {} }, true]] | Status::Finished | false | ->(_caption) { "tally — built: demo#10" }
+    "abandoned is the footer whole" | [] | Status::Abandoned | false | ->(_caption) { "abandoned — the driver died without a tally" }
+  end
+
+  test "a child driver's `budget` is its own, not the board's; a board that never heard one shows the driver's state alone" do
+    Given
+    resets_at = "2026-12-29T16:34:07Z"
+    child_budget = { "schema" => "dev-plan-build/1", "event" => "budget", "plan" => "#{PLANS}#2", "cost" => 31, "remaining" => 4120, "resets_at" => resets_at }
+    child_said = board_state(child: [])
+    child_said.apply(child_budget, own: false)
+    silent = board_state(child: [])
+
+    Expect
+    child_said.budget.nil?
+    lines(child_said, Dev::Plan::Board.new).fetch(-2) == "driving"
+    silent.budget.nil?
+    lines(silent, Dev::Plan::Board.new).fetch(-2) == "driving"
+  end
+
   test "the footer names the driver's execution state off its `pause` events: paused until the flag lifts, driving otherwise; a child driver's flag is its own (dev#1225)" do
     Given "a driver that said it is paused; one that said so then lifted it; one whose sub-plan's driver is paused; one that never said"
     pause = pause_event(true)

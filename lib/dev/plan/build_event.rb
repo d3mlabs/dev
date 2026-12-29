@@ -3,11 +3,13 @@
 
 require "json"
 require "pathname"
+require "time"
 require_relative "check"
 require_relative "derivation"
 require_relative "dispatch"
 require_relative "issue_ref"
 require_relative "node"
+require_relative "read_meter"
 require_relative "run"
 require_relative "state"
 require_relative "state_column"
@@ -19,13 +21,16 @@ module Dev
     # everywhere for free*): what `dev plan build` says as it goes, as one
     # NDJSON line under `--json` — every line carrying `schema` — and as
     # one terminal row otherwise, wrapped under its title column when the
-    # terminal is narrower (`TerminalRow`, dev#1152). Six kinds: `check`
+    # terminal is narrower (`TerminalRow`, dev#1152). Seven kinds: `check`
     # (a finding of the validity rules), `dispatch` (a node's run started,
     # with its id and the driver's run when known), `state` (a node's
     # derived state with its `glyph`, and its `plan`), `wait` (the driver
     # holding until an instant, dev#1222), `pause` (the driver's paused
-    # flag changed, dev#1225), `tally` (what the driver ends on). A
-    # surface refuses a schema it does not know rather than guessing.
+    # flag changed, dev#1225), `budget` (what the pass cost against the
+    # hour, plans#136), `tally` (what the driver ends on). A surface
+    # refuses a schema it does not know rather than guessing, and ignores
+    # a kind it does not know under a schema it does: a board older than
+    # its driver draws the rest.
     class BuildEvent
       extend T::Sig
       extend T::Helpers
@@ -42,8 +47,10 @@ module Dev
       # Where a row that opens with a glyph (`{{v}}`, `{{x}}`, `{{i}}`)
       # hangs its continuations: under the word after the glyph.
       GLYPH_INDENT = 2
+      # How an instant is written on the stream: ISO 8601, UTC, to the second.
+      INSTANT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
-      # @return [String] the event's kind: `check`, `dispatch`, `state`, `wait`, `pause`, `tally`
+      # @return [String] the event's kind: `check`, `dispatch`, `state`, `wait`, `pause`, `budget`, `tally`
       sig { abstract.returns(String) }
       def kind; end
 
@@ -194,7 +201,7 @@ module Dev
         # @return [String] the instant in UTC, to the second
         sig { returns(String) }
         def instant
-          @until_at.utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+          @until_at.utc.strftime(INSTANT_FORMAT)
         end
       end
 
@@ -237,6 +244,89 @@ module Dev
         def row(from:)
           text = @paused ? "#{PAUSED_WORD} — every pass derives and reports, nothing dispatched" : "#{DRIVING_WORD} — the ready nodes dispatch"
           TerminalRow.new(text: "{{i}} #{text}", indent: GLYPH_INDENT)
+        end
+      end
+
+      # What the pass cost against the login's hour (plans#136, *the meter
+      # is the query's own `rateLimit`, tallied per pass*): the points its
+      # reads spent, what the last answer said is left, and when the hour
+      # resets — said once per pass, after the pass's states, never per
+      # query. The board's footer carries the same line. Not a node's
+      # event: no `ref`.
+      class Budget < BuildEvent
+        # What the line opens with, on the stream and in the footer.
+        WORD = "budget"
+        # How the reset is said: the wall clock's hour and minute, since
+        # the operator reads it against the clock, not the calendar.
+        RESET_FORMAT = "%H:%M"
+
+        # @param plan [String] the scope the driver builds
+        # @param budget [ReadMeter::Budget] the pass's cost, and the hour as GitHub last said it
+        sig { params(plan: String, budget: ReadMeter::Budget).void }
+        def initialize(plan:, budget:)
+          super()
+          @plan = plan
+          @budget = budget
+        end
+
+        class << self
+          extend T::Sig
+
+          # The event back from its stream line — what a board's footer
+          # prints from the last one the driver wrote.
+          #
+          # @param hash [Hash] the parsed `budget` event
+          # @return [Budget]
+          # @raise [KeyError, TypeError, ArgumentError] on an event of another shape
+          sig { params(hash: T::Hash[String, T.untyped]).returns(Budget) }
+          def from_h(hash)
+            new(
+              plan: hash.fetch("plan").to_s,
+              budget: ReadMeter::Budget.new(
+                cost: Integer(hash.fetch("cost")), remaining: Integer(hash.fetch("remaining")),
+                resets_at: Time.iso8601(hash.fetch("resets_at").to_s).utc,
+              ),
+            )
+          end
+        end
+
+        sig { override.returns(String) }
+        def kind
+          WORD
+        end
+
+        sig { override.returns(T::Hash[String, T.untyped]) }
+        def fields
+          { "plan" => @plan, "cost" => @budget.cost, "remaining" => @budget.remaining, "resets_at" => instant }
+        end
+
+        sig { override.params(from: String).returns(TerminalRow) }
+        def row(from:)
+          TerminalRow.new(text: "{{i}} #{caption}", indent: GLYPH_INDENT)
+        end
+
+        # The line as the footer carries it: `budget 4,120 left · this
+        # pass 31 · resets 11:34`.
+        #
+        # @return [String]
+        sig { returns(String) }
+        def caption
+          "#{WORD} #{grouped(@budget.remaining)} left · this pass #{grouped(@budget.cost)} · resets #{@budget.resets_at.getlocal.strftime(RESET_FORMAT)}"
+        end
+
+        private
+
+        # @return [String] the reset in UTC, to the second — as `wait` says its instant
+        sig { returns(String) }
+        def instant
+          @budget.resets_at.utc.strftime(INSTANT_FORMAT)
+        end
+
+        # @param points [Integer]
+        # @return [String] the count with a comma every three digits: `4,120`
+        sig { params(points: Integer).returns(String) }
+        def grouped(points)
+          points.to_s.gsub(/(\d)(?=(\d{3})+\z)/, '\1,')
         end
       end
 

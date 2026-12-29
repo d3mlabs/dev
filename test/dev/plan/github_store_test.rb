@@ -52,9 +52,23 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
     }
   end
 
-  def plan_response(root, nodes, has_next: false)
+  # `rateLimit` blocks as GitHub answered them on 2026-12-29 — captured
+  # samples, never a round number written in (plans#136): the plan query
+  # on d3mlabs/plans#136, then the open-plans page on d3mlabs/plans and the
+  # plan query on d3mlabs/dev#1246 that followed it within one hour.
+  PLAN_RATE_LIMIT = { "cost" => 44, "remaining" => 4823, "resetAt" => "2026-12-29T13:12:34Z" }.freeze
+  OPEN_PLANS_RATE_LIMIT = { "cost" => 1, "remaining" => 4377, "resetAt" => "2026-12-29T12:22:35Z" }.freeze
+  NEXT_PLAN_RATE_LIMIT = { "cost" => 44, "remaining" => 4333, "resetAt" => "2026-12-29T12:22:35Z" }.freeze
+
+  def plan_response(root, nodes, has_next: false, rate_limit: PLAN_RATE_LIMIT)
     root = root.merge("subIssues" => { "pageInfo" => { "hasNextPage" => has_next }, "nodes" => nodes })
-    [JSON.generate("data" => { "repository" => { "issue" => root } }), "", true]
+    [JSON.generate("data" => { "rateLimit" => rate_limit, "repository" => { "issue" => root } }), "", true]
+  end
+
+  def open_plans_response(numbers_and_parents, cursor, rate_limit: OPEN_PLANS_RATE_LIMIT)
+    nodes = numbers_and_parents.map { |(n, parent)| { "number" => n, "parent" => parent && { "number" => parent } } }
+    issues = { "pageInfo" => { "hasNextPage" => !cursor.nil?, "endCursor" => cursor }, "nodes" => nodes }
+    [JSON.generate("data" => { "rateLimit" => rate_limit, "repository" => { "issues" => issues } }), "", true]
   end
 
   def ref(text)
@@ -85,6 +99,7 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
     call = executor.calls.fetch(0)
     call[:argv] == ["gh", "api", "graphql", "--input", "-"]
     JSON.parse(call[:stdin])["variables"] == { "owner" => "d3mlabs", "name" => "plans", "number" => 1 }
+    JSON.parse(call[:stdin])["query"].include?("rateLimit { cost remaining resetAt }")
     JSON.parse(call[:stdin])["query"].include?("subIssues(first: 100)")
     JSON.parse(call[:stdin])["query"].include?("closedByPullRequestsReferences(first: 20, includeClosedPrs: true)")
     JSON.parse(call[:stdin])["query"].include?("mergeable")
@@ -227,7 +242,7 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
 
   test "a repository that resolves with a nil issue is unreadable too" do
     Given
-    executor = RecordingGraphqlExecutor.new([[JSON.generate("data" => { "repository" => { "issue" => nil } }), "", true]])
+    executor = RecordingGraphqlExecutor.new([[JSON.generate("data" => { "rateLimit" => PLAN_RATE_LIMIT, "repository" => { "issue" => nil } }), "", true]])
 
     Expect
     assert_raises(Dev::Plan::Store::UnreadableError) { Dev::Plan::GitHubStore.new(executor: executor).fetch(ref("plans#404")) }.message == "d3mlabs/plans#404 cannot be read"
@@ -294,8 +309,60 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
     Where
     label                          | body                                                        | read
     "no data object"               | { "errors" => [] }                                          | ->(store) { store.fetch(Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 1)) }
-    "an issue without subIssues"   | { "data" => { "repository" => { "issue" => { "number" => 1 } } } } | ->(store) { store.fetch(Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 1)) }
-    "issues without nodes"         | { "data" => { "repository" => { "issues" => {} } } } | ->(store) { store.open_plans("d3mlabs/plans") }
+    "an issue without subIssues"   | { "data" => { "rateLimit" => PLAN_RATE_LIMIT, "repository" => { "issue" => { "number" => 1 } } } } | ->(store) { store.fetch(Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 1)) }
+    "issues without nodes"         | { "data" => { "rateLimit" => OPEN_PLANS_RATE_LIMIT, "repository" => { "issues" => {} } } } | ->(store) { store.open_plans("d3mlabs/plans") }
+    "an answer without rateLimit"  | { "data" => { "repository" => { "issue" => { "number" => 1 } } } } | ->(store) { store.fetch(Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 1)) }
+    "a rateLimit without a reset"  | { "data" => { "rateLimit" => { "cost" => 44, "remaining" => 4823 }, "repository" => { "issue" => { "number" => 1 } } } } | ->(store) { store.fetch(Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 1)) }
+    "a rateLimit whose reset is no instant" | { "data" => { "rateLimit" => { "cost" => 44, "remaining" => 4823, "resetAt" => "soon" }, "repository" => { "issue" => { "number" => 1 } } } } | ->(store) { store.fetch(Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 1)) }
+  end
+
+  # plans#136: every query's own `rateLimit` answer is the meter — the REST
+  # resource lags it by minutes — summed over a pass, the latest remaining
+  # and reset kept, and cleared at the next pass's start.
+  test "the meter sums a pass's costs over several reads and keeps the latest remaining and reset; reset starts the next pass at zero" do
+    Given "a meter shared with the store, and the answers of one pass — an open-plans page then a plan — and of the next"
+    meter = Dev::Plan::ReadMeter.new
+    executor = RecordingGraphqlExecutor.new([
+      open_plans_response([[1, nil]], nil),
+      plan_response(issue_json(1), [], rate_limit: NEXT_PLAN_RATE_LIMIT),
+      plan_response(issue_json(1), []),
+    ])
+    store = Dev::Plan::GitHubStore.new(executor: executor, meter: meter)
+    before = meter.budget
+
+    When "one pass reads twice; the meter is reset; the next pass reads once"
+    store.open_plans("d3mlabs/plans")
+    store.fetch(ref("plans#1"))
+    first_pass = meter.budget
+    meter.reset
+    cleared = meter.budget
+    store.fetch(ref("plans#1"))
+    second_pass = meter.budget
+
+    Then "nothing before a read; the first pass's cost is the sum, its remaining and reset the last answer's; the reset clears the sum alone"
+    before.nil?
+    first_pass == Dev::Plan::ReadMeter::Budget.new(cost: 45, remaining: 4333, resets_at: Time.utc(2026, 12, 29, 12, 22, 35))
+    cleared == Dev::Plan::ReadMeter::Budget.new(cost: 0, remaining: 4333, resets_at: Time.utc(2026, 12, 29, 12, 22, 35))
+    second_pass == Dev::Plan::ReadMeter::Budget.new(cost: 44, remaining: 4823, resets_at: Time.utc(2026, 12, 29, 13, 12, 34))
+    executor.calls.all? { |call| JSON.parse(call[:stdin])["query"].include?("rateLimit { cost remaining resetAt }") }
+  end
+
+  test "a rate limit met after an answer has been seen takes its reset from that answer; the REST resource is never asked (plans#136)" do
+    Given "a plan read, then a refused one"
+    executor = RecordingGraphqlExecutor.new([
+      plan_response(issue_json(1), [], rate_limit: NEXT_PLAN_RATE_LIMIT),
+      ["", "gh: API rate limit exceeded for user ID 2636122.", false],
+    ])
+    store = Dev::Plan::GitHubStore.new(executor: executor)
+    store.fetch(ref("plans#1"))
+
+    When
+    error = assert_raises(Dev::Plan::Store::RateLimitedError) { store.fetch(ref("plans#1")) }
+
+    Then
+    error.resets_at == Time.utc(2026, 12, 29, 12, 22, 35)
+    executor.calls.size == 2
+    executor.calls.none? { |call| call[:argv] == ["gh", "api", "rate_limit"] }
   end
 
   test "more sub-issues than one page is the TooLargeError" do
@@ -306,13 +373,9 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
     assert_raises(Dev::Plan::GitHubStore::TooLargeError) { Dev::Plan::GitHubStore.new(executor: executor).fetch(ref("plans#1")) }.message == "d3mlabs/plans#1 has more than 100 sub-issues"
   end
 
-  test "open_plans pages through the repo's open issues and keeps the parentless ones" do
+  test "open_plans pages through the repo's open issues and keeps the parentless ones; every page asks rateLimit" do
     Given
-    page = lambda do |numbers, cursor|
-      nodes = numbers.map { |(n, parent)| { "number" => n, "parent" => parent && { "number" => parent } } }
-      [JSON.generate("data" => { "repository" => { "issues" => { "pageInfo" => { "hasNextPage" => !cursor.nil?, "endCursor" => cursor }, "nodes" => nodes } } }), "", true]
-    end
-    executor = RecordingGraphqlExecutor.new([page.call([[1, nil], [2, 1]], "c1"), page.call([[3, nil]], nil)])
+    executor = RecordingGraphqlExecutor.new([open_plans_response([[1, nil], [2, 1]], "c1"), open_plans_response([[3, nil]], nil)])
 
     When
     roots = Dev::Plan::GitHubStore.new(executor: executor).open_plans("d3mlabs/plans")
@@ -320,5 +383,6 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
     Then
     roots == [ref("plans#1"), ref("plans#3")]
     executor.calls.map { |call| JSON.parse(call[:stdin])["variables"]["after"] } == [nil, "c1"]
+    executor.calls.all? { |call| JSON.parse(call[:stdin])["query"].include?("rateLimit { cost remaining resetAt }") }
   end
 end
