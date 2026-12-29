@@ -395,6 +395,18 @@ author makes the edit through `dev plan pull`/`push` first. A proposed
 node whose title or In reads as amending or rewriting an issue is refused
 outright.
 
+The prompt names the shipped `dev-plan` skill as the source of its
+rules, as the pass prompt does, and two of them are enforced on the
+way in. A sibling is named only through `near` or `consumes`, which dev
+writes as the ref once the issue exists; a field whose prose names one
+by its place in the proposal (`node 3`, `nodes 0–6`) is refused naming
+the field, and the repair round carries the refusal back. A plan's
+section is linked by its URL and anchor
+(`https://github.com/<owner>/<repo>/issues/<n>#key-decisions`); a bare
+`#anchor` in a proposed field, which on the node's own page points at
+nothing, is made the plan's when the draft is rendered. A kept node's
+body is the author's and neither rule rewrites it.
+
 The model of the proposal pass is `--model`, else the checkout's
 `agent: models: split`, then the rest of `dev agent run`'s resolution.
 
