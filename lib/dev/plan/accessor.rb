@@ -989,13 +989,16 @@ module Dev
       # the section says what the files say.
       #
       # `--apply` creates the staged nodes from the section and its
-      # drafts: each by `link`'s machinery under the plan with the
-      # `blocked_by` edges its Consumes name, blockers first; a `manual`
-      # entry gets the `manual` label and the plan's champion as
-      # assignee; each draft is linked to its issue; the section is
-      # rewritten `applied` — the map of slugs to issues — and the native
-      # sub-issue list put in topological order, so it reads as `graph`
-      # does. Nothing is written into a child's body to carry identity.
+      # drafts: the plan is held first when its root lacks `held` (unless
+      # `plan.split_hold` is `false`), so the nodes wait for review until
+      # `build <ref>` lifts it; then each by `link`'s machinery under the
+      # plan with the `blocked_by` edges its Consumes name, blockers
+      # first; a `manual` entry gets the `manual` label and the plan's
+      # champion as assignee; each draft is linked to its issue; the
+      # section is rewritten `applied` — the map of slugs to issues — and
+      # the native sub-issue list put in topological order, so it reads
+      # as `graph` does. Nothing is written into a child's body to carry
+      # identity.
       #
       # A re-run reconciles by slug against the map: a proposed node whose
       # slug the map holds is kept as it stands when the node is closed,
@@ -1024,6 +1027,8 @@ module Dev
       # @raise [PlanEditNodeError] a proposed node reads as editing a plan body
       # @raise [NoChampionError] a manual node is proposed and the plan names no champion
       # @raise [ChecksFailedError] the staged plan fails `graph --check`
+      # @raise [HoldError] the hold the apply puts on the plan did not read back
+      # @raise [Dev::Settings::InvalidSettingError] a `plan.split_hold` that is neither `true` nor `false`
       # @raise [StaleStageError] a node an entry rewrites changed since the stage was written
       # @raise [PlacementError] a placement write was refused after a node was created
       sig { params(ref: String, apply: T::Boolean, model: T.nilable(String), err: T.any(IO, StringIO)).void }
@@ -1427,9 +1432,7 @@ module Dev
           if held?(issue)
             @ui.note("{{v}} #{issue} is already held.")
           else
-            after = @ui.spin("Adding `#{Node::HELD_LABEL}` to #{issue}") { @issues.add_labels(issue, [Node::HELD_LABEL]) }
-            raise HoldError, "#{issue} does not carry `#{Node::HELD_LABEL}` after the write" unless after.include?(Node::HELD_LABEL)
-
+            write_hold(issue)
             @ui.note("{{v}} held #{issue} — `dev plan resume #{issue}` or `dev plan build #{issue}` lifts it.")
           end
         end
@@ -1695,6 +1698,17 @@ module Dev
       sig { params(issue: IssueRef, ui: Dev::Ui).returns(T::Boolean) }
       def held?(issue, ui = @ui)
         ui.spin("Reading #{issue}'s labels") { @issues.labels(issue) }.include?(Node::HELD_LABEL)
+      end
+
+      # Put `held` on an issue; the labels read back are the verdict.
+      #
+      # @param issue [IssueRef]
+      # @return [void]
+      # @raise [HoldError] the label did not read back
+      sig { params(issue: IssueRef).void }
+      def write_hold(issue)
+        after = @ui.spin("Adding `#{Node::HELD_LABEL}` to #{issue}") { @issues.add_labels(issue, [Node::HELD_LABEL]) }
+        raise HoldError, "#{issue} does not carry `#{Node::HELD_LABEL}` after the write" unless after.include?(Node::HELD_LABEL)
       end
 
       # The marks `resume` lifts that the issue carries, `held` first.
@@ -2343,15 +2357,19 @@ module Dev
       end
 
       # The apply: the plan pulled, its staged section and drafts read,
-      # the entries created and rewritten blockers first, the tokens that
+      # the plan held unless it is or `plan.split_hold` says not to, the
+      # entries created and rewritten blockers first, the tokens that
       # named a sibling created later resolved, each draft linked to its
       # issue, the section rewritten as the map and pushed, the native
       # sub-issue list put in topological order, what stands checked.
       #
       # @param plan_ref [IssueRef]
-      # @raise [UsageError, NoChampionError, StaleStageError, PlacementError, ChecksFailedError]
+      # @raise [UsageError, NoChampionError, HoldError, StaleStageError, PlacementError, ChecksFailedError]
+      # @raise [Dev::Settings::InvalidSettingError] a `plan.split_hold` that is neither `true` nor `false`
       sig { params(plan_ref: IssueRef).void }
       def apply_split(plan_ref)
+        # Read before anything is written: a refused value stops the verb whole.
+        split_hold = @settings.plan_split_hold
         path = pull_for_split(plan_ref)
         content = Content.parse(path.read)
         stage = SplitStage.parse(Body.parse(content.body, owner_repo: plan_ref.owner_repo))
@@ -2367,6 +2385,7 @@ module Dev
         manual = stage.entries.find(&:manual)
         raise NoChampionError, "#{manual.slug} is manual and #{plan_ref} names no `Champion:` to assign it to" if manual && champion.nil?
 
+        hold_for_split(plan_ref) if split_hold && !stage.entries.empty?
         refs = stage.map
         pending = T.let([], T::Array[[NodeDraft, Issues::Issue]])
         stage.order.each do |entry|
@@ -2380,6 +2399,27 @@ module Dev
         push_file(path, force: false, check: false)
         order_sub_issues(plan_ref)
         check_applied(plan_ref)
+      end
+
+      # The gate the re-run's nodes sit behind (plans#137, *`--apply`
+      # holds the plan it adds nodes to*): a plan's first split lands its
+      # nodes behind the `held` a new plan carries, and a re-run has no
+      # such gate — a driver ticking on the plan would dispatch a node the
+      # moment it exists, a spec nobody has read. So a plan whose root
+      # lacks `held` is held before the first node is created, and the
+      # apply says so; `build <ref>` lifts it, as it lifts the first hold.
+      # A held plan is left as it stands, and nothing is said of it. The
+      # nodes carry no hold of their own.
+      #
+      # @param plan_ref [IssueRef]
+      # @return [void]
+      # @raise [HoldError] the label did not read back
+      sig { params(plan_ref: IssueRef).void }
+      def hold_for_split(plan_ref)
+        return if held?(plan_ref)
+
+        write_hold(plan_ref)
+        @ui.note("held #{plan_ref} — its new nodes wait for review; build #{plan_ref} lifts it")
       end
 
       # @return [Issues::Issue] the created issue
