@@ -462,6 +462,90 @@ class Dev::SettingsTest < Minitest::Test
     "2.5" | nil
   end
 
+  test "plan_split_hold is whether `split --apply` holds an unheld plan, read from the layers like every other key, " \
+       "DEV_PLAN_SPLIT_HOLD over the user file over the system file (dev#1261)" do
+    Given "a system file, then the key set through set, then an ENV override"
+    dir = Dir.mktmpdir("dev-settings-test-")
+    saved_env = ENV.delete("DEV_PLAN_SPLIT_HOLD")
+    write_system(dir, "plan.split_hold: false\n")
+    from_system = build_settings(dir).plan_split_hold
+    settings = build_settings(dir)
+    settings.set(Dev::Settings::PLAN_SPLIT_HOLD_KEY, "true")
+    from_file = settings.plan_split_hold
+    ENV["DEV_PLAN_SPLIT_HOLD"] = "false"
+    from_env = build_settings(dir).plan_split_hold
+
+    Expect
+    Dev::Settings::PLAN_SPLIT_HOLD_KEY == "plan.split_hold"
+    Dev::Settings::KNOWN_KEYS.fetch("plan.split_hold") == "DEV_PLAN_SPLIT_HOLD"
+    from_system == false
+    from_file == true
+    from_env == false
+
+    Cleanup
+    saved_env ? ENV["DEV_PLAN_SPLIT_HOLD"] = saved_env : ENV.delete("DEV_PLAN_SPLIT_HOLD")
+    FileUtils.rm_rf(dir)
+  end
+
+  test "an unset plan_split_hold is true: the apply holds" do
+    Given "no config file"
+    dir = Dir.mktmpdir("dev-settings-test-")
+    saved_env = ENV.delete("DEV_PLAN_SPLIT_HOLD")
+
+    Expect
+    build_settings(dir).plan_split_hold == true
+
+    Cleanup
+    ENV["DEV_PLAN_SPLIT_HOLD"] = saved_env if saved_env
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a plan.split_hold written as a YAML boolean reads as the flag — a `false` is a value set, not an unset" do
+    Given "a user file with a bare boolean, as a hand edit writes it"
+    dir = Dir.mktmpdir("dev-settings-test-")
+    saved_env = ENV.delete("DEV_PLAN_SPLIT_HOLD")
+    write_user(dir, "plan.split_hold: #{written}\n")
+
+    Expect
+    build_settings(dir).plan_split_hold == expected
+    build_settings(dir).lookup(Dev::Settings::PLAN_SPLIT_HOLD_KEY) == [written, :user]
+
+    Cleanup
+    ENV["DEV_PLAN_SPLIT_HOLD"] = saved_env if saved_env
+    FileUtils.rm_rf(dir)
+
+    Where
+    written | expected
+    "false" | false
+    "true"  | true
+  end
+
+  test "a plan.split_hold of #{value.inspect} is refused at load as the typed error plan.jobs raises, naming the key, the value and the layer" do
+    Given "the value in the user file"
+    dir = Dir.mktmpdir("dev-settings-test-")
+    saved_env = ENV.delete("DEV_PLAN_SPLIT_HOLD")
+    write_user(dir, "plan.split_hold: #{value}\n")
+    settings = build_settings(dir)
+
+    When "reading it"
+    settings.plan_split_hold
+
+    Then
+    error = raises Dev::Settings::InvalidSettingError
+    error.message == "plan.split_hold is `#{value}` (from user); it must be `true` or `false`."
+
+    Cleanup
+    ENV["DEV_PLAN_SPLIT_HOLD"] = saved_env if saved_env
+    FileUtils.rm_rf(dir)
+
+    Where
+    value   | _
+    "maybe" | nil
+    "1"     | nil
+    "0"     | nil
+    "held"  | nil
+  end
+
   test "engine_resources defaults to enforce and reads the layers like every other key" do
     Given "an engine_resources value in one layer"
     dir = Dir.mktmpdir("dev-settings-test-")

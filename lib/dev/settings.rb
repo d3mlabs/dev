@@ -32,6 +32,7 @@ module Dev
   #   plan.driver_runner: ai-orchestrator
   #   plan.jobs: 2
   #   plan.watch_tick: 30
+  #   plan.split_hold: true
   #   agent.provider: <catalogue name>
   #   agent.models.default: <model id>
   #   agent.providers:
@@ -54,7 +55,9 @@ module Dev
   # machine's cap on how many node passes `dev plan build --local` runs
   # at once; unset, every ready node runs. `plan.watch_tick` is the
   # seconds a watching driver on this machine waits between
-  # re-derivations; thirty unset. `agent.provider`
+  # re-derivations; thirty unset. `plan.split_hold` is whether `dev plan
+  # split --apply` holds a plan before adding nodes to it; true unset,
+  # `false` for a deployment that reviews nowhere. `agent.provider`
   # names the ACP agent `dev agent run` drives (a Dev::Agent::Catalogue
   # entry), `agent.models.default` the model it is set to when neither the
   # caller nor the project names one, and `agent.providers` declares
@@ -99,6 +102,17 @@ module Dev
     # The tick a machine that names none runs at: thirty seconds.
     DEFAULT_PLAN_WATCH_TICK = 30
 
+    # Whether `dev plan split --apply` puts `held` on a plan whose root
+    # lacks it before the first node is created (plans#137): a re-run's
+    # nodes otherwise land in front of a driver ticking on the plan, a
+    # spec nobody has read. Whether a team reviews before building is the
+    # deployment's policy, so the key is dev's, never a checkout's.
+    PLAN_SPLIT_HOLD_KEY = "plan.split_hold"
+
+    # What a flag-valued key may be set to, as `dev config set` and a
+    # hand edit spell it.
+    FLAG_VALUES = T.let(%w[true false].freeze, T::Array[String])
+
     # The ACP agent `dev agent run` drives, by its catalogue name.
     AGENT_PROVIDER_KEY = "agent.provider"
 
@@ -128,6 +142,7 @@ module Dev
         PLAN_DRIVER_RUNNER_KEY => "DEV_PLAN_DRIVER_RUNNER",
         PLAN_JOBS_KEY => "DEV_PLAN_JOBS",
         PLAN_WATCH_TICK_KEY => "DEV_PLAN_WATCH_TICK",
+        PLAN_SPLIT_HOLD_KEY => "DEV_PLAN_SPLIT_HOLD",
         AGENT_PROVIDER_KEY => "DEV_AGENT_PROVIDER",
         AGENT_DEFAULT_MODEL_KEY => "DEV_AGENT_MODELS_DEFAULT",
       }.freeze,
@@ -272,6 +287,21 @@ module Dev
       positive_count(PLAN_WATCH_TICK_KEY, value, source, of: "seconds")
     end
 
+    # Whether `dev plan split --apply` holds an unheld plan before it
+    # creates the plan's nodes. Unset is the normal state: it does. A
+    # value that is neither `true` nor `false` is refused here, at load,
+    # naming the key and the value, as `plan.jobs` is.
+    #
+    # @return [Boolean]
+    # @raise [InvalidSettingError] when set to anything but `true` or `false`
+    sig { returns(T::Boolean) }
+    def plan_split_hold
+      value, source = lookup(PLAN_SPLIT_HOLD_KEY)
+      return true if value.nil?
+
+      flag(PLAN_SPLIT_HOLD_KEY, value, source)
+    end
+
     # The ACP agent `dev agent run` drives, by catalogue name. Unset is a
     # supported state: no agent to run, and the verb says so.
     #
@@ -387,11 +417,30 @@ module Dev
       raise InvalidSettingError, "#{key} is `#{value}` (from #{source}); it must be a positive count#{unit}."
     end
 
-    # @param value [String, nil]
+    # A key whose value is a flag — `plan.split_hold` — read as one, or
+    # refused naming the key, the value and its layer.
+    #
+    # @param key [String] the KNOWN_KEYS key, for the message
+    # @param value [String] the value a layer set, as #lookup returned it
+    # @param source [Symbol] the layer it came from
+    # @return [Boolean]
+    # @raise [InvalidSettingError] when the value is neither `true` nor `false`
+    sig { params(key: String, value: String, source: Symbol).returns(T::Boolean) }
+    def flag(key, value, source)
+      return value == "true" if FLAG_VALUES.include?(value)
+
+      raise InvalidSettingError, "#{key} is `#{value}` (from #{source}); it must be `true` or `false`."
+    end
+
+    # @param value [String, nil] a layer's value, as YAML or ENV holds it —
+    #   a YAML `false` is a value a flag-valued key was set to, not an unset
     # @return [String, nil] the value, with empty strings counting as unset
     sig { params(value: T.untyped).returns(T.nilable(String)) }
     def present(value)
-      (value && !value.to_s.empty?) ? value.to_s : nil
+      return nil if value.nil?
+
+      text = value.to_s
+      text.empty? ? nil : text
     end
 
     # @param value [Object] a layer's value for a mapping-valued key

@@ -17,7 +17,8 @@ require "support/recording_ui"
 # FakePlanStore so the graph reads back what the writes left: a created
 # issue is a node, an added sub-issue its parent, a blocked_by an edge,
 # labels and assignees its marks. The one network boundary, faked whole;
-# the slice the split does not write answers from the whole-port fake.
+# the slice the split does not write answers from the whole-port fake,
+# and the creations and label writes join its `writes` record in order.
 class MirroringPlanIssues < FakePlanIssues
   attr_reader :store, :reorders, :creates, :updates
 
@@ -60,6 +61,7 @@ class MirroringPlanIssues < FakePlanIssues
       updated_at: tick,
     }
     @creates << ref
+    @writes << [:create, ref.to_s, title]
     mirror(ref)
     issue(ref)
   end
@@ -90,7 +92,12 @@ class MirroringPlanIssues < FakePlanIssues
     mirror(issue)
   end
 
+  def labels(ref)
+    @facts.fetch(ref)[:labels].dup
+  end
+
   def add_labels(ref, names)
+    @writes << [:add_labels, ref.to_s, names]
     @facts.fetch(ref)[:labels] |= names
     mirror(ref)
     @facts.fetch(ref)[:labels].dup
@@ -168,7 +175,17 @@ class SplitScriptedAgent < Dev::Agent::Accessor
   end
 end unless defined?(SplitScriptedAgent)
 
+# A settings stand-in: the org plans repo fixed, and the machine's
+# `plan.split_hold` — the unset default by default.
 class SplitFakeSettings
+  # @param split_hold [Boolean] whether `--apply` holds an unheld plan
+  def initialize(split_hold: true)
+    @split_hold = split_hold
+  end
+
+  attr_reader :split_hold
+  alias plan_split_hold split_hold
+
   def plans_repo
     "d3mlabs/plans"
   end
@@ -256,15 +273,17 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     JSON.generate(data)
   end
 
-  def build_env(dir, agent, ui: RecordingUi.new, body: root_body)
+  # @param labels [Array<String>] the plan's labels as seeded — `held` for a plan as `new` leaves it
+  # @param settings [SplitFakeSettings] the machine's settings
+  def build_env(dir, agent, ui: RecordingUi.new, body: root_body, labels: [], settings: SplitFakeSettings.new)
     project = File.join(dir, "repo")
     FileUtils.mkdir_p(project)
     system("git", "init", "-q", project, exception: true)
     system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
     store = FakePlanStore.new
-    issues = MirroringPlanIssues.new(store).seed(PLAN, title: "Plan", body: body)
+    issues = MirroringPlanIssues.new(store).seed(PLAN, title: "Plan", body: body, labels: labels)
     accessor = Dev::Plan::Accessor.new(
-      project_root: Pathname.new(project), ui: ui, issues: issues, settings: SplitFakeSettings.new,
+      project_root: Pathname.new(project), ui: ui, issues: issues, settings: settings,
       merge_base: Dev::Plan::MergeBase.new(state_dir: File.join(dir, "state")), host_service: SplitNoopHostService.new,
       store: store, agent: agent, build_records: Dev::Plan::BuildRecords.new(root: Pathname.new(dir) / "plan-builds"),
     )
@@ -417,6 +436,92 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     issues.reorders == [[base.parent, [base.ref, dependent.ref]]]
     notes(ui).include?("{{v}} created d3mlabs/demo#102 — Dependent (https://github.com/d3mlabs/demo/issues/102) — sub-issue of d3mlabs/demo#1 — blocked by d3mlabs/demo#101 — manual, assigned to @jp")
     notes(ui).include?("{{v}} d3mlabs/demo#1 lists 2 nodes: d3mlabs/demo#101, d3mlabs/demo#102")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "--apply on a plan whose root lacks `held` holds it before the first node is created and says so; the nodes carry no hold of their own" do
+    Given "a staged split of an unheld plan — one built at least once, its hold long lifted"
+    dir = Dir.mktmpdir("split-acc-")
+    ui = RecordingUi.new
+    accessor, issues, _plans_dir = build_env(dir, SplitScriptedAgent.new(two_node_proposal), ui: ui)
+    accessor.split("1", err: StringIO.new)
+    issues.writes.clear
+
+    When
+    accessor.split("1", apply: true, err: StringIO.new)
+
+    Then "the label write on the plan precedes the first creation in the recorded writes"
+    issues.writes.index([:add_labels, PLAN, ["held"]]) < issues.writes.index { |write| write.first == :create }
+    issues.labels(plan_ref) == ["held"]
+    notes(ui).include?("held d3mlabs/demo#1 — its new nodes wait for review; build d3mlabs/demo#1 lifts it")
+    base, dependent = issues.store.fetch(plan_ref).nodes
+    [base.labels, dependent.labels] == [[], ["manual"]]
+    issues.writes.none? { |write| write.first == :add_labels && write.fetch(2).include?("held") && write.fetch(1) != PLAN }
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "--apply on a held plan leaves the hold as it stands and says nothing of it" do
+    Given "a staged split of a plan held as `new` left it"
+    dir = Dir.mktmpdir("split-acc-")
+    ui = RecordingUi.new
+    accessor, issues, _plans_dir = build_env(dir, SplitScriptedAgent.new(two_node_proposal), ui: ui, labels: ["held"])
+    accessor.split("1", err: StringIO.new)
+    issues.writes.clear
+
+    When
+    accessor.split("1", apply: true, err: StringIO.new)
+
+    Then
+    issues.writes.none? { |write| write.first == :add_labels && write.fetch(1) == PLAN }
+    issues.labels(plan_ref) == ["held"]
+    notes(ui).none? { |note| note.start_with?("held ") }
+    issues.creates.map(&:number) == [101, 102]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "plan.split_hold false leaves an unheld plan as it stands: the nodes are created in front of whatever drives it" do
+    Given "a staged split of an unheld plan, on a machine whose deployment reviews nowhere"
+    dir = Dir.mktmpdir("split-acc-")
+    ui = RecordingUi.new
+    accessor, issues, _plans_dir = build_env(dir, SplitScriptedAgent.new(two_node_proposal), ui: ui, settings: SplitFakeSettings.new(split_hold: false))
+    accessor.split("1", err: StringIO.new)
+
+    When
+    accessor.split("1", apply: true, err: StringIO.new)
+
+    Then
+    issues.labels(plan_ref) == []
+    issues.writes.none? { |write| write.first == :add_labels && write.fetch(1) == PLAN }
+    notes(ui).none? { |note| note.start_with?("held ") }
+    issues.creates.map(&:number) == [101, 102]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a plan.split_hold the settings refuse stops the apply before anything is pulled or written" do
+    Given "a staged split on a machine whose plan.split_hold is refused at load — the bare verb never reads it"
+    dir = Dir.mktmpdir("split-acc-")
+    settings = SplitFakeSettings.new
+    settings.define_singleton_method(:plan_split_hold) { raise Dev::Settings::InvalidSettingError, "plan.split_hold is `maybe` (from user); it must be `true` or `false`." }
+    accessor, issues, _plans_dir = build_env(dir, SplitScriptedAgent.new(two_node_proposal), settings: settings)
+    accessor.split("1", err: StringIO.new)
+    issues.writes.clear
+
+    When
+    accessor.split("1", apply: true, err: StringIO.new)
+
+    Then
+    e = raises Dev::Settings::InvalidSettingError
+    e.message == "plan.split_hold is `maybe` (from user); it must be `true` or `false`."
+    issues.writes == []
+    issues.creates == []
 
     Cleanup
     FileUtils.rm_rf(dir)

@@ -404,10 +404,18 @@ carry a manual node). The section is then rewritten as
 <title>` per node and pushed, the native sub-issue list is put in
 topological order through GitHub's priority endpoint, so the issue page
 reads as `graph` does, and the plan is checked once more. The nodes are
-not held: the plan's own hold (set by `new` and `link`) covers them
-until `build <ref>` lifts it. An apply with nothing staged, or with an
-entry whose draft file is gone, is refused and names the bare `split`
-that writes it.
+not held: the plan's hold covers them until `build <ref>` lifts it. A
+new plan carries that hold from `new` or `link`; a plan built at least
+once does not, and a driver ticking on it would dispatch a node the
+moment it exists — so before the first node is created, `--apply` puts
+`held` on a plan whose root lacks it and says so (`held <ref> — its new
+nodes wait for review; build <ref> lifts it`); a held plan is left as
+it stands. `plan.split_hold` in dev's settings (`DEV_PLAN_SPLIT_HOLD`,
+the user file, the system file — `true` unset) opts a deployment that
+reviews nowhere out with `false` ([Configuration](configuration.md#settings));
+`build <ref>` remains the one act that lifts the hold. An apply with
+nothing staged, or with an entry whose draft file is gone, is refused
+and names the bare `split` that writes it.
 
 A re-run reconciles by slug against the map. A proposed node whose slug
 the map holds is kept as it is when the node is closed, has a PR, or
