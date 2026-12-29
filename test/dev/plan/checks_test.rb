@@ -35,6 +35,17 @@ class Dev::Plan::ChecksTest < Minitest::Test
     findings(valid_store, "plans#1") == []
   end
 
+  test "Target repos naming the plan's own repo with no child there is no finding: the root is there already" do
+    Given
+    store = valid_store.add(
+      "plans#1", title: "Plan",
+      body: BODY.call("Plan", provides: ["`port` — p", "`adapter` — a"]).sub("# Plan\n", "# Plan\n\nTarget repos: d3mlabs/plans, d3mlabs/dev\n"),
+    )
+
+    Expect
+    findings(store, "plans#1") == []
+  end
+
   test "a Provides entry whose code span is not leading is one failure naming the line — never a guessed name reported as unrealized" do
     Given "a root entry written as prose with a code span mid-text, and a child carrying the name the old parser would have guessed"
     store = valid_store
@@ -60,7 +71,9 @@ class Dev::Plan::ChecksTest < Minitest::Test
 
     Where
     label | mutate | expected
-    "a staged Subtasks spec" | ->(s) { s.add("plans#1", title: "Plan", body: BODY.call("Plan", provides: ["`port` — p", "`adapter` — a"], extra: "## Subtasks\n\n```yaml\n- a\n```\n")) } | "failure d3mlabs/plans#1: a staged `## Subtasks` spec is not applied — `/split --apply` it or delete the section"
+    "a staged Subtasks section" | ->(s) { s.add("plans#1", title: "Plan", body: BODY.call("Plan", provides: ["`port` — p", "`adapter` — a"], extra: "## Subtasks\n<!-- dev-plan:subtasks staged -->\n- a: A — repo d3mlabs/dev\n")) } | "failure d3mlabs/plans#1: a staged `## Subtasks` section is not applied — `dev plan split d3mlabs/plans#1 --apply` applies it, or delete the section"
+    "the July yaml Subtasks spec" | ->(s) { s.add("plans#1", title: "Plan", body: BODY.call("Plan", provides: ["`port` — p", "`adapter` — a"], extra: "## Subtasks\n\n```yaml\n- a\n```\n")) } | "failure d3mlabs/plans#1: a staged `## Subtasks` section is not applied — `dev plan split d3mlabs/plans#1 --apply` applies it, or delete the section"
+    "a Target repos entry no child routes to" | ->(s) { s.add("plans#1", title: "Plan", body: BODY.call("Plan", provides: ["`port` — p", "`adapter` — a"]).sub("# Plan\n", "# Plan\n\nTarget repos: d3mlabs/dev, d3mlabs/ai-flow\n")) } | "failure d3mlabs/plans#1: Target repos names d3mlabs/ai-flow, which no child routes to — split it first"
     "a templated node with an empty goal" | ->(s) { s.add("dev#1", title: "Port", parent: "plans#1", body: BODY.call("Port", provides: ["`port` — p"], goal: "")) } | "failure d3mlabs/dev#1: its Problem / Opportunity section is empty"
     "a templated node with empty Success criteria" | ->(s) { s.add("dev#1", title: "Port", parent: "plans#1", body: BODY.call("Port", provides: ["`port` — p"], success: "")) } | "failure d3mlabs/dev#1: its Success criteria are empty"
     "a templated node with an empty Provides" | ->(s) { s.add("dev#1", title: "Port", parent: "plans#1", body: BODY.call("Port", provides: [])) } | "failure d3mlabs/dev#1: its Provides is empty"
@@ -91,7 +104,6 @@ class Dev::Plan::ChecksTest < Minitest::Test
     "an opaque node" | ->(s) { s.add("dev#3", title: "Chore", parent: "plans#1", body: "# Chore\n\nDo it.\n") } | "notice d3mlabs/dev#3: is opaque (no `### Scope` subsections) — no contract to check"
     "a node reading as a plan-body edit" | ->(s) { s.add("dev#3", title: "Amend plans#104", parent: "plans#1", body: "# Amend plans#104\n\nAdd busy.\n") } | "notice d3mlabs/dev#3: reads as editing a plan body — a spec edit is an `### Amends` entry, not a node"
     "a leaf with several Provides and a human Rollout step" | ->(s) { s.add("dev#2", title: "Adapter", parent: "plans#1", blocked_by: ["dev#1"], body: BODY.call("Adapter", provides: ["`adapter` — a", "`more` — m"], consumes: ["`port` — dev#1"], extra: "### Rollout\n\n1. Ship. 2. *(human)* flips.\n")) } | "notice d3mlabs/dev#2: lists several Provides entries and a human step in its Rollout — it may want a split; one PR is a legitimate answer"
-    "a Target repos entry no child routes to" | ->(s) { s.add("plans#1", title: "Plan", body: BODY.call("Plan", provides: ["`port` — p", "`adapter` — a"]).sub("# Plan\n", "# Plan\n\nTarget repos: d3mlabs/dev, d3mlabs/ai-flow\n")) } | "notice d3mlabs/plans#1: Target repos names d3mlabs/ai-flow, which no child routes to"
     "a manual node with no assignee" | ->(s) { s.add("dev#3", title: "Flip", parent: "plans#1", labels: ["manual"], body: "# Flip\n\nRun `gh label add held`.\n") } | "notice d3mlabs/dev#3: is manual and has no assignee"
     "an edge to an issue outside the plan" | ->(s) { s.add("plans#9", title: "Other").add("ai-flow#4", title: "Elsewhere", parent: "plans#9").add("dev#1", title: "Port", parent: "plans#1", blocked_by: ["ai-flow#4"], body: BODY.call("Port", provides: ["`port` — p"])) } | "notice d3mlabs/dev#1: waits on d3mlabs/ai-flow#4 outside d3mlabs/plans#1 (plan d3mlabs/plans#9) — an external blocker"
     "a node closed as completed with no PR" | ->(s) { s.add("dev#1", title: "Port", parent: "plans#1", closure: Dev::Plan::Closure::Completed, body: BODY.call("Port", provides: ["`port` — p"])) } | "notice d3mlabs/dev#1: was closed as completed with no PR — a human did it"

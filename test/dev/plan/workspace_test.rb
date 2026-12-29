@@ -90,15 +90,38 @@ class Dev::Plan::WorkspaceTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "split_stage_dir is a directory per plan under .cursor/plans/split, another repo's prefixed as plan_path does" do
+  test "draft_path names a split's draft beside the plans by plan and slug, another repo's prefixed as plan_path does" do
     Given
     dir = Dir.mktmpdir("ai-flow-ws-test-")
     root = build_repo(dir)
     workspace = Dev::Plan::Workspace.new(project_root: root)
 
     Expect
-    workspace.split_stage_dir("d3mlabs/demo", 42) == root / ".cursor" / "plans" / "split" / "gh-42"
-    workspace.split_stage_dir("d3mlabs/plans", 7) == root / ".cursor" / "plans" / "split" / "gh-plans-7"
+    workspace.draft_path("d3mlabs/demo", 42, "base") == root / ".cursor" / "plans" / "split-gh-42-base.plan.md"
+    workspace.draft_path("d3mlabs/plans", 7, "base") == root / ".cursor" / "plans" / "split-gh-plans-7-base.plan.md"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "split_draft_files lists the plan files whose draft header names the plan, in name order, none for a plan with none" do
+    Given "two drafts of plan 42, one of plan 7, a linked plan and a plain one"
+    dir = Dir.mktmpdir("ai-flow-ws-test-")
+    root = build_repo(dir)
+    workspace = Dev::Plan::Workspace.new(project_root: root)
+    plans = root / ".cursor" / "plans"
+    FileUtils.mkdir_p(plans)
+    (plans / "split-gh-42-two.plan.md").write("<!-- ai-flow\nslug: two\nplan: d3mlabs/demo#42\n-->\n# Two\n")
+    (plans / "split-gh-42-one.plan.md").write("<!-- ai-flow\nslug: one\nplan: d3mlabs/demo#42\n-->\n# One\n")
+    (plans / "split-gh-7-one.plan.md").write("<!-- ai-flow\nslug: one\nplan: d3mlabs/demo#7\n-->\n# One\n")
+    (plans / "gh-42.plan.md").write("<!-- ai-flow\nissue: d3mlabs/demo#42\nsynced_at: 2026-12-19T09:00:00Z\n-->\n# Plan\n")
+    (plans / "loose.plan.md").write("# Loose\n")
+
+    Expect
+    workspace.split_draft_files(Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 42)).map { |path| path.basename.to_s } ==
+      ["split-gh-42-one.plan.md", "split-gh-42-two.plan.md"]
+    workspace.split_draft_files(Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 9)) == []
+    Dev::Plan::Workspace.new(project_root: build_repo(File.join(dir, "empty"))).split_draft_files(Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 42)) == []
 
     Cleanup
     FileUtils.rm_rf(dir)

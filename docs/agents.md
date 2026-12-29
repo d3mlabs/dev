@@ -42,7 +42,7 @@ pull refuses, naming both.
 | `dev plan status` | clean / ahead / behind / diverged, per linked plan. |
 | `dev plan graph <ref> [--reach] [--deep] [--check] [--json]` / `graph --org […]` | The plan printed — what an agent, a script or a pipe reads, where `open` draws: the plan's DAG read off GitHub, every node of the ref's subtree in topological order with its derived state, blockers and links, the ready set, the check findings; `--reach` adds what the subtree waits on, across plans. See [The graph](#the-graph). |
 | `dev plan open <ref> [--reach] [--local]` | The plan on the terminal — the front door to [the board](#the-board): a driver of the ref started paused and the board over it, every node and finding drawn, nothing dispatched until `b`, the ref's hold kept. The driver dispatches to the pools as `build` does, or runs the nodes here under `--local`. `q` with nothing in flight ends the driver; with a pass in flight it detaches. Needs a terminal; off one, refuses naming `graph`. See [Opening a plan](#opening-a-plan). |
-| `dev plan split <ref> [--dry] [--model <id>]` | Decompose a plan into the nodes that build it: the agent proposes, each node is a templated body staged as a draft plan file under `.cursor/plans/split/`, the staged plan is judged by `graph --check`, and the apply creates the nodes as sub-issues with their `blocked_by` edges, blockers first. `--dry` stages and stops. See [Splitting a plan](#splitting-a-plan). |
+| `dev plan split <ref> [--apply] [--model <id>]` | Decompose a plan into the nodes that build it: the agent proposes, the proposal is staged in the plan's `## Subtasks` section (one line per node) with a draft plan file per node beside the pulled plan, the staged plan is judged by `graph --check`, and `--apply` creates the nodes as sub-issues with their `blocked_by` edges, blockers first, rewriting the section as the map of slugs to issues. See [Splitting a plan](#splitting-a-plan). |
 | `dev plan build <ref> [--reach] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json]` | Drive a plan: every node of the ref's subtree run as its blockers finish — `--reach` follows the blockers into other plans — each node as a `build-node` pass dispatched to its repo's plan workflow (`--local`: run in its checkout on this machine), each sub-plan as a driver of its own; under `--watch` or `--local` the driver is a process of its own that `q` leaves building while a pass is in flight (and ends, as `stop` would, when nothing is) and Ctrl-C stops; on a terminal the local driver stays driving through a lull until the plan is complete. Lifts the hold on the ref first. See [Driving a plan](#driving-a-plan). |
 | `dev plan build-node <plan> <node> [--model <id>] [--local]` | One node's agent pass in this checkout: the brief from the plan, one `dev agent run`, and one of two ends — a PR on `ai/<n>-…`, or the node closed as completed under the agent's `Complete:` reason; a pass that leaves neither fails. See [Building a node](#building-a-node). |
 | `dev plan watch [<ref> \| <dispatch id>]` | This machine's builds — `build --local`'s and `build --watch`'s: the listing, newest first (a running build whose driver is paused listed as `paused`), or the board of one — the newest build of a ref, or a build by its dispatch id — re-attached from the record its driver writes; `q` leaves the board — the driver building while a pass is in flight, ended when nothing is. See [The board](#the-board). |
@@ -249,7 +249,7 @@ every open plan of the org plans repo and takes no ref.
 | `failed` | ❌ | the `failed` label on the node — set by its pass beside the ❌ comment, lifted by `resume` or by `build` on its own ref, taken off by the next pass at its ⏳; under the label, a latest run that failed without exiting — killed, or gone with its driver — or a failed run on GitHub, which says nothing of how its pass ended: the executor's fact, for a pass that could not write the label. A local pass that exited is judged by its label alone, so a node `resume` lifted runs again whatever its last record says |
 | `busy` | 🔒 | its latest run exited 75 (`EX_TEMPFAIL`) — the executor's fact |
 | `blocked` | ⛔ | a blocker that is none of done, no_changes, built on a PR that can merge; each named with why |
-| `manual` | ✋ | the `manual` label (set by `split` on a `Manual: yes` draft, or by hand), nothing left to wait for |
+| `manual` | ✋ | the `manual` label (set by `split --apply` on a `manual` entry of the plan's `## Subtasks`, or by hand), nothing left to wait for |
 | `placeholder` | ⚠️ | open and unblocked, in a repo this machine has no checkout of — the executor's fact; `dev plan build` alone derives it |
 | `ready` | 🟢 | open, unblocked, nothing dispatched |
 
@@ -283,22 +283,24 @@ reads from the label alone.
 `--check` applies the validity rules to the ref's plan (each sub-plan
 too under `--deep`, every open plan under `--org`), reporting each
 finding and ending non-zero on any failure. Failures: a staged
-`## Subtasks` spec; a `blocked_by` cycle; a Consumes entry with no
-matching Provides on a `blocked_by` target, or naming an opaque issue; a
-templated node with an empty goal, Success criteria or Provides; a manual
-node naming neither a command nor an observable end state; a root
-Provides entry no child realizes; a sink (a node no sibling waits on)
-whose Provides realizes no root entry — a node closed as not planned is
-out of both rules, realizing nothing; a child routed outside
-`Target repos:`; an `### Amends` entry without its *(done <date>)* mark;
-an issue the caller cannot read. Notices: an opaque node; a node whose
-title or In reads as editing a plan body; a templated leaf with several
-Provides entries and a human step in its Rollout; a `Target repos:`
-entry no child routes to; a manual node with no assignee; an edge to an
-issue outside the plan's subtree (a node of a sub-plan beneath it is
-within); an edge no Consumes entry rides, on a node that names its
-other waits (a node with no Consumes entry waits by edge on purpose);
-a node closed as completed with no PR.
+`## Subtasks` section (`<!-- dev-plan:subtasks staged -->`, or the
+older yaml spec) not yet applied; a `blocked_by` cycle; a Consumes
+entry with no matching Provides on a `blocked_by` target, or naming an
+opaque issue; a templated node with an empty goal, Success criteria or
+Provides; a manual node naming neither a command nor an observable end
+state; a root Provides entry no child realizes; a sink (a node no
+sibling waits on) whose Provides realizes no root entry — a node closed
+as not planned is out of both rules, realizing nothing; a child routed
+outside `Target repos:`; a `Target repos:` entry naming a repo the plan
+does not live in with no child there — work the driver cannot dispatch,
+*split it first*; an `### Amends` entry without its *(done <date>)*
+mark; an issue the caller cannot read. Notices: an opaque node; a node
+whose title or In reads as editing a plan body; a templated leaf with
+several Provides entries and a human step in its Rollout; a manual node
+with no assignee; an edge to an issue outside the plan's subtree (a node
+of a sub-plan beneath it is within); an edge no Consumes entry rides, on
+a node that names its other waits (a node with no Consumes entry waits
+by edge on purpose); a node closed as completed with no PR.
 
 The rules read the `### Scope` subsections — In, Out, Provides, Consumes
 — that the plan template fixes (dev#1071). A body without them is
@@ -341,65 +343,92 @@ test stands a fake behind it.
 ### Splitting a plan
 
 ```
-dev plan split <ref> [--dry] [--model <id>]
+dev plan split <ref> [--apply] [--model <id>]
 ```
 
 A plan is built node by node, and a node is a plan: the same template,
 one PR's worth of work in one repo. `split` writes that decomposition.
 The agent reads the plan's body and its existing nodes and proposes the
-nodes as facts — title, repo, goal, success criteria, In, Out, Provides,
-Consumes, whether a human does it — and dev renders each as a templated
-body: `## Problem / Opportunity`, `## Success criteria`, a `### Background`
-linking the plan's TL;DR and Key decisions by anchor, and the four
-`### Scope` subsections. A dependency is a Consumes entry naming a
-Provides entry of the node it waits on; there is no other way to order
-nodes, so the edges and the Consumes can never disagree.
+nodes as facts — a slug, title, repo, goal, success criteria, In, Out,
+Provides, Consumes, whether a human does it — and dev renders each as a
+templated body: `## Problem / Opportunity`, `## Success criteria`, a
+`### Background` linking the plan's TL;DR and Key decisions by anchor,
+and the four `### Scope` subsections. A dependency is a Consumes entry
+naming a Provides entry of the node it waits on; there is no other way
+to order nodes, so the edges and the Consumes can never disagree.
 
-Under `--dry` the nodes are staged as draft plan files,
-`.cursor/plans/split/gh-<n>/NN-<slug>.plan.md`, one per node in proposal
-order. A draft is the node's body under a few fact lines the issue never
-carries — `Repo: owner/repo`, `Manual: yes`, and for a rewrite `Node:
-owner/repo#m @ <updated_at>` — with `Model:` kept, since `build-node`
-reads it from the issue. A sibling has no number yet, so a draft names
-it by its file, `[owner/repo#?](00-base.plan.md)`, in Consumes and in
-Out; the apply resolves every token to the ref it created. Edit the
-drafts freely; the facts are read off the lines wherever they sit.
-Before anything is staged the plan as it would stand — the real root,
-its nodes as the drafts leave them — is run through `graph --check`,
-each finding named by its draft; a failure stages nothing.
+The stage is the plan's own `## Subtasks` section, written through
+`pull`/`push` like any edit of the body, so it travels with the plan
+and a clone sees it. A bare `split` pulls the plan, proposes, and
+writes the section as a marker and one line per node:
 
-Bare `split` applies a staged split as it stands, or proposes, stages and
-applies in one run when none is staged. The apply creates each draft by
-`link`'s machinery — the issue, a linked `gh-<n>-<slug>.plan.md` in place
-of the draft, the sub-issue edge to the plan, one `blocked_by` edge per
-Consumes target — in an order that creates every blocker first; a
-`Manual: yes` draft gets the `manual` label and the plan's `Champion:`
-as assignee (a plan naming no champion cannot carry a manual node).
-Applied drafts leave the stage, so an apply that stops midway resumes
-from what is left. The plan's nodes are then read back and the native
-sub-issue list is put in topological order through GitHub's priority
-endpoint, so the issue page reads as `graph` does, and the plan is
-checked once more. The nodes are not held: the plan's own hold (set by
-`new` and `link`) covers them until `build <ref>` lifts it.
+```
+## Subtasks
+<!-- dev-plan:subtasks staged -->
+- base: The base — repo d3mlabs/dev
+- dependent: The dependent — repo d3mlabs/dev — manual — consumes base, plans#104
+- kept: d3mlabs/dev#10 — A node as it stands
+```
 
-A re-run reconciles by exact title. A proposed node whose title an
-existing node carries is kept as it is when the node is closed, has a
-PR, or rests only on anchors the plan still has (the `<plan url>#anchor`
-links in its body against the plan's headings); an open node without a
-PR whose body links an anchor the plan lost is rewritten from the
-proposal, the draft carrying the node and the `updated_at` it was read
-at — the apply refuses when the node moved since, as `push` refuses a
-changed remote. A rewrite gains the edges its new Consumes entries ride
-as a creation does, and keeps the edges it had; one no entry rides any
-more is the check's notice, not the apply's to drop. A kept node whose
-proposal names a Consumes entry its body lacks gains the entry and the
-edge it rides, its prose untouched: the stage holds its own body with
-the entry added under `#### Consumes`, under a `Kept: yes` line, and
-the apply writes it through the same guard a rewrite passes. A kept
-node that is closed or has a PR gains nothing; the stage says which
-entry it did not take. A node the proposal leaves out is reported, never
-closed. `--dry` shows all of it: `kept`, `kept … — Consumes gains`,
-`rewrite`, `create`, the stale ones.
+A line `- <slug>: <title> — repo <owner/repo>` is a node the apply
+creates; its further dash-separated facts are `manual`, `consumes`
+(the slugs and refs its Consumes name) and, for a rewrite of an
+existing node, `rewrites <owner/repo#m> @ <updated_at>`. A line
+`- <slug>: <owner/repo#m> — <title>` is a node as it stands. Nothing in
+the section is prose, and the children carry no identity: the slug is
+the plan's name for the node, and the section is the only map. Each
+entry to create is rendered as a draft plan file beside the pulled
+plan, `.cursor/plans/split-gh-<n>-<slug>.plan.md`, an unlinked plan
+whose header names its `slug:` and `plan:` and whose body is the
+node's as the issue will carry it (`Model:` kept, since `build-node`
+reads it from the issue); `link` never resolves a draft as the sole
+unlinked plan. A sibling has no number yet, so a draft names it by its
+slug in the plan's repo, `owner/repo#base`, in Consumes and in Out; the
+apply resolves every token to the ref it created. Edit a draft's body
+freely and run `split <ref>` again: the section is rewritten from the
+files — title and Consumes re-read from each draft — and no proposal is
+asked for a slug that has a draft. Before anything is staged the plan
+as it would stand — the real root with the section applied, its nodes as
+the drafts leave them — is written as pulled plan files into a directory
+of its own and run through `graph --check` over `LocalStore`, each
+finding naming a staged node by its slug; a failure stages nothing.
+
+`split <ref> --apply` creates the nodes from the section, blockers
+first, by `link`'s machinery — the issue through the `Plan::Issues`
+port, the draft linked to it as `gh-<m>-<slug>.plan.md` at the
+conventional path, the sub-issue edge to the plan, one `blocked_by`
+edge per Consumes target; a `manual` entry gets the `manual` label and
+the plan's `Champion:` as assignee (a plan naming no champion cannot
+carry a manual node). The section is then rewritten as
+`<!-- dev-plan:subtasks applied -->` with `- <slug>: owner/repo#m —
+<title>` per node and pushed, the native sub-issue list is put in
+topological order through GitHub's priority endpoint, so the issue page
+reads as `graph` does, and the plan is checked once more. The nodes are
+not held: the plan's own hold (set by `new` and `link`) covers them
+until `build <ref>` lifts it. An apply with nothing staged, or with an
+entry whose draft file is gone, is refused and names the bare `split`
+that writes it.
+
+A re-run reconciles by slug against the map. A proposed node whose slug
+the map holds is kept as it is when the node is closed, has a PR, or
+rests only on anchors the plan still has (the `<plan url>#anchor` links
+in its body against the plan's headings) — a new title on the same slug
+renames it; an open node without a PR whose body links an anchor the
+plan lost is rewritten from the proposal, its line saying `rewrites
+<ref> @ <updated_at>` — the apply refuses when the node moved since, as
+`push` refuses a changed remote. A rewrite gains the edges its new
+Consumes entries ride as a creation does, and keeps the edges it had;
+one no entry rides any more is the check's notice, not the apply's to
+drop. A kept node whose proposal names a Consumes entry its body lacks
+gains the entry and the edge it rides, its prose untouched: its draft
+is its own body with the entry added under `#### Consumes`, and the
+apply writes it through the same guard a rewrite passes. A kept node
+that is closed or has a PR gains nothing; the stage says which entry it
+did not take. A new slug is a new node. A node the proposal leaves out
+stays in the map, reported and never closed; a node made by hand
+before the map is adopted under its title's slug. The stage reports all
+of it: `kept`, `kept … — Consumes gains`, `rewrite`, `create`, the stale
+ones. `--dry` is the bare verb's old spelling, kept one release.
 
 A node never edits a plan body (plans#104, *a Provides entry is a
 contract*): a plan's body is read by every node of it when dispatched, so

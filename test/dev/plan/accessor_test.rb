@@ -4315,7 +4315,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     record = records.record("20261223T100000Z-ab12")
 
     Then
-    notes(ui).any? { |text| text.start_with?("{{x}} failure: demo#1 a staged `## Subtasks` spec") }
+    notes(ui).any? { |text| text.start_with?("{{x}} failure: demo#1 a staged `## Subtasks` section") }
     notes(ui).include?("{{x}} #{REPO}#1: 1 check failure — the plan does not build until fixed; the board refuses `b` while a failure stands")
     record.events.map { |event| event.fetch("event") }.first(6) == ["check", "check", "check", "check", "pause", "state"]
     record.status == Dev::Plan::BuildRecord::Status::Finished
@@ -4480,7 +4480,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Then
     error.message == "#{REPO}#1: 1 check failure — the plan does not build until fixed"
-    notes(ui).any? { |text| text.start_with?("{{x}} failure: demo#1 a staged `## Subtasks` spec") }
+    notes(ui).any? { |text| text.start_with?("{{x}} failure: demo#1 a staged `## Subtasks` section") }
     executor.dispatches.empty?
 
     Cleanup
@@ -4501,7 +4501,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Then
     check_error.message == "#{REPO}#1: 1 check failure — the plan does not build until fixed"
-    notes(ui).any? { |text| text.start_with?("{{x}} failure: demo#1 a staged `## Subtasks` spec") }
+    notes(ui).any? { |text| text.start_with?("{{x}} failure: demo#1 a staged `## Subtasks` section") }
     executor.dispatches.empty?
     build_records(dir).record("20261223T100000Z-ab12").events.map { |event| event.fetch("event") }.uniq == ["check"]
 

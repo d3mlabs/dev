@@ -66,7 +66,9 @@ module Dev
       sig { params(plan: Plan).void }
       def check_plan(plan)
         root = plan.root
-        failure(root.ref, "a staged `#{Body::SUBTASKS_HEADING}` spec is not applied — `/split --apply` it or delete the section") if root.body.staged_subtasks?
+        if root.body.staged_subtasks?
+          failure(root.ref, "a staged `#{Body::SUBTASKS_HEADING}` section is not applied — `dev plan split #{root.ref} --apply` applies it, or delete the section")
+        end
         unreadable_children(plan)
         [root, *plan.nodes].each { |node| check_body(node) }
         check_split(plan) unless plan.leaf?
@@ -151,7 +153,11 @@ module Dev
         end
       end
 
-      # Children route within `Target repos:` when the root declares it.
+      # Children route within `Target repos:` when the root declares it,
+      # and a repo the plan does not live in is reached through a child
+      # there: a plan naming another repo with no node in it is work the
+      # driver cannot dispatch — unsplit, not a notice (plans#137). The
+      # plan's own repo needs no child: the root is there already.
       sig { params(plan: Plan).void }
       def check_routing(plan)
         repos = plan.root.body.target_repos
@@ -160,7 +166,9 @@ module Dev
         plan.nodes.reject { |node| repos.include?(node.repo) }.each do |node|
           failure(node.ref, "is routed outside #{plan.ref}'s Target repos (#{repos.join(", ")})")
         end
-        (repos - plan.nodes.map(&:repo)).each { |repo| notice(plan.ref, "Target repos names #{repo}, which no child routes to") }
+        (repos - plan.nodes.map(&:repo) - [plan.ref.owner_repo]).each do |repo|
+          failure(plan.ref, "Target repos names #{repo}, which no child routes to — split it first")
+        end
       end
 
       # The rules a node answers within its plan: a manual node's command

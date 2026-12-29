@@ -131,9 +131,21 @@ class Dev::Plan::BodyTest < Minitest::Test
     !body.templated?
   end
 
-  test "a Subtasks section already applied (no yaml fence) is not staged" do
+  test "a Subtasks section #{label} reads as state #{state.inspect}, staged: #{staged}" do
+    Given
+    body = parse("# T\n\n## Subtasks\n#{section}\n## Team\n")
+
     Expect
-    !parse("# T\n\n## Subtasks\n\n- [x] one\n").staged_subtasks?
+    body.subtasks_state == state
+    body.staged_subtasks? == staged
+    body.subtasks_lines.join("\n").strip == section.strip
+
+    Where
+    label                        | section                                                          | state     | staged
+    "with the staged marker"     | "<!-- dev-plan:subtasks staged -->\n- a: A — repo d3mlabs/dev\n" | "staged"  | true
+    "with the applied marker"    | "<!-- dev-plan:subtasks applied -->\n- a: d3mlabs/dev#2 — A\n"   | "applied" | false
+    "with the July yaml spec"    | "\n```yaml\n- a\n```\n"                                          | nil       | true
+    "already applied, no marker" | "\n- [x] one\n"                                                  | nil       | false
   end
 
   test "names_command_or_end_state? is #{expected} for #{label}" do
