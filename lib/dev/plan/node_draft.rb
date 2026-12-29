@@ -23,7 +23,8 @@ module Dev
     # sibling of the stage has no number yet, so the draft names it by
     # its file: `[repo#?](01-base.plan.md)`; the apply resolves every
     # token to the ref it created, and a Consumes entry's tokens are the
-    # order it creates in.
+    # order it creates in. A bare `#anchor` the proposal wrote is made
+    # the plan's URL and anchor, the one place it can have meant.
     class NodeDraft
       extend T::Sig
 
@@ -41,6 +42,9 @@ module Dev
       NOTHING_LINE = /\ANothing\.?\s*\z/i
       SIBLING_TOKEN = %r{\[(?<repo>[\w.-]+/[\w.-]+)#\?\]\((?<basename>[^)\s]+\.plan\.md)\)}
       FILE_SUFFIX = ".plan.md"
+      # A link to a bare `#anchor`: on the node's own page it points at
+      # nothing — the proposal meant a section of the plan.
+      BARE_ANCHOR = /\]\(#(?=[^)]+\))/
 
       sig { returns(String) }
       attr_reader :basename
@@ -200,7 +204,7 @@ module Dev
           facts << "Manual: yes" if entry.manual
           facts << "Model: #{entry.model}" if entry.model
           background = Prefill.background(Prefill::Parent.new(ref: parent, title: parent_title, html_url: parent.url))
-          Dev::Plan.to_issue_body(<<~MARKDOWN)
+          Dev::Plan.to_issue_body(anchored_to(parent, <<~MARKDOWN))
             # #{entry.title}
 
             #{facts.join("\n")}
@@ -239,6 +243,19 @@ module Dev
 
             #{entry.design}
           MARKDOWN
+        end
+
+        # Every bare `#anchor` link in the rendered body made the plan's:
+        # the template has no anchors of its own, so a bare one is the
+        # agent linking the plan's section as the rule asks, short of the
+        # URL. A kept node's own body is the author's and is not rewritten.
+        #
+        # @param parent [IssueRef] the plan being split
+        # @param markdown [String] the rendered body
+        # @return [String]
+        sig { params(parent: IssueRef, markdown: String).returns(String) }
+        def anchored_to(parent, markdown)
+          markdown.gsub(BARE_ANCHOR, "](#{parent.url}#")
         end
 
         # @return [String] the Out prose, then one line per nearby sibling

@@ -21,7 +21,7 @@ class Dev::Plan::NodeDraftTest < Minitest::Test
         "success_criteria" => ["run `dev x`", "it shows"], "in" => "The dependent.", "out" => "Nothing else.", "near" => [0],
         "provides" => [{ "name" => "verb", "text" => "the verb" }],
         "consumes" => [{ "name" => "thing", "from" => 0 }, { "name" => "flag", "from" => "d3mlabs/plans#104" }],
-        "design" => "### Design\n\nA line." },
+        "design" => "### Design\n\nA line; see [the decision](#decision-one) and [Rollout](#rollout)." },
       { "title" => "Late", "goal" => "Why three.", "success_criteria" => ["done"], "in" => "Late.", "out" => "Early.",
         "provides" => [{ "name" => "late" }.merge("text" => "the late")], "consumes" => [{ "name" => "verb", "from" => 1 }] },
     ]), default_repo: REPO)
@@ -44,7 +44,10 @@ class Dev::Plan::NodeDraftTest < Minitest::Test
     draft.text.include?("#### Out\n\nNothing else.\n- [d3mlabs/demo#?](00-base.plan.md) — Base\n")
     draft.text.include?("#### Provides\n\n- `verb` — the verb\n")
     draft.text.include?("#### Consumes\n\n- `thing` — [d3mlabs/demo#?](00-base.plan.md)\n- `flag` — plans#104\n")
-    draft.text.end_with?("### Design\n\nA line.\n")
+    draft.text.end_with?(
+      "### Design\n\nA line; see [the decision](https://github.com/d3mlabs/demo/issues/1#decision-one) " \
+      "and [Rollout](https://github.com/d3mlabs/demo/issues/1#rollout).\n",
+    )
     Dev::Plan::Body.parse(draft.text, owner_repo: draft.repo).templated?
     draft.siblings == ["00-base.plan.md"]
     draft.consumed_siblings == ["00-base.plan.md"]
