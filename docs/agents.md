@@ -33,7 +33,7 @@ pull refuses, naming both.
 | `dev plan open <ref> [--reach] [--local]` | The plan on the terminal — the front door to [the board](#the-board): a driver of the ref started paused and the board over it, every node and finding drawn, nothing dispatched until `b`, the ref's hold kept. The driver dispatches to the pools as `build` does, or runs the nodes here under `--local`. `q` with nothing in flight ends the driver; with a pass in flight it detaches. Needs a terminal; off one, refuses naming `graph`. See [Opening a plan](#opening-a-plan). |
 | `dev plan split <ref> [--dry] [--model <id>]` | Decompose a plan into the nodes that build it: the agent proposes, each node is a templated body staged as a draft plan file under `.cursor/plans/split/`, the staged plan is judged by `graph --check`, and the apply creates the nodes as sub-issues with their `blocked_by` edges, blockers first. `--dry` stages and stops. See [Splitting a plan](#splitting-a-plan). |
 | `dev plan build <ref> [--reach] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json]` | Drive a plan: every node of the ref's subtree run as its blockers finish — `--reach` follows the blockers into other plans — each node as a `build-node` pass dispatched to its repo's plan workflow (`--local`: run in its checkout on this machine), each sub-plan as a driver of its own; under `--watch` or `--local` the driver is a process of its own that `q` leaves building while a pass is in flight (and ends, as `stop` would, when nothing is) and Ctrl-C stops; on a terminal the local driver stays driving through a lull until the plan is complete. Lifts the hold on the ref first. See [Driving a plan](#driving-a-plan). |
-| `dev plan build-node <plan> <node> [--model <id>] [--local]` | One node's agent pass in this checkout: the brief from the plan, one `dev agent run`, and a PR on `ai/<n>-…` or the node closed as not planned. See [Building a node](#building-a-node). |
+| `dev plan build-node <plan> <node> [--model <id>] [--local]` | One node's agent pass in this checkout: the brief from the plan, one `dev agent run`, and one of two ends — a PR on `ai/<n>-…`, or the node closed as completed under the agent's `Complete:` reason; a pass that leaves neither fails. See [Building a node](#building-a-node). |
 | `dev plan watch [<ref> \| <dispatch id>]` | This machine's builds — `build --local`'s and `build --watch`'s: the listing, newest first (a running build whose driver is paused listed as `paused`), or the board of one — the newest build of a ref, or a build by its dispatch id — re-attached from the record its driver writes; `q` leaves the board — the driver building while a pass is in flight, ended when nothing is. See [The board](#the-board). |
 | `dev plan stop <ref> \| <dispatch id>` | Stop a detached build — the newest build of a ref, or a build by its dispatch id — as Ctrl-C at its watcher would: the driver ends its passes (a dispatched driver leaves its runs to GitHub) and writes its tally, which is printed. A build whose driver is not running is refused. See [The board](#the-board). |
 | `dev plan hold <ref>` / `dev plan resume <ref>` | Put the `held` label on an issue / take `held` and `failed` off it, saying which. A held node never runs; a held plan holds every node under it; a node whose pass failed carries `failed` until `resume` clears it. `new` and `link` hold the plan they create; `build <ref>` lifts both marks on its ref alone. |
@@ -230,8 +230,8 @@ every open plan of the org plans repo and takes no ref.
 
 | State | Glyph | Derived from |
 |---|---|---|
-| `done` | ✅ | closed as completed, or its PR merged; a sub-plan: every node done or no_changes |
-| `no_changes` | ➖ | closed as not planned |
+| `done` | ✅ | closed as completed — by a person, or by a pass whose agent stated the work already exists (its `Complete:` line, under the ➖ comment) — or its PR merged; a sub-plan: every node done or no_changes |
+| `no_changes` | ➖ | closed as not planned, by a person; a pass never closes a node this way (a pass that changed nothing and stated no completion fails instead) |
 | `built` | 🛠️ | an open PR on its `ai/<n>-…` branch |
 | `running` / `queued` | ⏳ / 🕒 | its run is in progress / accepted and waiting — the executor's fact |
 | `held` | ⏸️ | the `held` label on the node, or on its plan's root (*held by its plan*) — set by `new`/`link` at creation and by `hold`, lifted by `resume` or by `build` on its own ref |
@@ -401,8 +401,9 @@ dev plan build-node <plan> <node> [--model <id>] [--local]
 One node's pass, the job the [plan workflow stub](#the-plan-workflow-stub)
 runs: the verb reads the plan's graph, assembles the node's brief, runs
 one `dev agent run` pass in a worktree of this checkout's repo with the
-brief as the prompt, and leaves one of two results on GitHub. `<node>`
-is the plan itself
+brief as the prompt, and leaves one of two ends on GitHub — a PR, or the
+node closed as completed under the agent's stated reason — or fails
+when the agent left neither. `<node>` is the plan itself
 for a leaf (a plan with no sub-issues). In a job the dispatch inputs
 arrive on the environment (`DEV_PLAN_REQUESTER`, `DEV_PLAN_DISPATCH_ID`,
 `DEV_PLAN_BASES`, `DEV_PLAN_MODEL`, `DEV_PLAN_DRIVER_RUN`) and the run is
@@ -435,8 +436,14 @@ The instructions tell the agent to implement the node alone, run every
 check the repo configures (tests, and the `typecheck`, `style` and
 `coverage` verbs where `dev` lists them — coverage after the full suite,
 since it judges against the report that run wrote), commit nothing,
-and — when the node calls for no change — change nothing and say why.
-They name the `dev-plan` skill that applies: the one shipped
+and they spell the pass's two ends: the changes it leaves become a PR;
+a node whose work already exists in the repository without a change is
+declared complete by ending the final message with one line,
+`Complete: <why the work already exists>` — and a node whose work
+belongs in another repository, or that the agent could not do, is not
+complete: the agent says what stopped it and stops, without the line,
+and the pass fails for a person to read. They name the `dev-plan`
+skill that applies: the one shipped
 with the dev running the pass (`share/cursor-skills/dev-plan/SKILL.md`
 under its root — a checkout's when `bin/dev` drives, the installed
 tree's otherwise), over any copy the agent's session discovered. And
@@ -490,12 +497,25 @@ the base head by each rebase ai-flow makes. Without it a branch cut on
 a dependency's head would fork from the merge-base, below the
 dependency's commits once that dependency was itself rebased, and the
 squash before the rebase would fold the dependency in under its
-message. When the agent changes nothing the node is closed as not
-planned under a ➖ comment carrying the agent's account of why. Once the
-PR is open or the node closed, the build containers `dev up` stood on
-the worktree are removed, then the worktree (`git worktree remove`) and
-its local branch: a built node leaves no container, no worktree and no
-local branch, only the branch on origin under its PR.
+message. When the agent changes nothing, the pass reads the last line
+of its final message: a `Complete: <reason>` line (`Plan::Completion`
+— the line must be the last, and its reason non-empty; nothing else in
+the message is read) closes the node as **completed**
+(`state_reason: completed`) under a ➖ comment carrying that reason,
+and the derivation reads the node `done`. No such line — the agent
+said the work belongs elsewhere, could not find what the node asked
+for, or stopped short — is no end at all: the pass fails with
+`NoOutcomeError`, *the agent changed nothing and stated no
+completion*, marked ❌ like any failure (below), and the node stays
+open until a person reads it. A pass never closes a node as not
+planned: on GitHub that means *closed without being looked at*, and
+the derivation reads it as `no_changes`, which satisfies every
+dependent — the closure that let plans#136 move on over a node nobody
+built. Once the PR is open or the node closed, the build containers
+`dev up` stood on the worktree are removed, then the worktree
+(`git worktree remove`) and its local branch: a built node leaves no
+container, no worktree and no local branch, only the branch on origin
+under its PR.
 
 **Marks.** A pass leaves one comment on the node. After the job's
 *already underway* check, the verb's first GitHub act posts it as a
@@ -508,9 +528,10 @@ job, `dev plan build <ref> --local [--model <id>]` with the ref as the
 operator typed it (`dev#1078`, `plans#104`, `1078`) for a `build-node
 --local` pass. When the pass ends, that same comment is edited in place
 into its terminal form, the first line kept in shape: ✅ Built with the
-PR's URL on the second line; ✅ Closed as not planned, the agent's
-account staying as the separate ➖ comment under it; or ❌ Failed with
-the reason's first line (an agent that stopped without completing, a
+PR's URL on the second line; ✅ Closed as completed, the agent's
+`Complete:` reason staying as the separate ➖ comment under it; or ❌
+Failed with the reason's first line (an agent that stopped without
+completing, one that changed nothing and stated no completion, a
 refused push, a failed `dev up`), the `failed` label added to the node
 in the same step — the mark every driver and machine reads the failure
 from, lifted by `dev plan resume <ref>`; the ⏳ step takes it off when

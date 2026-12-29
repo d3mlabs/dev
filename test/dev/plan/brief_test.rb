@@ -130,12 +130,12 @@ class Dev::Plan::BriefTest < Minitest::Test
     Then "the node's own body, verbatim"
     text.include?("NODE d3mlabs/dev#1075: Build node\n<<<BODY>>>\n# Build node\n\nModel: acme-mini\n\nThe node's own body.\n<<<END BODY>>>")
 
-    # each blocker in edge order: Provides, PR summary and diff; an untemplated blocker says so; a not-planned one has no PR
+    # each blocker in edge order: Provides, PR summary and diff; an untemplated blocker says so; one closed without a PR says so
     text.index("<<<DEPENDENCY d3mlabs/dev#1071") < text.index("<<<DEPENDENCY d3mlabs/dev#1072")
     text.index("<<<DEPENDENCY d3mlabs/dev#1072") < text.index("<<<DEPENDENCY d3mlabs/dev#1073")
     text.include?("Provides:\n- `plan template` — the Scope headings\nPR: #{PR_A}\nSummary:\nAdds the template.\nDiff:\ndiff --git a/t b/t\n+template")
     text.include?("Provides:\n#{Dev::Plan::BriefAssembler::UNTEMPLATED_PROVIDES}\nPR: #{PR_B}")
-    text.include?("<<<DEPENDENCY d3mlabs/dev#1073: Agent>>>\nProvides:\n- `agent` — the launcher\nPR: none (closed as not planned, or not yet on GitHub)")
+    text.include?("<<<DEPENDENCY d3mlabs/dev#1073: Agent>>>\nProvides:\n- `agent` — the launcher\nPR: none (closed without one, or not yet on GitHub)")
     reads.read == [[:fetch, PR_A], [:diff, PR_A], [:fetch, PR_B], [:diff, PR_B]]
 
     # the parent first, then its parent, each its TL;DR and Key decisions with the decisions' headings, nothing else of the body
@@ -162,6 +162,21 @@ class Dev::Plan::BriefTest < Minitest::Test
     text.include?("supersedes any `dev-plan` skill your session discovered elsewhere")
     text.include?("Edit files with your editor tool")
     text.include?("`typecheck`, `style` and `coverage`")
+  end
+
+  # dev#1244: the pass's two ends, told to the agent in the brief's last
+  # paragraph; the line it names is the one `Completion` reads.
+  test "the instructions end on the pass's two ends: a PR from the changes, or a completed closure on a `Complete:` line; work elsewhere or work not done is not a completion, and the pass fails" do
+    When
+    text, = assemble(store, trusted: EVERYONE)
+
+    Then
+    text.end_with?("#{Dev::Plan::Brief::ENDS_RULE}\n")
+    text.include?("end your final message with one line of its own, `Complete: <why the work already exists>`")
+    text.include?("A node whose work belongs in another repository, or that you could not do, is not complete: do not write the line")
+    text.include?("The pass then fails and a person reads it.")
+    !text.include?("change nothing and say why in one paragraph")
+    !text.include?("not planned")
   end
 
   test "the provenance gate: a blocker's Provides and an ancestor's sections enter only when their author is trusted on their repo, else the omission is spelled; PR text and sibling titles are never gated" do

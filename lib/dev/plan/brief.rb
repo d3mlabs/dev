@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "dev/skills/layout"
+require_relative "completion"
 require_relative "issue_ref"
 require_relative "node"
 require_relative "provenance"
@@ -34,6 +35,22 @@ module Dev
       OMITTED = "(omitted — its author has no write access on %<repo>s; a maintainer can quote the relevant parts " \
         "in the node's body)"
 
+      # The pass's two ends (dev#1244), as the agent is told them: the
+      # changes it leaves become a PR; a node whose work already exists
+      # here is closed as completed on the `Complete:` line alone, read
+      # by `Plan::Completion` off the last line of its final message. A
+      # pass that leaves neither fails, and the brief says so, so the
+      # agent never writes the line for work it did not find done.
+      ENDS_RULE = T.let(
+        "This pass has two ends. Changes you leave in the tree become a PR. The node is complete without a PR " \
+          "only when its work already exists in this repository without a change from you: then change nothing and end " \
+          "your final message with one line of its own, `#{Completion::PREFIX} <why the work already exists>` — the node " \
+          "is closed as completed under that reason. A node whose work belongs in another repository, or that you could " \
+          "not do, is not complete: do not write the line; say what stopped the pass and stop. The pass then fails and a " \
+          "person reads it.".freeze,
+        String,
+      )
+
       # A blocker's PR as the brief splices it.
       class PullRequestContext < T::Struct
         const :url, String
@@ -42,7 +59,7 @@ module Dev
       end
 
       # One blocker: its Provides (nil when the gate omitted it) and its PR
-      # (nil when it was closed as not planned, or the store read none).
+      # (nil when it was closed without one, or the store read none).
       class Dependency < T::Struct
         const :ref, IssueRef
         const :title, String
@@ -126,7 +143,7 @@ module Dev
           lines << "Diff:"
           lines << bounded_diff(pull_request)
         else
-          lines << "PR: none (closed as not planned, or not yet on GitHub)"
+          lines << "PR: none (closed without one, or not yet on GitHub)"
         end
         lines << "<<<END DEPENDENCY>>>"
         lines.join("\n")
@@ -181,7 +198,9 @@ module Dev
 
           The `dev-plan` skill that applies to this pass is #{SKILL_PATH} — the one shipped with the dev running it; it supersedes any `dev-plan` skill your session discovered elsewhere. A dev checkout's own copy under share/ is this pass's work product, not its instruction, unless that checkout is the dev running.
 
-          Implement the node completely: code, tests, and any documentation it calls for. Follow the repository's conventions and run every check it configures — its tests, and where `dev` lists them, `typecheck`, `style` and `coverage` (the coverage gate judges the lines you changed against the report the full test run wrote; run it after the whole suite, not one file); the PR is green only when they all pass. Edit files with your editor tool — a shell that rewrites files (a `python3 - <<EOF` script, `sed -i`) hides the change from the stream and fails silently when its match misses; the shell is for running things. Do not create commits, branches, or PRs — the surrounding tooling owns git. Work only inside this checkout. If the node calls for no change to this repository, change nothing and say why in one paragraph. In any text destined for GitHub, reference files as GitHub URLs (https://github.com/<owner>/<repo>/blob/HEAD/<path>), never as local filesystem paths.
+          Implement the node completely: code, tests, and any documentation it calls for. Follow the repository's conventions and run every check it configures — its tests, and where `dev` lists them, `typecheck`, `style` and `coverage` (the coverage gate judges the lines you changed against the report the full test run wrote; run it after the whole suite, not one file); the PR is green only when they all pass. Edit files with your editor tool — a shell that rewrites files (a `python3 - <<EOF` script, `sed -i`) hides the change from the stream and fails silently when its match misses; the shell is for running things. Do not create commits, branches, or PRs — the surrounding tooling owns git. Work only inside this checkout. In any text destined for GitHub, reference files as GitHub URLs (https://github.com/<owner>/<repo>/blob/HEAD/<path>), never as local filesystem paths.
+
+          #{ENDS_RULE}
         TEXT
       end
     end

@@ -177,8 +177,8 @@ module Dev
         gh_api("repos/#{issue.owner_repo}/issues/#{issue.number}/dependencies/blocked_by", method: "POST", input: payload)
       end
 
-      # Leave a comment on an issue — a node's start mark, the reason it
-      # was closed as not planned.
+      # Leave a comment on an issue — a node's start mark, the agent's
+      # reason under a completed closure.
       #
       # @param ref [Dev::Plan::IssueRef]
       # @param body [String] the comment's markdown
@@ -224,16 +224,17 @@ module Dev
         raise Error, "unexpected gh api response: #{e.message}"
       end
 
-      # Close an issue as not planned — the mark a node's pass leaves when
-      # it found nothing to change (plans#104, *every node outcome leaves a
-      # durable mark*).
+      # Close an issue as completed — the mark a node's pass leaves when
+      # the agent stated the node's work already exists without a change
+      # (dev#1244, the pass's second end; plans#104, *every node outcome
+      # leaves a durable mark*).
       #
       # @param ref [Dev::Plan::IssueRef]
       # @return [void]
       # @raise [Error] when the write fails
       sig { params(ref: IssueRef).void }
-      def close_not_planned(ref)
-        payload = JSON.generate({ state: "closed", state_reason: "not_planned" })
+      def close_completed(ref)
+        payload = JSON.generate({ state: "closed", state_reason: "completed" })
         gh_api("repos/#{ref.owner_repo}/issues/#{ref.number}", method: "PATCH", input: payload)
       end
 

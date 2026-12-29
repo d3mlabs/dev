@@ -986,9 +986,10 @@ module Dev
       # dev#1143): the brief from the node's body, its blockers' Provides
       # and PR diffs, the parent's TL;DR and Key decisions, its siblings'
       # titles and the base refs; the result a PR on `ai/<n>-…` with the
-      # requester as reviewer, or the node closed as not planned, the
-      # worktree removed; a failed pass keeps it and names it in its
-      # mark. Inside the plan workflow's job the
+      # requester as reviewer, or the node closed as completed under the
+      # agent's `Complete:` reason (dev#1244), the worktree removed; a
+      # pass that leaves neither fails, and a failed pass keeps the
+      # worktree and names it in its mark. Inside the plan workflow's job the
       # dispatch inputs are read from the environment the stub set
       # (`DEV_PLAN_*`); `local` runs the same pass for the operator, who is
       # then the requester, with the bases read off the blockers' open PRs

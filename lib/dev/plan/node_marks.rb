@@ -15,17 +15,17 @@ module Dev
     # as the start comment, a blockquote of up to three lines saying this
     # node is being built, from where and for whom, and edited into its
     # terminal form in the same shape (✅ Built with the PR, ✅ Closed as
-    # not planned, ❌ Failed naming the worktree it kept) — the
-    # not-planned closure's reason, and the PR's title and body with its
-    # stamp. Pure text over the job's facts; of it all, only the workflow
-    # patch under the built comment's marker is ever read back by dev
+    # completed, ❌ Failed naming the worktree it kept) — the completed
+    # closure's reason, and the PR's title and body with its stamp. Pure
+    # text over the job's facts; of it all, only the workflow patch under
+    # the built comment's marker is ever read back by dev
     # (`apply-workflows`, dev#1181).
     class NodeMarks
       extend T::Sig
 
       BUILDING = "⏳ Building"
       BUILT = "✅ Built"
-      NOT_PLANNED = "✅ Closed as not planned"
+      COMPLETED = "✅ Closed as completed"
       FAILED = "❌ Failed"
       NO_CHANGES = "➖ No changes"
       WORKTREE_LINE = "worktree: %<path>s"
@@ -88,13 +88,14 @@ module Dev
         blockquote([headline(BUILT), pull_request_url, format(PATCH_TOO_LARGE, size: patch.diff.size)])
       end
 
-      # The not-planned mark the start comment is edited into; the agent's
-      # account is the separate comment under it (#no_changes_comment).
+      # The completed mark the start comment is edited into (dev#1244);
+      # the agent's reason is the separate comment under it
+      # (#completion_comment).
       #
       # @return [String]
       sig { returns(String) }
-      def not_planned_comment
-        blockquote([headline(NOT_PLANNED)])
+      def completed_comment
+        blockquote([headline(COMPLETED)])
       end
 
       # The failure mark: the run, the reason's first line, and the
@@ -113,16 +114,15 @@ module Dev
         ].compact)
       end
 
-      # The reason the node was closed as not planned: the agent's own
-      # account of why nothing changed, under the mark.
+      # The reason the node was closed as completed without a change: the
+      # agent's `Complete:` line, under the ➖ mark. A completion without
+      # a reason does not parse, so there is always one to carry.
       #
-      # @param account [String] the agent's final text
+      # @param reason [String] the `Completion`'s reason
       # @return [String]
-      sig { params(account: String).returns(String) }
-      def no_changes_comment(account)
-        text = account.strip
-        body = text.empty? ? "(the agent left no account of why)" : text
-        "#{blockquote([headline(NO_CHANGES)])}\n\n#{body}"
+      sig { params(reason: String).returns(String) }
+      def completion_comment(reason)
+        "#{blockquote([headline(NO_CHANGES)])}\n\n#{reason}"
       end
 
       # @return [String] the PR's title: the node's
