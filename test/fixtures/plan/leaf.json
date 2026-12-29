@@ -1,0 +1,73 @@
+{
+  "captured_at": "2026-12-29T13:03:59Z",
+  "command": "gh api graphql --input -",
+  "request": {
+    "query": "query($owner: String!, $name: String!, $number: Int!) {\n  rateLimit { cost remaining resetAt }\n  repository(owner: $owner, name: $name) {\n    issue(number: $number) { ...NodeFields }\n  }\n}\nfragment NodeFields on Issue {\n  number title body state stateReason updatedAt\n  author { login }\n  repository { nameWithOwner }\n  labels(first: 50) { nodes { name } }\n  assignees(first: 20) { nodes { login } }\n  parent { number repository { nameWithOwner } }\n  subIssuesSummary { total }\n  blockedBy(first: 100) { pageInfo { hasNextPage endCursor } nodes { number repository { nameWithOwner } } }\n  closedByPullRequestsReferences(first: 2, includeClosedPrs: true) {\n    pageInfo { hasNextPage endCursor }\n    nodes { ...PullRequestFields }\n  }\n}\nfragment PullRequestFields on PullRequest {\n  number title url body merged state headRefName mergeable\n  repository { nameWithOwner }\n  labels(first: 3) { pageInfo { hasNextPage endCursor } nodes { name } }\n  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }\n}\n\n\n",
+    "variables": {
+      "owner": "d3mlabs",
+      "name": "dev",
+      "number": 1247
+    }
+  },
+  "response": {
+    "data": {
+      "rateLimit": {
+        "cost": 1,
+        "remaining": 3255,
+        "resetAt": "2026-12-29T13:12:34Z"
+      },
+      "repository": {
+        "issue": {
+          "number": 1247,
+          "title": "The sized plan query: pages sized to the org's plans and followed by cursor, `fetch_leaf` chosen from the parent's count, the cost and equality tests over recorded responses, and *The read budget* recipe in `docs/agents.md`",
+          "body": "# The sized plan query: pages sized to the org's plans and followed by cursor, `fetch_leaf` chosen from the parent's count, the cost and equality tests over recorded responses, and *The read budget* recipe in `docs/agents.md`\n\n## Problem / Opportunity\n\nGitHub prices a query by the list sizes it declares, not the data it returns: `PLAN_QUERY`'s `subIssues(first: 100)` × `closedByPullRequestsReferences(first: 20)` × `labels(first: 20)` declares about 4,400 requests and costs 44 points for a program of nine children or a leaf with none. Sized to the org's measured distribution — `subIssues(first: 50)`, PRs `first: 2`, PR labels `first: 3`, each followed by cursor when it overflows — a plan costs 5 and a leaf read without a sub-issue page costs 1, the walk derives the same reach, the hundred-sub-issue refusal goes, and the docs carry the recipe to size the pages again when the plans outgrow them.\n\n## Success criteria\n\n- `GitHubStore`'s plan query declares `subIssues(first: 50)`, `closedByPullRequestsReferences(first: 2)` and PR `labels(first: 3)`, each with `pageInfo { hasNextPage endCursor }`; the three sizes are constants sitting together in `GitHubStore` with the 2026-12-28 measurement that chose them in the comment beside them.\n- A connection that overflows its page is read on by cursor until `hasNextPage` is false; a plan with more than a hundred sub-issues reads instead of refusing, and `TooLargeError` is removed.\n- `GitHubStore#fetch_leaf(ref)` reads a node with no `subIssues` connection; `GraphReader`'s walk calls it for a child whose parent's listing says `subIssuesSummary.total == 0` and `fetch` for the rest.\n- Over recorded responses, a plan costs 5 points and a leaf 1, asserted by the `rateLimit { cost }` GitHub reported for the recorded response — not a number nobody measured.\n- The reach a walk derives with the sized query is identical to the one today's query derives, asserted over one fixture read both ways, including a plan whose sub-issues overflow the page and are followed by cursor.\n- `docs/agents.md` gains *The read budget* under *Driving a plan*: the cost formula in one paragraph, the three page sizes and the distribution they were sized to, the two `gh api graphql` queries to run again (per-repo distribution of sub-issue counts, closing PRs per issue and labels per PR; the plan query with `rateLimit { cost }` on a real plan), when to run them (a pass's `budget` cost climbing for a plan that has not grown; a new repo joining the org's plans; a plan larger than the sub-issue page), and what to change (the constants and the cost test).\n- The suite is green; the release notes say `Changed` — a plan query costs 5 points and a leaf 1, a plan of any size reads; `Removed` — the hundred-sub-issue refusal.\n\n## Tech design\n\n### Background\n\nPart of [d3mlabs/plans#136](https://github.com/d3mlabs/plans/issues/136), *The read budget: the plan query's pages sized to the org's plans and a leaf read without them, every pass saying what it cost and what is left, a driver pacing itself to the hour before the store refuses, and the recipe for re-sizing as the plans grow*. Its [TL;DR](https://github.com/d3mlabs/plans/issues/136#tldr) and [Key decisions](https://github.com/d3mlabs/plans/issues/136#key-decisions) are this plan's background: link the anchors it relies on, never copy them.\n\n### Scope\n\n#### In\n\nThe three page-size constants and their comment in `GitHubStore`; `pageInfo` on every sized connection and the cursor follow; `fetch_leaf`; `GraphReader::Walk`'s choice between `fetch_leaf` and `fetch` from the parent's `subIssuesSummary.total`; removal of `TooLargeError`; the cost tests and the reach-equality test over recorded responses; *The read budget* in `docs/agents.md`.\n\n#### Out\n\nThe `rateLimit` selection, the tally and the `budget` event (the meter node, which this stands on); the pacing rule, the `paced` event and `docs/cli.md` (the pacing node); a `plan: page_sizes:` setting in `dev.yml`; sizing at runtime from the counts; aliases reading several plans in one query; a cache shared by drivers on one machine; a verb that runs the recipe; GitHub Enterprise limits.\n- dev#1248 — Budget pacing: the driver's tick stretched to what the remainder affords before the reset, a fifth kept back, the `paced` event and footer word, back to normal at the reset; `budget` and `paced` in `docs/cli.md`\n\n#### Provides\n\n- `sized-plan-query` — `PLAN_QUERY` with `subIssues(first: 50)`, PRs `first: 2`, PR labels `first: 3`, every sized page followed by cursor; `fetch_leaf` without the sub-issue page, chosen by the walk from the parent's count; a plan 5 points, a leaf 1, pinned by test; `TooLargeError` gone.\n- `read-budget-recipe` — *The read budget* in `docs/agents.md` under *Driving a plan*: the formula, the constants and their distribution, the two queries, when to run them, what to change.\n\n#### Consumes\n\n- `store-meter` — dev#1246\n\nSee [Decision: size the pages to the org's distribution, follow an overflow by cursor, and read a leaf without the sub-issue page](https://github.com/d3mlabs/plans/issues/136#decision-size-the-pages-to-the-orgs-distribution-follow-an-overflow-by-cursor-and-read-a-leaf-without-the-sub-issue-page) and [Decision: the sizes are constants with a recipe, not a setting](https://github.com/d3mlabs/plans/issues/136#decision-the-sizes-are-constants-with-a-recipe-not-a-setting). The distribution and the per-repo figures to cite beside the constants and in the docs are in the plan's Tech design § Background (the 2026-12-28 measurement). The cost test reads the `rateLimit { cost }` the store-meter node already parses from each recorded response; recorded responses for the cost test must be captured from GitHub, with the capture command named in the docs recipe. A `first:` is a page, never a cap: the cursor follow keeps the walk's result identical, only the price changes.\n",
+          "state": "OPEN",
+          "stateReason": null,
+          "updatedAt": "2026-12-29T12:50:09Z",
+          "author": {
+            "login": "JPDuchesne"
+          },
+          "repository": {
+            "nameWithOwner": "d3mlabs/dev"
+          },
+          "labels": {
+            "nodes": []
+          },
+          "assignees": {
+            "nodes": []
+          },
+          "parent": {
+            "number": 136,
+            "repository": {
+              "nameWithOwner": "d3mlabs/plans"
+            }
+          },
+          "subIssuesSummary": {
+            "total": 0
+          },
+          "blockedBy": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "MQ"
+            },
+            "nodes": [
+              {
+                "number": 1246,
+                "repository": {
+                  "nameWithOwner": "d3mlabs/dev"
+                }
+              }
+            ]
+          },
+          "closedByPullRequestsReferences": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": null
+            },
+            "nodes": []
+          }
+        }
+      }
+    }
+  }
+}

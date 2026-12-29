@@ -7,16 +7,23 @@ require "dev/plan"
 # the forge behind it not reproducible in a temp dir. Issues are added
 # with their facts (parent, blockers, labels, closure, PR, body); `fetch`
 # assembles a plan from them as GitHub would (the root and its direct
-# sub-issues), `open_plans` lists a repo's open, parentless issues. Each
-# fetch is recorded so a test asserts what the reader loaded, not only
-# what it showed; an unknown ref is the store's refusal.
+# sub-issues), `fetch_leaf` the node alone, `open_plans` lists a repo's
+# open, parentless issues. Each fetch is recorded — a leaf read apart
+# from a plan read, since they cost differently on GitHub (plans#136) —
+# so a test asserts what the reader loaded, not only what it showed; an
+# unknown ref is the store's refusal.
 class FakePlanStore < Dev::Plan::Store
+  # @return [Array<Dev::Plan::IssueRef>] every ref read whole, in order
   attr_reader :fetched
+
+  # @return [Array<Dev::Plan::IssueRef>] every ref read as a leaf, in order
+  attr_reader :leaf_fetched
 
   def initialize
     super
     @issues = {}
     @fetched = []
+    @leaf_fetched = []
     @refusals = []
   end
 
@@ -110,11 +117,14 @@ class FakePlanStore < Dev::Plan::Store
 
   def fetch(ref)
     @fetched << ref
-    refusal = @refusals.shift
-    raise refusal if refusal
-    raise Dev::Plan::Store::UnreadableError, "#{ref} cannot be read" unless @issues.key?(ref)
-
+    refuse(ref)
     Dev::Plan::Plan.new(root: node(ref), nodes: children_of(ref).map { |child| node(child) })
+  end
+
+  def fetch_leaf(ref)
+    @leaf_fetched << ref
+    refuse(ref)
+    node(ref)
   end
 
   def open_plans(owner_repo)
@@ -122,6 +132,14 @@ class FakePlanStore < Dev::Plan::Store
   end
 
   private
+
+  # The scripted refusal, if any; else the store's own for a ref it does
+  # not hold.
+  def refuse(ref)
+    refusal = @refusals.shift
+    raise refusal if refusal
+    raise Dev::Plan::Store::UnreadableError, "#{ref} cannot be read" unless @issues.key?(ref)
+  end
 
   def parse(text)
     Dev::Plan::IssueRef.parse(text, default_repo: "d3mlabs/plans")

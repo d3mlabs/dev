@@ -59,6 +59,14 @@ module Dev
         Plan.new(root: proposed_node(draft), nodes: @store.fetch(ref).nodes)
       end
 
+      sig { override.params(ref: IssueRef).returns(Node) }
+      def fetch_leaf(ref)
+        return proposed_plan.root if ref == @plan.ref
+
+        draft = @drafts.find { |candidate| @refs.fetch(candidate.basename) == ref }
+        draft.nil? ? @store.fetch_leaf(ref) : proposed_node(draft)
+      end
+
       sig { override.params(owner_repo: String).returns(T::Array[IssueRef]) }
       def open_plans(owner_repo)
         @store.open_plans(owner_repo)

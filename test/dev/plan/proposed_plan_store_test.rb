@@ -158,4 +158,29 @@ class Dev::Plan::ProposedPlanStoreTest < Minitest::Test
     proposed.fetch(Dev::Plan::IssueRef.new(owner_repo: REPO, number: 2)).root.title == "Other"
     proposed.open_plans(REPO).map(&:number) == [1, 2]
   end
+
+  test "a leaf read answers as a whole read does: the proposed root, a rewritten node, a provisional node, the store's for the rest (plans#136)" do
+    Given "Dependent exists and is rewritten; another issue is the store's alone"
+    store = store_with(
+      [["#{REPO}#11"], { title: "Dependent", parent: "#{REPO}#1", body: FakePlanStore.templated_body(title: "Dependent", provides: ["`verb` — old"]) }],
+      [["#{REPO}#2"], { title: "Other" }],
+    )
+    plan = store.fetch(PLAN)
+    existing = plan.nodes.find { |node| node.ref.number == 11 }
+    proposed = Dev::Plan::ProposedPlanStore.new(store: store, plan: plan, drafts: drafts(proposal, node: existing), champion: "jp")
+    base_ref = proposed.refs.fetch("00-base.plan.md")
+
+    When
+    root = proposed.fetch_leaf(PLAN)
+    rewritten = proposed.fetch_leaf(Dev::Plan::IssueRef.new(owner_repo: REPO, number: 11))
+    provisional = proposed.fetch_leaf(base_ref)
+    other = proposed.fetch_leaf(Dev::Plan::IssueRef.new(owner_repo: REPO, number: 2))
+
+    Then "each the node its whole read would root; only the pass-through reached the store, as a leaf"
+    [root.ref, root.sub_issue_count] == [PLAN, 2]
+    [rewritten.ref.number, rewritten.body.provides.map(&:text), rewritten.blocked_by] == [11, ["`verb` — the verb"], [base_ref]]
+    [provisional.ref, provisional.title, provisional.parent] == [base_ref, "Base", PLAN]
+    other.title == "Other"
+    store.leaf_fetched == [Dev::Plan::IssueRef.new(owner_repo: REPO, number: 2)]
+  end
 end

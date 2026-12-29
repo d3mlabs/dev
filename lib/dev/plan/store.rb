@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require_relative "issue_ref"
+require_relative "node"
 require_relative "plan"
 
 module Dev
@@ -52,6 +53,18 @@ module Dev
       # @raise [RateLimitedError] when the store's budget is spent until a known instant
       sig { abstract.params(ref: IssueRef).returns(Plan) }
       def fetch(ref); end
+
+      # The node alone by its ref — its marks and edges, without the page
+      # of sub-issues a plan read carries (plans#136): what the walk reads
+      # of a blocker nothing has listed yet, a fraction of a plan's price.
+      # Its `sub_issue_count` says whether `fetch` has nodes to add.
+      #
+      # @param ref [IssueRef]
+      # @return [Node]
+      # @raise [UnreadableError] when the caller cannot read the issue
+      # @raise [RateLimitedError] when the store's budget is spent until a known instant
+      sig { abstract.params(ref: IssueRef).returns(Node) }
+      def fetch_leaf(ref); end
 
       # Every open plan of a repo — its open issues that are no one's
       # sub-issue: the roots `--org` stands the graph on.

@@ -33,17 +33,50 @@ module Dev
     # the query cost against the login's hour, what is left, and when the
     # hour resets — the number a driver's `budget` says per pass, and the
     # reset a rate-limited read is held to.
+    #
+    # GitHub prices a query by the pages it declares, not the data it
+    # returns: the requests its connections would take were every page
+    # full, summed down the nesting, divided by a hundred and rounded,
+    # one point the least. So every page here is sized to the org's
+    # plans (plans#136) and a `first:` is a page, never a cap: a
+    # connection that overflows its page is read on page by page until
+    # `hasNextPage` is false, so the plan read is the same whatever the
+    # sizes — only its price moves. A plan costs 4 points, a leaf read
+    # through `fetch_leaf` 1; the recipe for sizing the pages again is
+    # *The read budget* in docs/agents.md.
     class GitHubStore < Store
       extend T::Sig
 
       # gh failed for a reason other than the issue being unreadable.
       class Error < RuntimeError; end
 
-      # A plan larger than one page of the query: the store refuses rather
-      # than returning part of a plan.
-      class TooLargeError < RuntimeError; end
-
+      # The plan query's page sizes, chosen from the org's plans as
+      # measured on 2026-12-28 — the last hundred issues and PRs of each
+      # repo (plans#136 § Background; the queries are in docs/agents.md,
+      # *The read budget*). Sub-issue counts above zero: plans 53, 30,
+      # 29, 26, 26, 24, 18, 18, 15, 15, 9, 9; dev 7; ai-flow 1 — fifty
+      # covers every plan but plans#50's 53, which reads on by one more
+      # page, and leaves the thirties room to grow; thirty would cost 2
+      # points, a plan at its edge paying a second page the day it gains
+      # a node.
+      # Closing PRs per issue: plans at most 1, dev at most 2 (one issue
+      # in a hundred), ai-flow at most 1 — two covers all but one issue
+      # in three hundred. Labels per PR: none anywhere but three ai-flow
+      # PRs with 2 — three covers every PR seen, with room for one more.
+      # The cost: 50 × (4 connections a node declares + 2 PRs × 2) + the
+      # root's own 9 = 409 requests → 4 points; a leaf without the
+      # sub-issue page, 8 → 1. Change a size with the measurement that
+      # moved it beside it, and the cost test's recorded responses with
+      # it (`bin/record-plan-queries.rb`).
+      SUB_ISSUES_PAGE = 50
+      PULL_REQUESTS_PAGE = 2
+      PULL_REQUEST_LABELS_PAGE = 3
+      # The page of a blocker or open-plan listing: GitHub's ceiling, and
+      # still a page — an overflow is read on like any other's.
       PAGE = 100
+      # What every sized connection asks beside its nodes, so an overflow
+      # is known and read on.
+      PAGE_INFO = "pageInfo { hasNextPage endCursor }"
       UNREADABLE_TYPES = T.let(%w[NOT_FOUND FORBIDDEN].freeze, T::Array[String])
       # How gh says the hour's GraphQL budget is spent: the error type
       # when the query ran, the stderr line when gh refused before it did.
@@ -55,6 +88,20 @@ module Dev
       # points left in the hour, and when the hour resets.
       RATE_LIMIT_FIELDS = "rateLimit { cost remaining resetAt }"
 
+      # A PR that references an issue for closing, with the page of its
+      # labels: what a node's `pull_request` is read from.
+      PULL_REQUEST_FIELDS = T.let(<<~GRAPHQL.freeze, String)
+        fragment PullRequestFields on PullRequest {
+          number title url body merged state headRefName mergeable
+          repository { nameWithOwner }
+          labels(first: #{PULL_REQUEST_LABELS_PAGE}) { #{PAGE_INFO} nodes { name } }
+          commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+        }
+      GRAPHQL
+
+      # A blocker as an edge names it.
+      BLOCKER_FIELDS = "number repository { nameWithOwner }"
+
       NODE_FIELDS = T.let(<<~GRAPHQL.freeze, String)
         fragment NodeFields on Issue {
           number title body state stateReason updatedAt
@@ -64,30 +111,96 @@ module Dev
           assignees(first: 20) { nodes { login } }
           parent { number repository { nameWithOwner } }
           subIssuesSummary { total }
-          blockedBy(first: #{PAGE}) { pageInfo { hasNextPage } nodes { number repository { nameWithOwner } } }
-          closedByPullRequestsReferences(first: 20, includeClosedPrs: true) {
-            nodes {
-              number title url body merged state headRefName mergeable
-              repository { nameWithOwner }
-              labels(first: 20) { nodes { name } }
-              commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
-            }
+          blockedBy(first: #{PAGE}) { #{PAGE_INFO} nodes { #{BLOCKER_FIELDS} } }
+          closedByPullRequestsReferences(first: #{PULL_REQUESTS_PAGE}, includeClosedPrs: true) {
+            #{PAGE_INFO}
+            nodes { ...PullRequestFields }
           }
         }
+        #{PULL_REQUEST_FIELDS}
       GRAPHQL
 
+      # The plan whole: the issue and the first page of its sub-issues.
       PLAN_QUERY = T.let(<<~GRAPHQL.freeze, String)
         query($owner: String!, $name: String!, $number: Int!) {
           #{RATE_LIMIT_FIELDS}
           repository(owner: $owner, name: $name) {
             issue(number: $number) {
               ...NodeFields
-              subIssues(first: #{PAGE}) { pageInfo { hasNextPage } nodes { ...NodeFields } }
+              subIssues(first: #{SUB_ISSUES_PAGE}) { #{PAGE_INFO} nodes { ...NodeFields } }
             }
           }
         }
         #{NODE_FIELDS}
       GRAPHQL
+
+      # The node alone, no sub-issue page: `fetch_leaf`'s read.
+      LEAF_QUERY = T.let(<<~GRAPHQL.freeze, String)
+        query($owner: String!, $name: String!, $number: Int!) {
+          #{RATE_LIMIT_FIELDS}
+          repository(owner: $owner, name: $name) {
+            issue(number: $number) { ...NodeFields }
+          }
+        }
+        #{NODE_FIELDS}
+      GRAPHQL
+
+      # The pages after the first of each sized connection, each read
+      # from the cursor the page before ended on.
+      SUB_ISSUES_QUERY = T.let(<<~GRAPHQL.freeze, String)
+        query($owner: String!, $name: String!, $number: Int!, $after: String!) {
+          #{RATE_LIMIT_FIELDS}
+          repository(owner: $owner, name: $name) {
+            issue(number: $number) {
+              subIssues(first: #{SUB_ISSUES_PAGE}, after: $after) { #{PAGE_INFO} nodes { ...NodeFields } }
+            }
+          }
+        }
+        #{NODE_FIELDS}
+      GRAPHQL
+
+      BLOCKERS_QUERY = T.let(<<~GRAPHQL.freeze, String)
+        query($owner: String!, $name: String!, $number: Int!, $after: String!) {
+          #{RATE_LIMIT_FIELDS}
+          repository(owner: $owner, name: $name) {
+            issue(number: $number) {
+              blockedBy(first: #{PAGE}, after: $after) { #{PAGE_INFO} nodes { #{BLOCKER_FIELDS} } }
+            }
+          }
+        }
+      GRAPHQL
+
+      PULL_REQUESTS_QUERY = T.let(<<~GRAPHQL.freeze, String)
+        query($owner: String!, $name: String!, $number: Int!, $after: String!) {
+          #{RATE_LIMIT_FIELDS}
+          repository(owner: $owner, name: $name) {
+            issue(number: $number) {
+              closedByPullRequestsReferences(first: #{PULL_REQUESTS_PAGE}, after: $after, includeClosedPrs: true) {
+                #{PAGE_INFO}
+                nodes { ...PullRequestFields }
+              }
+            }
+          }
+        }
+        #{PULL_REQUEST_FIELDS}
+      GRAPHQL
+
+      PULL_REQUEST_LABELS_QUERY = T.let(<<~GRAPHQL.freeze, String)
+        query($owner: String!, $name: String!, $number: Int!, $after: String!) {
+          #{RATE_LIMIT_FIELDS}
+          repository(owner: $owner, name: $name) {
+            pullRequest(number: $number) {
+              labels(first: #{PULL_REQUEST_LABELS_PAGE}, after: $after) { #{PAGE_INFO} nodes { name } }
+            }
+          }
+        }
+      GRAPHQL
+
+      # Where each sized connection sits in its follow query's `data`.
+      SUB_ISSUES_PATH = T.let(%w[repository issue subIssues].freeze, T::Array[String])
+      BLOCKERS_PATH = T.let(%w[repository issue blockedBy].freeze, T::Array[String])
+      PULL_REQUESTS_PATH = T.let(%w[repository issue closedByPullRequestsReferences].freeze, T::Array[String])
+      PULL_REQUEST_LABELS_PATH = T.let(%w[repository pullRequest labels].freeze, T::Array[String])
 
       OPEN_PLANS_QUERY = T.let(<<~GRAPHQL.freeze, String)
         query($owner: String!, $name: String!, $after: String) {
@@ -114,15 +227,16 @@ module Dev
 
       sig { override.params(ref: IssueRef).returns(Plan) }
       def fetch(ref)
-        owner, name = ref.owner_repo.split("/", 2)
-        data = graphql(PLAN_QUERY, { "owner" => owner, "name" => name, "number" => ref.number })
-        issue = data.dig("repository", "issue")
-        raise Store::UnreadableError, "#{ref} cannot be read" if issue.nil?
+        issue = issue_of(PLAN_QUERY, ref)
+        sub_issues = every_node(issue.fetch("subIssues"), SUB_ISSUES_QUERY, ref, SUB_ISSUES_PATH)
+        Plan.new(root: to_node(issue), nodes: sub_issues.map { |data| to_node(data) })
+      rescue KeyError, TypeError => e
+        raise Error, "unexpected gh api response for #{ref}: #{e.message}"
+      end
 
-        sub_issues = issue.fetch("subIssues")
-        raise TooLargeError, "#{ref} has more than #{PAGE} sub-issues" if sub_issues.dig("pageInfo", "hasNextPage")
-
-        Plan.new(root: to_node(issue), nodes: sub_issues.fetch("nodes").map { |data| to_node(data) })
+      sig { override.params(ref: IssueRef).returns(Node) }
+      def fetch_leaf(ref)
+        to_node(issue_of(LEAF_QUERY, ref))
       rescue KeyError, TypeError => e
         raise Error, "unexpected gh api response for #{ref}: #{e.message}"
       end
@@ -150,6 +264,63 @@ module Dev
       end
 
       private
+
+      # Read an issue by one of the issue queries.
+      #
+      # @param query [String] `PLAN_QUERY` or `LEAF_QUERY`
+      # @param ref [IssueRef]
+      # @return [Hash] the issue object with NodeFields
+      # @raise [Store::UnreadableError] a repository that resolves with no such issue
+      # @raise [KeyError, TypeError] an answer of another shape
+      sig { params(query: String, ref: IssueRef).returns(T::Hash[String, T.untyped]) }
+      def issue_of(query, ref)
+        issue = graphql(query, variables(ref)).dig("repository", "issue")
+        raise Store::UnreadableError, "#{ref} cannot be read" if issue.nil?
+
+        issue
+      end
+
+      # Every node of a sized connection: the first page's, then each page
+      # after it read from where the page before ended until `hasNextPage`
+      # is false — a `first:` is a page, never a cap.
+      #
+      # @param page [Hash] the connection as the query that declared it returned it
+      # @param query [String] the query reading the connection alone from `$after`
+      # @param owner [IssueRef] the issue or PR the connection hangs off
+      # @param path [Array<String>] where the connection sits in the follow query's `data`
+      # @return [Array<Hash, nil>] the nodes in GitHub's order; a node the
+      #   caller cannot see (a blocker in a private repo) is null
+      # @raise [KeyError, TypeError] a page without its `pageInfo`, or an overflow without an `endCursor`
+      sig do
+        params(page: T::Hash[String, T.untyped], query: String, owner: IssueRef, path: T::Array[String])
+          .returns(T::Array[T.untyped])
+      end
+      def every_node(page, query, owner, path)
+        nodes = T.let(page.fetch("nodes").dup, T::Array[T.untyped])
+        while page.fetch("pageInfo").fetch("hasNextPage") == true
+          after = T.cast(page.fetch("pageInfo").fetch("endCursor"), String)
+          page = connection_at(graphql(query, variables(owner).merge("after" => after)), path)
+          nodes.concat(page.fetch("nodes"))
+        end
+        nodes
+      end
+
+      # @param data [Hash] a follow query's `data`
+      # @param path [Array<String>] the keys down to the connection
+      # @return [Hash] the connection's page
+      # @raise [KeyError, TypeError] a shape other than the query's
+      sig { params(data: T::Hash[String, T.untyped], path: T::Array[String]).returns(T::Hash[String, T.untyped]) }
+      def connection_at(data, path)
+        path.reduce(data) { |object, key| T.cast(object.fetch(key), T::Hash[String, T.untyped]) }
+      end
+
+      # @param ref [IssueRef] an issue or a PR
+      # @return [Hash] the `owner`, `name` and `number` every query takes
+      sig { params(ref: IssueRef).returns(T::Hash[String, T.untyped]) }
+      def variables(ref)
+        owner, name = ref.owner_repo.split("/", 2)
+        { "owner" => owner, "name" => name, "number" => ref.number }
+      end
 
       # Run one query; its `rateLimit` answer onto the meter, the `data`
       # object back.
@@ -250,12 +421,11 @@ module Dev
 
       # @param data [Hash] an issue object with NodeFields
       # @return [Node]
-      # @raise [TooLargeError] more blockers than one page
       sig { params(data: T::Hash[String, T.untyped]).returns(Node) }
       def to_node(data)
         ref = ref_of(data)
-        raise TooLargeError, "#{ref} has more than #{PAGE} blockers" if data.dig("blockedBy", "pageInfo", "hasNextPage")
-
+        blockers = every_node(data.fetch("blockedBy"), BLOCKERS_QUERY, ref, BLOCKERS_PATH)
+        references = every_node(data.fetch("closedByPullRequestsReferences"), PULL_REQUESTS_QUERY, ref, PULL_REQUESTS_PATH)
         Node.new(
           ref: ref,
           title: data.fetch("title").to_s,
@@ -263,8 +433,8 @@ module Dev
           closure: closure_of(data),
           labels: data.dig("labels", "nodes").map { |label| label.fetch("name").to_s },
           assignees: data.dig("assignees", "nodes").map { |user| user.fetch("login").to_s },
-          blocked_by: data.dig("blockedBy", "nodes").compact.map { |blocker| ref_of(blocker) },
-          pull_request: pull_request_of(ref, data.dig("closedByPullRequestsReferences", "nodes")),
+          blocked_by: blockers.compact.map { |blocker| ref_of(blocker) },
+          pull_request: pull_request_of(ref, references),
           parent: data["parent"].nil? ? nil : ref_of(data.fetch("parent")),
           sub_issue_count: Integer(data.dig("subIssuesSummary", "total")),
           # A deleted account's issue has a null author: the ghost, whom
@@ -324,15 +494,18 @@ module Dev
           merged = data.fetch("merged") == true
           next unless merged || data.fetch("state") == "OPEN"
 
+          pr_ref = ref_of(data)
+          # A closed, unmerged PR is no mark, so its labels are never read on.
+          labels = every_node(data.fetch("labels"), PULL_REQUEST_LABELS_QUERY, pr_ref, PULL_REQUEST_LABELS_PATH)
           PullRequest.new(
             url: data.fetch("url").to_s,
-            ref: ref_of(data),
+            ref: pr_ref,
             head: data.fetch("headRefName").to_s,
             title: data.fetch("title").to_s,
             merged: merged,
             mergeable: MERGEABILITY.fetch(data.fetch("mergeable").to_s),
             checks: checks_of(data),
-            labels: data.dig("labels", "nodes").map { |label| label.fetch("name").to_s },
+            labels: labels.map { |label| label.fetch("name").to_s },
             patch_comment: WorkflowsPatch.pointed_comment(data["body"].to_s),
           )
         end

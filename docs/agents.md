@@ -1321,6 +1321,68 @@ that ended on an error it did not expect — the error's message under
 events with `"dry":true` on each dispatch and `run` null, and no second
 `state` after it: nothing started, so there is no run to say.
 
+**The read budget.** GitHub prices a GraphQL query by the pages it
+declares, not the data it returns: the requests its connections would
+take were every page full, summed down the nesting (a connection under
+fifty nodes is fifty requests, whatever its `first:`), divided by a
+hundred and rounded, one point the least, against the login's 5,000 an
+hour. A plan read is the root's connections plus a page of sub-issues
+each carrying its own, so the sub-issue page multiplies everything
+beneath it, and a connection nested under it (a PR's labels) multiplies
+again. The plan query's pages are sized to the org's plans, and a
+`first:` is a page, never a cap — a connection that overflows its page
+is read on by cursor until `hasNextPage` is false, so a plan of any
+size reads and only the price moves: `subIssues(first: 50)`,
+`closedByPullRequestsReferences(first: 2)`, a PR's `labels(first: 3)`,
+the three constants `SUB_ISSUES_PAGE`, `PULL_REQUESTS_PAGE` and
+`PULL_REQUEST_LABELS_PAGE` together in `Dev::Plan::GitHubStore`, from
+the distribution measured on 2026-12-28 over the last hundred issues
+and PRs of plans, dev and ai-flow: sub-issue counts above zero of plans
+53, 30, 29, 26, 26, 24, 18, 18, 15, 15, 9, 9, dev 7, ai-flow 1 (fifty
+holds every plan but plans#50's 53, which reads one more page); closing
+PRs per issue at most 1 in plans, 2 in dev (one issue in a hundred), 1
+in ai-flow; labels per PR none but three ai-flow PRs with 2. So a plan
+costs 4 points (50 × 8 requests per node + the root's 9 = 409) and a
+leaf read — a blocker nothing has listed, read without the sub-issue
+page — 1, where the unsized query cost 44; a pass's `budget` event says
+what the pass spent. Two queries measure it again. The distribution,
+per repo:
+
+```sh
+for repo in plans dev ai-flow; do
+  gh api graphql -F owner=d3mlabs -F name="$repo" -f query='
+    query($owner: String!, $name: String!) {
+      repository(owner: $owner, name: $name) {
+        issues(last: 100) { nodes {
+          subIssuesSummary { total }
+          closedByPullRequestsReferences(first: 1, includeClosedPrs: true) { totalCount }
+        } }
+        pullRequests(last: 100) { nodes { labels(first: 1) { totalCount } } }
+      }
+    }' --jq "\"$repo: sub-issues \" + ([.data.repository.issues.nodes[].subIssuesSummary.total | select(. > 0)] | sort | reverse | map(tostring) | join(\" \"))
+      + \" · closing PRs per issue, most: \" + ([.data.repository.issues.nodes[].closedByPullRequestsReferences.totalCount] | max | tostring)
+      + \" · labels per PR, most: \" + ([.data.repository.pullRequests.nodes[].labels.totalCount] | max | tostring)"
+done
+```
+
+And the plan query's price on a real plan, with `rateLimit { cost }` in
+its answer — `bin/record-plan-queries.rb` sends the store's own
+`PLAN_QUERY`, `LEAF_QUERY` and `SUB_ISSUES_QUERY` through `gh api
+graphql`, prints each cost, and keeps what GitHub answered, verbatim,
+as `test/fixtures/plan/{plan,leaf,sub_issues_page}.json` — the
+recorded responses the cost test pins (`--plan`, `--leaf` and
+`--overflow` name other refs; the overflow plan must exceed the
+sub-issue page). Run them when a pass's `budget` cost climbs for a plan
+that has not grown (a connection grew past its page somewhere, and every
+pass pays the follow), when a new repo joins the org's plans (its shape
+is unmeasured), or when a plan larger than the sub-issue page is the
+rule rather than plans#50 alone. What changes: the three constants, with
+the measurement that moved them in the comment beside them, and the
+cost test — `PLAN_COST` and `LEAF_COST` in `test/dev/plan/github_store_test.rb`
+against the fixtures recorded again, since the test asserts the cost
+GitHub reported for the recorded response, never a number nobody
+measured.
+
 The code is `Dev::Plan::Orchestrator` over the `Plan::Executor` port
 (`dispatch`, `status`, `runnable?`, `in_flight?`, `wait`, `stop`), with
 `ActionsExecutor` (over `Lifecycle::WorkflowRuns` and `Plan::GithubRuns`)
