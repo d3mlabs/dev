@@ -8,9 +8,9 @@ require_relative "brief_assembler"
 require_relative "build_stamp"
 require_relative "completion"
 require_relative "derivation"
-require_relative "github_issues"
 require_relative "github_pull_requests"
 require_relative "graph_reader"
+require_relative "issues"
 require_relative "node"
 require_relative "node_checkout"
 require_relative "node_job"
@@ -111,7 +111,7 @@ module Dev
       # @param ui [Dev::Ui]
       # @param graph_reader [GraphReader] where the plan's reach is read
       # @param store [Store] where ancestors beyond the reach are read
-      # @param issues [GithubIssues] the node's comments and closure
+      # @param issues [Issues] the node's comments, labels and closure
       # @param pull_requests [GithubPullRequests] the PR and the blockers' PRs
       # @param provenance [Provenance] the gate on bodies entering the brief by edge
       # @param checkout [NodeCheckout] the node repo's checkout, read for its common dir and remote
@@ -123,7 +123,7 @@ module Dev
           ui: Dev::Ui,
           graph_reader: GraphReader,
           store: Store,
-          issues: T.untyped,
+          issues: Issues,
           pull_requests: T.untyped,
           provenance: Provenance,
           checkout: NodeCheckout,
@@ -211,9 +211,9 @@ module Dev
       # The pass proper, in the node's worktree: stood, made runnable,
       # worked in, marked, removed.
       #
-      # @param comment [GithubIssues::Comment] the ⏳ comment, edited into the outcome
+      # @param comment [Issues::Comment] the ⏳ comment, edited into the outcome
       # @return [Result]
-      sig { params(job: NodeJob, reach: Reach, node: Node, marks: NodeMarks, comment: GithubIssues::Comment).returns(Result) }
+      sig { params(job: NodeJob, reach: Reach, node: Node, marks: NodeMarks, comment: Issues::Comment).returns(Result) }
       def build(job, reach, node, marks, comment)
         worktree = stand_on_bases(job, reach, node)
         worktree.ensure_clean!
@@ -234,7 +234,7 @@ module Dev
       # says the mark is a comment of its own.
       #
       # @return [Result] the result, its line amended on the fallback
-      sig { params(node: Node, marks: NodeMarks, comment: GithubIssues::Comment, result: Result).returns(Result) }
+      sig { params(node: Node, marks: NodeMarks, comment: Issues::Comment, result: Result).returns(Result) }
       def mark_outcome(node, marks, comment, result)
         url = result.pull_request_url
         text = url ? marks.built_comment(url, patch: result.workflows_patch) : marks.completed_comment
@@ -327,13 +327,13 @@ module Dev
       # reason when it changed nothing and ended its message on a
       # `Complete:` line; neither is the failure the rescue arm marks.
       #
-      # @param comment [GithubIssues::Comment] the pass's ⏳ comment, where a workflow patch will sit
+      # @param comment [Issues::Comment] the pass's ⏳ comment, where a workflow patch will sit
       # @return [Result]
       # @raise [NoOutcomeError] no staged change and no completion
       sig do
         params(
           job: NodeJob, node: Node, marks: NodeMarks, worktree: NodeWorktree, run: Dev::Agent::RunResult, stamp: BuildStamp,
-          comment: GithubIssues::Comment,
+          comment: Issues::Comment,
         ).returns(Result)
       end
       def leave_result(job, node, marks, worktree, run, stamp, comment)
@@ -351,7 +351,7 @@ module Dev
       sig do
         params(
           job: NodeJob, node: Node, marks: NodeMarks, worktree: NodeWorktree, run: Dev::Agent::RunResult, stamp: BuildStamp,
-          comment: GithubIssues::Comment,
+          comment: Issues::Comment,
         ).returns(Result)
       end
       def open_pull_request(job, node, marks, worktree, run, stamp, comment)
@@ -402,12 +402,12 @@ module Dev
       # on the branch), label it when a workflow patch waits, request the
       # requester's review.
       #
-      # @param comment [GithubIssues::Comment] the pass's comment, where the patch will sit
+      # @param comment [Issues::Comment] the pass's comment, where the patch will sit
       # @param patch [WorkflowsPatch, nil] the workflow diff withheld from the commit
       # @return [String] the PR's URL
       sig do
         params(
-          job: NodeJob, node: Node, marks: NodeMarks, worktree: NodeWorktree, stamp: BuildStamp, comment: GithubIssues::Comment,
+          job: NodeJob, node: Node, marks: NodeMarks, worktree: NodeWorktree, stamp: BuildStamp, comment: Issues::Comment,
           patch: T.nilable(WorkflowsPatch),
         ).returns(String)
       end
@@ -524,14 +524,14 @@ module Dev
       # appended as a comment of its own, so the node never goes without
       # one; neither write's failure is the pass's.
       #
-      # @param comment [GithubIssues::Comment] the ⏳ comment
+      # @param comment [Issues::Comment] the ⏳ comment
       # @param text [String] the terminal mark
       # @return [Boolean] whether the ⏳ comment now carries the mark
-      sig { params(node: Node, comment: GithubIssues::Comment, text: String).returns(T::Boolean) }
+      sig { params(node: Node, comment: Issues::Comment, text: String).returns(T::Boolean) }
       def finish_mark(node, comment, text)
         @issues.edit_comment(node.ref, comment.id, text)
         true
-      rescue GithubIssues::Error => e
+      rescue Issues::Error => e
         @ui.note("{{x}} could not edit the ⏳ comment on #{node.ref} (#{e.message}) — leaving the mark as a new comment.")
         leave_mark(node, text)
         false
@@ -544,7 +544,7 @@ module Dev
       sig { params(node: Node, text: String).void }
       def leave_mark(node, text)
         @issues.comment(node.ref, text)
-      rescue GithubIssues::Error => e
+      rescue Issues::Error => e
         @ui.note("{{x}} could not leave the mark on #{node.ref}: #{e.message}")
       end
 

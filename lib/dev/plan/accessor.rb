@@ -263,7 +263,8 @@ module Dev
       # @param project_root [Pathname] the workspace root (from dev's context)
       # @param ui [Dev::Ui] the terminal the verbs speak through
       # @param workspace [Dev::Plan::Workspace, nil]
-      # @param issues [Dev::Plan::GithubIssues, nil]
+      # @param issues [Dev::Plan::Issues, nil] the port every issue write goes
+      #   through; the GitHub adapter by default
       # @param settings [Dev::Settings, nil]
       # @param merge_base [Dev::Plan::MergeBase, nil]
       # @param host_service [Dev::HostService, nil] the machine-convergence
@@ -304,7 +305,7 @@ module Dev
           ui: Dev::Ui,
           command_line: CommandLine,
           workspace: T.nilable(Workspace),
-          issues: T.untyped,
+          issues: T.nilable(Issues),
           settings: T.untyped,
           merge_base: T.nilable(MergeBase),
           host_service: T.nilable(Dev::HostService),
@@ -346,7 +347,9 @@ module Dev
         )
         @command_line = command_line
         @workspace = T.let(workspace || Workspace.new(project_root: project_root, executor: command_line), Workspace)
-        @issues = T.let(issues || GithubIssues.new(executor: command_line), T.untyped)
+        # The one place the GitHub adapter is named: every verb writes
+        # through the port, so a test stands a fake behind it (plans#137).
+        @issues = T.let(issues || GithubIssues.new(executor: command_line), Issues)
         @settings = T.let(settings || Dev::Settings.new, T.untyped)
         @merge_base = T.let(merge_base || MergeBase.new, MergeBase)
         @host_service = T.let(host_service || Dev::HostService.new(settings: @settings), Dev::HostService)
@@ -627,7 +630,7 @@ module Dev
       # GitHub's state, never the local side's.
       #
       # @param path [Pathname] the linked plan on disk
-      # @param issue [Dev::Plan::GithubIssues::Issue]
+      # @param issue [Dev::Plan::Issues::Issue]
       # @param ref [IssueRef] the issue pulled
       # @param remote_body [String] the issue's markdown body
       # @param sub_issues [String, nil] the sub-issues render, as fetched
@@ -637,7 +640,7 @@ module Dev
       sig do
         params(
           path: Pathname,
-          issue: GithubIssues::Issue,
+          issue: Issues::Issue,
           ref: IssueRef,
           remote_body: String,
           sub_issues: T.nilable(String),
@@ -681,7 +684,7 @@ module Dev
       # and without `--merge` the pull refuses, naming both ways out.
       #
       # @param path [Pathname] the linked plan on disk
-      # @param issue [Dev::Plan::GithubIssues::Issue]
+      # @param issue [Dev::Plan::Issues::Issue]
       # @param ref [IssueRef] the issue pulled
       # @param plan [Content] the local file as parsed
       # @param remote_body [String] the issue's markdown body
@@ -692,7 +695,7 @@ module Dev
       sig do
         params(
           path: Pathname,
-          issue: GithubIssues::Issue,
+          issue: Issues::Issue,
           ref: IssueRef,
           plan: Content,
           remote_body: String,
@@ -720,7 +723,7 @@ module Dev
       sig do
         params(
           path: Pathname,
-          issue: GithubIssues::Issue,
+          issue: Issues::Issue,
           ref: IssueRef,
           plan: Content,
           base: String,
@@ -815,11 +818,11 @@ module Dev
       # left, the check names it.
       #
       # @param ref [IssueRef] the pushed issue
-      # @param issue [GithubIssues::Issue] as updated
+      # @param issue [Issues::Issue] as updated
       # @param body [String] the pushed body
       # @return [String] what the result line says of the edges
       # @raise [PlacementError] when an edge write is refused
-      sig { params(ref: IssueRef, issue: GithubIssues::Issue, body: String).returns(String) }
+      sig { params(ref: IssueRef, issue: Issues::Issue, body: String).returns(String) }
       def place_consumed_edges(ref, issue, body)
         named = Body.parse(body, owner_repo: ref.owner_repo).consumes.reject { |consumption| consumption.name.nil? }.flat_map(&:refs).uniq
         return "" if named.empty?
@@ -2224,7 +2227,7 @@ module Dev
 
         refs = T.let({}, T::Hash[String, IssueRef])
         drafts.each { |draft| refs[draft.basename] = T.must(draft.node) if draft.node }
-        pending = T.let([], T::Array[[NodeDraft, GithubIssues::Issue]])
+        pending = T.let([], T::Array[[NodeDraft, Issues::Issue]])
         drafts.each do |draft|
           issue = draft.node ? rewrite_node(plan, draft, refs) : create_node(plan, draft, refs, champion)
           refs[draft.basename] = IssueRef.new(owner_repo: draft.repo, number: issue.number)
@@ -2236,8 +2239,8 @@ module Dev
         check_applied(plan.ref)
       end
 
-      # @return [GithubIssues::Issue] the created issue
-      sig { params(plan: Plan, draft: NodeDraft, refs: T::Hash[String, IssueRef], champion: T.nilable(String)).returns(GithubIssues::Issue) }
+      # @return [Issues::Issue] the created issue
+      sig { params(plan: Plan, draft: NodeDraft, refs: T::Hash[String, IssueRef], champion: T.nilable(String)).returns(Issues::Issue) }
       def create_node(plan, draft, refs, champion)
         body = draft.issue_body(refs, pending: true)
         issue = @ui.spin("Creating \"#{draft.title}\" at #{draft.repo}") do
@@ -2258,7 +2261,7 @@ module Dev
         @ui.spin("Labelling it `#{Node::MANUAL_LABEL}`") { @issues.add_labels(ref, [Node::MANUAL_LABEL]) }
         @ui.spin("Assigning it to @#{champion}") { @issues.assign(ref, [champion]) }
         " — manual, assigned to @#{champion}"
-      rescue GithubIssues::Error => e
+      rescue Issues::Error => e
         raise PlacementError, "#{ref} is created and linked, but marking it manual failed: #{e.message}"
       end
 
@@ -2268,9 +2271,9 @@ module Dev
       # verb's to drop). A kept node's draft takes the same path: its
       # body is the node's own with the Consumes added.
       #
-      # @return [GithubIssues::Issue] the rewritten issue
+      # @return [Issues::Issue] the rewritten issue
       # @raise [StaleStageError, PlacementError]
-      sig { params(plan: Plan, draft: NodeDraft, refs: T::Hash[String, IssueRef]).returns(GithubIssues::Issue) }
+      sig { params(plan: Plan, draft: NodeDraft, refs: T::Hash[String, IssueRef]).returns(Issues::Issue) }
       def rewrite_node(plan, draft, refs)
         node = T.must(draft.node)
         issue = @ui.spin("Fetching #{node}") { @issues.get(node.owner_repo, node.number) }
@@ -2290,7 +2293,7 @@ module Dev
 
       # A body created while a sibling it names had no number yet: written
       # again with every token resolved.
-      sig { params(draft: NodeDraft, issue: GithubIssues::Issue, refs: T::Hash[String, IssueRef]).void }
+      sig { params(draft: NodeDraft, issue: Issues::Issue, refs: T::Hash[String, IssueRef]).void }
       def resolve_tokens(draft, issue, refs)
         body = draft.issue_body(refs)
         updated = @ui.spin("Resolving the sibling refs in #{draft.repo}##{issue.number}") do
@@ -2453,9 +2456,9 @@ module Dev
       #
       # @param header [Dev::Plan::Header]
       # @param plan [Dev::Plan::Content]
-      # @param issue [Dev::Plan::GithubIssues::Issue] as fetched before the push
-      # @return [Dev::Plan::GithubIssues::Issue] the updated issue
-      sig { params(header: Header, plan: Content, issue: GithubIssues::Issue).returns(GithubIssues::Issue) }
+      # @param issue [Dev::Plan::Issues::Issue] as fetched before the push
+      # @return [Dev::Plan::Issues::Issue] the updated issue
+      sig { params(header: Header, plan: Content, issue: Issues::Issue).returns(Issues::Issue) }
       def update_issue(header, plan, issue)
         title = extract_title(plan.body)
         @issues.update(
@@ -2536,12 +2539,12 @@ module Dev
       # until `dev plan build` on it lifts the hold, or `dev plan resume`.
       #
       # @param owner_repo [String] the issue's "owner/repo"
-      # @param issue [Dev::Plan::GithubIssues::Issue]
+      # @param issue [Dev::Plan::Issues::Issue]
       # @param placement [Placement]
       # @param hold [Boolean] label the issue `held`
       # @return [String]
       # @raise [PlacementError] when a write is refused, naming the issue and the write
-      sig { params(owner_repo: String, issue: GithubIssues::Issue, placement: Placement, hold: T::Boolean).returns(String) }
+      sig { params(owner_repo: String, issue: Issues::Issue, placement: Placement, hold: T::Boolean).returns(String) }
       def place(owner_repo, issue, placement, hold: false)
         ref = IssueRef.new(owner_repo: owner_repo, number: issue.number)
         suffix = +""
@@ -2558,17 +2561,17 @@ module Dev
           suffix << " — held"
         end
         suffix
-      rescue GithubIssues::Error => e
+      rescue Issues::Error => e
         raise PlacementError, "#{ref} is created and linked, but placing it failed: #{e.message}"
       end
 
-      # @param issue [Dev::Plan::GithubIssues::Issue]
+      # @param issue [Dev::Plan::Issues::Issue]
       # @param ref [Dev::Plan::IssueRef] the same issue, for the message
       # @return [Integer] the issue's numeric id
-      # @raise [Dev::Plan::GithubIssues::Error] when the response carried none
-      sig { params(issue: GithubIssues::Issue, ref: IssueRef).returns(Integer) }
+      # @raise [Dev::Plan::Issues::Error] when the response carried none
+      sig { params(issue: Issues::Issue, ref: IssueRef).returns(Integer) }
       def issue_id(issue, ref)
-        issue.id || raise(GithubIssues::Error, "unexpected gh api response: #{ref} has no id")
+        issue.id || raise(Issues::Error, "unexpected gh api response: #{ref} has no id")
       end
 
       # The repo a verb acts in: this checkout's, the configured org plans
@@ -2598,7 +2601,7 @@ module Dev
       # body only.
       #
       # @param owner_repo [String]
-      # @param issue [Dev::Plan::GithubIssues::Issue]
+      # @param issue [Dev::Plan::Issues::Issue]
       # @param body [String] markdown body
       # @param path [Pathname, nil]
       # @param frontmatter [String, nil] Cursor YAML block to preserve locally
@@ -2610,7 +2613,7 @@ module Dev
       sig do
         params(
           owner_repo: String,
-          issue: GithubIssues::Issue,
+          issue: Issues::Issue,
           body: String,
           path: T.nilable(Pathname),
           frontmatter: T.nilable(String),
@@ -2653,8 +2656,8 @@ module Dev
       #
       # @param path [Pathname]
       # @param plan [Dev::Plan::Content]
-      # @param issue [Dev::Plan::GithubIssues::Issue]
-      sig { params(path: Pathname, plan: Content, issue: GithubIssues::Issue).void }
+      # @param issue [Dev::Plan::Issues::Issue]
+      sig { params(path: Pathname, plan: Content, issue: Issues::Issue).void }
       def record_sync(path, plan, issue)
         header = T.must(plan.header)
         write_plan_file(path, plan.with_synced_at(issue.updated_at))
@@ -2665,7 +2668,7 @@ module Dev
       # inside the workspace plans dir (no-op when it's already there).
       #
       # @return [Pathname] the conventional path
-      sig { params(path: Pathname, owner_repo: String, issue: GithubIssues::Issue).returns(Pathname) }
+      sig { params(path: Pathname, owner_repo: String, issue: Issues::Issue).returns(Pathname) }
       def move_into_convention(path, owner_repo, issue)
         target = @workspace.plan_path(owner_repo, issue.number, issue.title)
         return path if path.expand_path == target.expand_path

@@ -2,32 +2,25 @@
 # frozen_string_literal: true
 
 require "json"
+require_relative "issues"
 
 module Dev
   module Plan
-    # GitHub Issues API access for plan sync, via the authenticated `gh` CLI
-    # (the same boundary the rest of dev uses — no extra token management).
-    # JSON payloads go through `--input -` so bodies never hit argv.
-    class GithubIssues
+    # The `Plan::Issues` adapter over GitHub: every write and read goes
+    # through the authenticated `gh` CLI (the same boundary the rest of dev
+    # uses — no extra token management). JSON payloads go through
+    # `--input -` so bodies never hit argv.
+    class GithubIssues < Issues
       extend T::Sig
 
-      class Error < RuntimeError; end
-
-      # `id` is GitHub's numeric issue id — what the sub-issue and dependency
-      # endpoints key on, distinct from the per-repo `number`.
-      Issue = Struct.new(:id, :number, :title, :body, :updated_at, :html_url, keyword_init: true)
-
-      # A comment as GitHub holds it: the id an edit addresses, its page
-      # URL and its markdown.
-      class Comment < T::Struct
-        const :id, Integer
-        const :url, String
-        const :body, String
-      end
+      # gh failed, or answered something this adapter cannot read: the
+      # port's error, so a verb rescues one class whatever stands behind it.
+      class Error < Issues::Error; end
 
       # @param executor [Dev::Plan::CommandLine] CLI boundary (injectable for tests)
       sig { params(executor: T.untyped).void }
       def initialize(executor: CommandLine.new)
+        super()
         @executor = executor
       end
 
@@ -35,7 +28,7 @@ module Dev
       # @param number [Integer]
       # @return [Issue]
       # @raise [Error] when the issue can't be fetched
-      sig { params(owner_repo: String, number: Integer).returns(Issue) }
+      sig { override.params(owner_repo: String, number: Integer).returns(Issue) }
       def get(owner_repo, number)
         out = gh_api("repos/#{owner_repo}/issues/#{number}")
         parse_issue(out)
@@ -46,7 +39,7 @@ module Dev
       # @param body [String]
       # @return [Issue] the created issue
       # @raise [Error] when creation fails
-      sig { params(owner_repo: String, title: String, body: String).returns(Issue) }
+      sig { override.params(owner_repo: String, title: String, body: String).returns(Issue) }
       def create(owner_repo, title:, body:)
         payload = JSON.generate({ title: title, body: body })
         out = gh_api("repos/#{owner_repo}/issues", method: "POST", input: payload)
@@ -63,7 +56,7 @@ module Dev
       # @return [Issue]
       # @raise [Error] when the update fails
       sig do
-        params(
+        override.params(
           owner_repo: String,
           number: Integer,
           body: String,
@@ -86,7 +79,7 @@ module Dev
       # @param number [Integer]
       # @return [Array<Dev::Plan::SubIssues::Entry>] GitHub's order
       # @raise [Error] when the list can't be fetched
-      sig { params(owner_repo: String, number: Integer).returns(T::Array[SubIssues::Entry]) }
+      sig { override.params(owner_repo: String, number: Integer).returns(T::Array[SubIssues::Entry]) }
       def sub_issues(owner_repo, number)
         gh_api_list("repos/#{owner_repo}/issues/#{number}/sub_issues").map { |data| to_entry(data) }
       end
@@ -94,7 +87,7 @@ module Dev
       # @param owner_repo [String] "owner/repo"
       # @param number [Integer]
       # @return [Array<String>] "owner/repo#n" of each issue blocking this one
-      sig { params(owner_repo: String, number: Integer).returns(T::Array[String]) }
+      sig { override.params(owner_repo: String, number: Integer).returns(T::Array[String]) }
       def blocked_by(owner_repo, number)
         gh_api_list("repos/#{owner_repo}/issues/#{number}/dependencies/blocked_by").map do |data|
           repo, blocking_number = repo_and_number(data)
@@ -111,7 +104,7 @@ module Dev
       # @param sub_issue_id [Integer] the child's numeric id (Issue#id)
       # @return [void]
       # @raise [Error] when the write fails
-      sig { params(parent: IssueRef, sub_issue_id: Integer).void }
+      sig { override.params(parent: IssueRef, sub_issue_id: Integer).void }
       def add_sub_issue(parent, sub_issue_id:)
         payload = JSON.generate({ sub_issue_id: sub_issue_id })
         gh_api("repos/#{parent.owner_repo}/issues/#{parent.number}/sub_issues", method: "POST", input: payload)
@@ -126,7 +119,7 @@ module Dev
       # @param refs [Array<Dev::Plan::IssueRef>] its sub-issues, in the order wanted
       # @return [void]
       # @raise [Error] when a ref is not a sub-issue, a write fails, or the read-back disagrees
-      sig { params(parent: IssueRef, refs: T::Array[IssueRef]).void }
+      sig { override.params(parent: IssueRef, refs: T::Array[IssueRef]).void }
       def reorder_sub_issues(parent, refs)
         path = "repos/#{parent.owner_repo}/issues/#{parent.number}/sub_issues"
         ids = sub_issue_ids(path)
@@ -148,7 +141,7 @@ module Dev
       # @param logins [Array<String>]
       # @return [Array<String>] the issue's assignees, read back
       # @raise [Error] when the write fails or a login is not assignable
-      sig { params(ref: IssueRef, logins: T::Array[String]).returns(T::Array[String]) }
+      sig { override.params(ref: IssueRef, logins: T::Array[String]).returns(T::Array[String]) }
       def assign(ref, logins)
         out = gh_api("repos/#{ref.owner_repo}/issues/#{ref.number}/assignees", method: "POST", input: JSON.generate({ assignees: logins }))
         assignees = T.cast(JSON.parse(out), T::Hash[String, T.untyped]).fetch("assignees").map { |user| user.fetch("login").to_s }
@@ -168,7 +161,7 @@ module Dev
       # @param blocker [Dev::Plan::IssueRef] the issue it waits on
       # @return [void]
       # @raise [Error] when the blocker can't be fetched or carries no id, or the write fails
-      sig { params(issue: IssueRef, blocker: IssueRef).void }
+      sig { override.params(issue: IssueRef, blocker: IssueRef).void }
       def add_blocked_by(issue, blocker)
         blocker_id = get(blocker.owner_repo, blocker.number).id
         raise Error, "unexpected gh api response: #{blocker} has no id" if blocker_id.nil?
@@ -184,7 +177,7 @@ module Dev
       # @param body [String] the comment's markdown
       # @return [Comment] the comment as read back from the response
       # @raise [Error] when the write fails or the response carries no id or URL
-      sig { params(ref: IssueRef, body: String).returns(Comment) }
+      sig { override.params(ref: IssueRef, body: String).returns(Comment) }
       def comment(ref, body)
         out = gh_api("repos/#{ref.owner_repo}/issues/#{ref.number}/comments", method: "POST", input: JSON.generate({ body: body }))
         to_comment(T.cast(JSON.parse(out), T::Hash[String, T.untyped]))
@@ -198,7 +191,7 @@ module Dev
       # @param ref [Dev::Plan::IssueRef]
       # @return [Array<Comment>]
       # @raise [Error] when the list can't be fetched or an element lacks a field
-      sig { params(ref: IssueRef).returns(T::Array[Comment]) }
+      sig { override.params(ref: IssueRef).returns(T::Array[Comment]) }
       def comments(ref)
         gh_api_list("repos/#{ref.owner_repo}/issues/#{ref.number}/comments").map { |data| to_comment(data) }
       rescue KeyError, TypeError, ArgumentError => e
@@ -215,7 +208,7 @@ module Dev
       # @param body [String] the comment's new markdown
       # @return [void]
       # @raise [Error] when the write fails or the body read back is not the one written
-      sig { params(ref: IssueRef, id: Integer, body: String).void }
+      sig { override.params(ref: IssueRef, id: Integer, body: String).void }
       def edit_comment(ref, id, body)
         out = gh_api("repos/#{ref.owner_repo}/issues/comments/#{id}", method: "PATCH", input: JSON.generate({ body: body }))
         read_back = T.cast(JSON.parse(out), T::Hash[String, T.untyped]).fetch("body").to_s
@@ -232,7 +225,7 @@ module Dev
       # @param ref [Dev::Plan::IssueRef]
       # @return [void]
       # @raise [Error] when the write fails
-      sig { params(ref: IssueRef).void }
+      sig { override.params(ref: IssueRef).void }
       def close_completed(ref)
         payload = JSON.generate({ state: "closed", state_reason: "completed" })
         gh_api("repos/#{ref.owner_repo}/issues/#{ref.number}", method: "PATCH", input: payload)
@@ -244,7 +237,7 @@ module Dev
       # @param ref [Dev::Plan::IssueRef]
       # @return [Array<String>]
       # @raise [Error] when the list can't be fetched
-      sig { params(ref: IssueRef).returns(T::Array[String]) }
+      sig { override.params(ref: IssueRef).returns(T::Array[String]) }
       def labels(ref)
         gh_api_list("repos/#{ref.owner_repo}/issues/#{ref.number}/labels").map { |data| data.fetch("name").to_s }
       rescue KeyError => e
@@ -259,7 +252,7 @@ module Dev
       # @param labels [Array<String>]
       # @return [Array<String>] the issue's labels, read back
       # @raise [Error] when the write fails
-      sig { params(ref: IssueRef, labels: T::Array[String]).returns(T::Array[String]) }
+      sig { override.params(ref: IssueRef, labels: T::Array[String]).returns(T::Array[String]) }
       def add_labels(ref, labels)
         out = gh_api("repos/#{ref.owner_repo}/issues/#{ref.number}/labels", method: "POST", input: JSON.generate({ labels: labels }))
         label_names(out)
@@ -272,7 +265,7 @@ module Dev
       # @param label [String]
       # @return [Array<String>] the issue's labels, read back
       # @raise [Error] when the write fails, the label not being on the issue included
-      sig { params(ref: IssueRef, label: String).returns(T::Array[String]) }
+      sig { override.params(ref: IssueRef, label: String).returns(T::Array[String]) }
       def remove_label(ref, label)
         out = gh_api("repos/#{ref.owner_repo}/issues/#{ref.number}/labels/#{label}", method: "DELETE")
         label_names(out)
@@ -284,7 +277,7 @@ module Dev
       # @param login [String]
       # @return [String] `admin`, `write`, `read` or `none`
       # @raise [Error] when the lookup fails (a login that is no collaborator included)
-      sig { params(owner_repo: String, login: String).returns(String) }
+      sig { override.params(owner_repo: String, login: String).returns(String) }
       def collaborator_permission(owner_repo, login)
         out = gh_api("repos/#{owner_repo}/collaborators/#{login}/permission")
         JSON.parse(out).fetch("permission").to_s
@@ -297,7 +290,7 @@ module Dev
       #
       # @return [String]
       # @raise [Error] when the lookup fails
-      sig { returns(String) }
+      sig { override.returns(String) }
       def viewer_login
         JSON.parse(gh_api("user")).fetch("login").to_s
       rescue JSON::ParserError, KeyError => e
@@ -310,7 +303,7 @@ module Dev
       # @param owner_repo [String] "owner/repo"
       # @return [String]
       # @raise [Error] when the repo can't be read
-      sig { params(owner_repo: String).returns(String) }
+      sig { override.params(owner_repo: String).returns(String) }
       def default_branch(owner_repo)
         JSON.parse(gh_api("repos/#{owner_repo}")).fetch("default_branch").to_s
       rescue JSON::ParserError, KeyError => e

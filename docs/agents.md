@@ -331,7 +331,12 @@ subtree. The code is `Dev::Plan`: `Plan`,
 `Node`, `Edge`, `State`, `Reach`, the derivation and the `Plan::Store`
 port form a core that requires only itself and the standard library;
 `GitHubStore` (one GraphQL query per plan through `gh api graphql`) is
-its first adapter.
+its first adapter. The write side is the `Plan::Issues` port — every
+body, label, comment, closure and sub-issue or blocked-by edge a verb
+writes to an issue, and the readbacks those writes stand on — with
+`GithubIssues` (the REST endpoints through `gh api`) as its adapter;
+`Accessor` holds the port, names the adapter once as its default, and a
+test stands a fake behind it.
 
 ### Splitting a plan
 

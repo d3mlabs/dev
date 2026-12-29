@@ -9,8 +9,8 @@ require_relative "build_event"
 require_relative "build_record"
 require_relative "build_records"
 require_relative "driver_process"
-require_relative "github_issues"
 require_relative "issue_ref"
+require_relative "issues"
 require_relative "key"
 require_relative "node"
 require_relative "resumable_mark"
@@ -90,7 +90,7 @@ module Dev
       # @param screen [Screen] the terminal
       # @param records [BuildRecords] where a sub-plan's record is found by its dispatch id
       # @param record [BuildRecord] the driver watched
-      # @param issues [GithubIssues] the store: where `h` and `r` write their labels
+      # @param issues [Issues] the port `h` and `r` write their labels through
       # @param ui [Dev::Ui] where the line on detaching goes, once the screen is given back
       # @param ended [Proc] answers whether the driver is done, asked every
       #   tick; the sitting leaves when it is. Never, by default: `q` alone leaves.
@@ -98,7 +98,7 @@ module Dev
       # @param poll_interval [Float] seconds between looks at the streams
       sig do
         params(
-          screen: Screen, records: BuildRecords, record: BuildRecord, issues: T.untyped, ui: Dev::Ui, ended: Ended, renderer: BoardRenderer,
+          screen: Screen, records: BuildRecords, record: BuildRecord, issues: Issues, ui: Dev::Ui, ended: Ended, renderer: BoardRenderer,
           poll_interval: Float,
         ).void
       end
@@ -413,7 +413,7 @@ module Dev
       sig { params(block: T.proc.returns(String)).returns(String) }
       def written(&block)
         block.call
-      rescue GithubIssues::Error => e
+      rescue Issues::Error => e
         e.message
       end
 

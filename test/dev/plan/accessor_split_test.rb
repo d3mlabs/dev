@@ -8,6 +8,7 @@ require "json"
 require "pathname"
 require "stringio"
 require "tmpdir"
+require "support/fake_plan_issues"
 require "support/fake_plan_store"
 require "support/plan_pull_requests"
 require "support/recording_ui"
@@ -15,11 +16,13 @@ require "support/recording_ui"
 # The GitHub Issues API as the split writes it, mirrored into a
 # FakePlanStore so the graph reads back what the writes left: a created
 # issue is a node, an added sub-issue its parent, a blocked_by an edge,
-# labels and assignees its marks. The one network boundary, faked whole.
-class MirroringPlanIssues
+# labels and assignees its marks. The one network boundary, faked whole;
+# the slice the split does not write answers from the whole-port fake.
+class MirroringPlanIssues < FakePlanIssues
   attr_reader :store, :reorders, :creates, :updates
 
   def initialize(store)
+    super()
     @store = store
     @facts = {}
     @next_number = 100
@@ -99,7 +102,7 @@ class MirroringPlanIssues
   end
 
   def assign(ref, logins)
-    raise Dev::Plan::GithubIssues::Error, "gh api repos/#{ref.owner_repo}/issues/#{ref.number}/assignees failed: HTTP 422" if @refuse_assign
+    raise Dev::Plan::Issues::Error, "gh api repos/#{ref.owner_repo}/issues/#{ref.number}/assignees failed: HTTP 422" if @refuse_assign
 
     @facts.fetch(ref)[:assignees] |= logins
     mirror(ref)
@@ -126,7 +129,7 @@ class MirroringPlanIssues
 
   def issue(ref)
     facts = @facts.fetch(ref)
-    Dev::Plan::GithubIssues::Issue.new(
+    Dev::Plan::Issues::Issue.new(
       id: id_of(ref), number: ref.number, title: facts[:title], body: facts[:body], updated_at: facts[:updated_at],
       html_url: ref.url,
     )
