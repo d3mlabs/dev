@@ -49,6 +49,7 @@ require "dev/plan/read_meter"
 require "dev/plan/pacing"
 require "dev/plan/github_store"
 require "dev/plan/local_store"
+require "dev/plan/reach_mirror"
 require "dev/plan/github_pull_requests"
 require "dev/plan/provenance"
 require "dev/plan/brief"
@@ -98,8 +99,8 @@ module Dev
   # ports and the derivation over them (plans#104, *the domain model is
   # dev's*) — requires itself and the standard library alone; GitHubStore,
   # LocalStore, ActionsExecutor and InProcessExecutor are the ports' adapters, the Orchestrator
-  # the driver over them, the Accessor the application service,
-  # GraphRenderer its terminal view.
+  # the driver over them, ReachMirror what the driver leaves of a reach on
+  # disk, the Accessor the application service, GraphRenderer its terminal view.
   module Plan
   end
 end

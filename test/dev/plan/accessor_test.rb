@@ -2575,14 +2575,18 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
   # The accessor over an in-memory store and a fake executor: `build`
   # reads the graph off the store, runs nodes through the executor and
-  # speaks through the given Ui. Returns [accessor, issues, executor].
+  # speaks through the given Ui. Returns [accessor, issues, executor,
+  # plans_dir] — the last the checkout's `.cursor/plans/`, where a
+  # driver leaves the plan's files (plans#137).
   # The records every local driver writes live under `dir`, never the
-  # machine's state home; `screen` is the terminal a board would draw on
+  # machine's state home, and so do the merge bases the driver's plan
+  # files record (plans#137); `screen` is the terminal a board would draw on
   # — none by default, as off a terminal; `dev_yml` is the checkout's
   # dev.yml, none by default, as a checkout without one — what the
-  # driver reads nothing of (dev#1250), so a test writes one to show it.
+  # driver reads nothing of (dev#1250), so a test writes one to show it;
+  # `clock` is what the driver's plan files record as `read_at`.
   def build_plan_env(dir, store, ui: RecordingUi.new, settings: FakePlanSettings.new, executor: FakePlanExecutor.new, screen: nil,
-    dev_yml: nil)
+    dev_yml: nil, clock: -> { READ_AT })
     project = Dir.mktmpdir("repo-", dir)
     system("git", "init", "-q", project, exception: true)
     system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
@@ -2591,10 +2595,21 @@ class Dev::Plan::AccessorTest < Minitest::Test
     issues.define_singleton_method(:viewer_login) { "operator" }
     accessor = Dev::Plan::Accessor.new(
       project_root: Pathname.new(project), ui: ui, issues: issues, settings: settings,
+      merge_base: Dev::Plan::MergeBase.new(state_dir: File.join(dir, "state")),
       host_service: NoopHostService.new, store: store, executor_factory: ->(_local, _jobs, _err, _ui, _record) { executor },
-      build_records: build_records(dir), node_locks: node_locks(dir), screen_factory: -> { screen },
+      build_records: build_records(dir), node_locks: node_locks(dir), screen_factory: -> { screen }, clock: clock,
     )
-    [accessor, issues, executor]
+    [accessor, issues, executor, Dev::Plan::Workspace.new(project_root: Pathname.new(project)).plans_dir]
+  end
+
+  # The plan files a driver left under a checkout's `.cursor/plans/` (plans#137), by name.
+  def plan_files(plans_dir)
+    plans_dir.directory? ? plans_dir.glob(Dev::Plan::Workspace::PLAN_GLOB).sort : []
+  end
+
+  # A plan file's header and body, read back as the pulled file it is.
+  def plan_content(path)
+    Dev::Plan::Content.parse(File.read(path))
   end
 
   def build_records(dir)
@@ -2953,6 +2968,171 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Cleanup
     holder.release
+    FileUtils.rm_rf(dir)
+  end
+
+  test "the local driver pulls the reach into .cursor/plans/ before its first pass — one pulled file per reached node — and rewrites every file's " \
+       "store: block after each pass: the second pass's headers carry the first pass's outcome and a later read_at over the same bodies (plans#137)" do
+    Given "a linear plan driven here over two passes, a clock that ticks per read, and an executor that notes the files as each pass dispatches"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    store = linear_plan_store
+    reads = -1
+    accessor, _issues, executor, plans_dir = build_plan_env(dir, store, ui: ui, clock: -> { READ_AT + (reads += 1) })
+    merged = PlanPullRequests.pull_request(url: "https://github.com/#{REPO}/pull/30", head: "ai/10-base", merged: true)
+    executor
+      .finish(demo_ref(10)) { store.add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", pull_request: merged) }
+      .finish(demo_ref(11)) { store.add("#{REPO}#11", title: "Dependent", parent: "#{REPO}#1", blocked_by: ["#{REPO}#10"], closure: Dev::Plan::Closure::Completed) }
+    at_dispatch = []
+    dispatching = executor.method(:dispatch)
+    files_now = -> { plan_files(plans_dir).to_h { |path| [path.basename.to_s, plan_content(path)] } }
+    executor.define_singleton_method(:dispatch) do |dispatch|
+      at_dispatch << files_now.call
+      dispatching.call(dispatch)
+    end
+
+    When
+    accessor.build_driver("1", record: "20261223T100000Z-ab12", watch: true, environment: {})
+
+    Then "the three files stood before the first dispatch, read at the first tick; by the second pass's dispatch they carry the first pass's read — the second " \
+         "tick, the base still without its PR — over the same bodies; the tally's pass refreshed last: every file read at the fourth tick, the base's merge " \
+         "and the dependent's closure recorded, the bodies the issues'"
+    at_dispatch.size == 2
+    at_dispatch.fetch(0).keys == %w[gh-1-plan.plan.md gh-10-base.plan.md gh-11-dependent.plan.md]
+    at_dispatch.fetch(0).values.map { |plan| plan.header.store.read_at }.uniq == ["2026-12-29T03:20:14Z"]
+    at_dispatch.fetch(1).values.map { |plan| plan.header.store.read_at }.uniq == ["2026-12-29T03:20:15Z"]
+    at_dispatch.fetch(1).fetch("gh-10-base.plan.md").header.store.pull_request.nil?
+    at_dispatch.fetch(1).values.map(&:body) == at_dispatch.fetch(0).values.map(&:body)
+    at_dispatch.fetch(1).fetch("gh-1-plan.plan.md").header.store.sub_issues == [demo_ref(10), demo_ref(11)]
+    plan_files(plans_dir).map { |path| plan_content(path).header.store.read_at }.uniq == ["2026-12-29T03:20:17Z"]
+    plan_content(plans_dir / "gh-10-base.plan.md").header.store.pull_request == merged
+    plan_content(plans_dir / "gh-11-dependent.plan.md").header.store.closure == Dev::Plan::Closure::Completed
+    plan_files(plans_dir).map { |path| plan_content(path).body } == ["# Plan\n\nA bug.\n", "# Base\n\nA bug.\n", "# Dependent\n\nA bug.\n"]
+    # The files are the fact; the log stays the stream's render, nothing said of them (dev#1155).
+    notes(ui).none? { |note| note.include?(plans_dir.to_s) }
+    notes(ui).last.start_with?("tally")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a reached file whose body the operator edited keeps that body and its sync point through the driver's passes; its header takes the pass's facts (plans#137)" do
+    Given "the plan's file as a driver of the held plan left it — a lull's one pass — edited before the base is released and a building driver starts"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    store = held_base_plan_store
+    now = Time.now.utc.floor
+    reads = -1
+    accessor, _issues, executor, plans_dir = build_plan_env(dir, store, clock: -> { now + (reads += 1) })
+    accessor.build_driver("1", record: "20261223T100000Z-0001", watch: true, environment: {})
+    path = plans_dir / "gh-1-plan.plan.md"
+    pulled = plan_content(path)
+    path.write(path.read.sub("A bug.\n", "A bug.\n\nMine, not yet pushed.\n"))
+    store.add("#{REPO}#10", title: "Base", parent: "#{REPO}#1")
+    executor.finish(demo_ref(10), Dev::Plan::Run::Outcome::Failure)
+
+    When
+    accessor.build_driver("1", record: "20261223T100000Z-0002", watch: true, environment: {})
+
+    Then "the body and synced_at are the operator's; read_at is the last pass's — the pre-pull and two passes past the first driver's; the nodes' files stand beside it"
+    plan_content(path).body == "# Plan\n\nA bug.\n\nMine, not yet pushed.\n"
+    plan_content(path).header.synced_at == pulled.header.synced_at
+    pulled.header.store.read_at == (now + 1).iso8601
+    plan_content(path).header.store.read_at == (now + 4).iso8601
+    plan_content(plans_dir / "gh-10-base.plan.md").header.store.read_at == (now + 4).iso8601
+    plan_files(plans_dir).map { |file| file.basename.to_s } == %w[gh-1-plan.plan.md gh-10-base.plan.md gh-11-dependent.plan.md]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a driver of a held plan — what open starts — writes the reach before its first pass and, finding a node's pulled file, keeps its body and the " \
+       "editor's decorations, the header refreshed (plans#137)" do
+    Given "a first driver's files, the base's then given a session comment and frontmatter"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    now = Time.now.utc.floor
+    reads = -1
+    accessor, _issues, executor, plans_dir = build_plan_env(dir, held_base_plan_store, clock: -> { now + (reads += 1) })
+    accessor.build_driver("1", record: "20261223T100000Z-0001", watch: true, environment: {})
+    path = plans_dir / "gh-10-base.plan.md"
+    pulled = plan_content(path)
+    path.write("<!-- 0f8fad5b-d9cb-469f-a165-70867728950e -->\n---\nname: Base\n---\n\n#{path.read}")
+    decorated = plan_content(path)
+
+    When
+    accessor.build_driver("1", record: "20261223T100000Z-0002", watch: true, environment: {})
+
+    Then "nothing dispatched; the base's file keeps its body, its decorations and its sync point under a newer read_at, in canonical order; the other two files stand"
+    executor.dispatches.empty?
+    plan_content(path).body == pulled.body
+    plan_content(path).header.synced_at == pulled.header.synced_at
+    pulled.header.store.read_at == (now + 1).iso8601
+    plan_content(path).header.store.read_at == (now + 3).iso8601
+    plan_content(path).session_comment == "<!-- 0f8fad5b-d9cb-469f-a165-70867728950e -->\n"
+    plan_content(path).frontmatter == decorated.frontmatter
+    decorated.frontmatter.start_with?("---\nname: Base\n---\n")
+    path.read.start_with?("<!-- ai-flow\nissue: #{REPO}#10\n")
+    plan_files(plans_dir).map { |file| file.basename.to_s } == %w[gh-1-plan.plan.md gh-10-base.plan.md gh-11-dependent.plan.md]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "the driver writes the reach beyond the plan's subtree: an external blocker's file lands under .cursor/plans/ beside the plan's own (plans#137)" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    store = two_plan_store
+    accessor, _issues, executor, plans_dir = build_plan_env(dir, store)
+    executor.finish(demo_ref(20)) { store.add("#{REPO}#20", title: "Prereq", parent: "#{REPO}#2", closure: Dev::Plan::Closure::Completed) }
+      .finish(demo_ref(10)) { store.add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", blocked_by: ["#{REPO}#20"], closure: Dev::Plan::Closure::Completed) }
+
+    When
+    accessor.build_driver("1", record: "20261223T100000Z-ab12", watch: true, reach: true, environment: {})
+
+    Then
+    plan_files(plans_dir).map { |file| file.basename.to_s } == %w[gh-1-plan.plan.md gh-10-base.plan.md gh-2-other-plan.plan.md gh-20-prereq.plan.md]
+    plan_content(plans_dir / "gh-20-prereq.plan.md").header.store.parent == demo_ref(2)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a dry driver writes no plan file: it derives and reports, and .cursor/plans/ is as it was (plans#137)" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, _issues, _executor, plans_dir = build_plan_env(dir, linear_plan_store)
+
+    When
+    accessor.build_driver("1", record: "20261223T100000Z-ab12", dry: true, environment: {})
+
+    Then
+    !plans_dir.exist?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build-driver's sweep on start takes the plan files a driver left past the cache TTL and nobody edited, and nothing else (plans#137)" do
+    Given "a reach a driver of the held plan wrote eight days ago; one of its files edited since; one file written without a driver, so without a store: block"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    eight_days_ago = Time.now - (8 * 86_400)
+    reads = [eight_days_ago, eight_days_ago]
+    store = held_base_plan_store.add("#{REPO}#3", title: "Fresh leaf")
+    accessor, _issues, _executor, plans_dir = build_plan_env(dir, store, clock: -> { reads.shift || Time.now })
+    accessor.build_driver("1", record: "20261215T100000Z-0001", watch: true, environment: {})
+    edited = plans_dir / "gh-11-dependent.plan.md"
+    edited.write(edited.read + "\nMine.\n")
+    by_hand = Dev::Plan::Header.new(owner_repo: REPO, number: 99, synced_at: "2026-12-01T00:00:00Z")
+    Dev::Plan::Content.new(header: by_hand, frontmatter: nil, body: "# By hand\n").write(plans_dir / "gh-99-by-hand.plan.md")
+    before = plan_files(plans_dir).map { |file| file.basename.to_s }
+
+    When "a dry driver of another ref starts — it writes no file of its own"
+    accessor.build_driver("3", record: "20261229T100000Z-0002", dry: true, environment: {})
+
+    Then "the plan's and the base's files went; the edited dependent and the hand-written file stay"
+    before == %w[gh-1-plan.plan.md gh-10-base.plan.md gh-11-dependent.plan.md gh-99-by-hand.plan.md]
+    plan_files(plans_dir).map { |file| file.basename.to_s } == %w[gh-11-dependent.plan.md gh-99-by-hand.plan.md]
+
+    Cleanup
     FileUtils.rm_rf(dir)
   end
 

@@ -19,9 +19,12 @@ and `state_reason`, `labels`, `assignees`, `parent`, `blocked_by`,
 checks, labels; `null` without one), `author`, `updated_at` — the facts
 a `Node` is made of, so a directory of pulled files reads as a
 `Plan::Store` through `Dev::Plan::LocalStore` (the graph `GitHubStore`
-reads for the same facts). The block is written whole on every pull and
-never sent; a hand edit to it does not survive the next pull, and a
-file `new` or `link` wrote carries none until one. Every write of a plan
+reads for the same facts). The block is written whole on every pull
+and by every driver on this machine after each of its passes, for every
+node it reached (*The plan's files* under [Driving a
+plan](#driving-a-plan)), and never sent; a hand edit to it does not
+survive the next write, and a file `new` or `link` wrote carries none
+until one. Every write of a plan
 file lands whole (written beside, renamed into place), so a reader in
 another process never sees a half-written file. Two checkouts on one machine holding the
 same plan each judge from their own sync point: a push from one leaves
@@ -41,7 +44,7 @@ pull refuses, naming both.
 | `dev plan push [<file>\|<ref>] [--org] [--force]` | Update the issue body. A ref finds the linked plan by its repo and number (`push 268` with only ai-flow#268 pulled is refused naming `d3mlabs/dev#268`, the ref to pull first). Refuses to overwrite newer remote edits. Never sends the sub-issues section. A plan with nodes pushes through the drift report: the nodes whose linked sections changed are listed, and the push refuses while one of them is dispatched or running unless `--force` (see [Drift](#drift)). After the update, the `blocked_by` edges the body's Consumes entries name and the issue lacks are written, then `graph --check` runs over the pushed issue's reach and each failure prints as a notice; the push never refuses on one. |
 | `dev plan status` | clean / ahead / behind / diverged, per linked plan. |
 | `dev plan graph <ref> [--reach] [--deep] [--check] [--json]` / `graph --org […]` | The plan printed — what an agent, a script or a pipe reads, where `open` draws: the plan's DAG read off GitHub, every node of the ref's subtree in topological order with its derived state, blockers and links, the ready set, the check findings; `--reach` adds what the subtree waits on, across plans. See [The graph](#the-graph). |
-| `dev plan open <ref> [--reach] [--local]` | The plan on the terminal — the front door to [the board](#the-board): a driver of the ref started paused and the board over it, every node and finding drawn, nothing dispatched until `b`, the ref's hold kept. The driver dispatches to the pools as `build` does, or runs the nodes here under `--local`. `q` with nothing in flight ends the driver; with a pass in flight it detaches. Needs a terminal; off one, refuses naming `graph`. See [Opening a plan](#opening-a-plan). |
+| `dev plan open <ref> [--reach] [--local]` | The plan on the terminal — the front door to [the board](#the-board): a driver of the ref started paused and the board over it, every node and finding drawn, nothing dispatched until `b`, the ref's hold kept. The driver dispatches to the pools as `build` does, or runs the nodes here under `--local`; either way it pulls every node it reached into `.cursor/plans/` before its first pass and refreshes those files after every pass. `q` with nothing in flight ends the driver; with a pass in flight it detaches. Needs a terminal; off one, refuses naming `graph`. See [Opening a plan](#opening-a-plan). |
 | `dev plan split <ref> [--apply] [--model <id>]` | Decompose a plan into the nodes that build it: the agent proposes, the proposal is staged in the plan's `## Subtasks` section (one line per node) with a draft plan file per node beside the pulled plan, the staged plan is judged by `graph --check`, and `--apply` creates the nodes as sub-issues with their `blocked_by` edges, blockers first, rewriting the section as the map of slugs to issues. See [Splitting a plan](#splitting-a-plan). |
 | `dev plan build <ref> [--reach] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json]` | Drive a plan: every node of the ref's subtree run as its blockers finish — `--reach` follows the blockers into other plans — each node as a `build-node` pass dispatched to its repo's plan workflow (`--local`: run in its checkout on this machine), each sub-plan as a driver of its own; under `--watch` or `--local` the driver is a process of its own that `q` leaves building while a pass is in flight (and ends, as `stop` would, when nothing is) and Ctrl-C stops; on a terminal the local driver stays driving through a lull until the plan is complete. Lifts the hold on the ref first. See [Driving a plan](#driving-a-plan). |
 | `dev plan build-node <plan> <node> [--model <id>] [--local]` | One node's agent pass in this checkout: the brief from the plan, one `dev agent run`, and one of two ends — a PR on `ai/<n>-…`, or the node closed as completed under the agent's `Complete:` reason; a pass that leaves neither fails. See [Building a node](#building-a-node). |
@@ -1027,7 +1030,11 @@ runs the validity checks as `build` does, and derives every node; a
 check failure is a `✗` row on the board, not a refusal — you opened the
 plan to read it, and the failure is one of the things to read — and
 `b` stays refused while one stands. `--reach` opens what `build --reach`
-would drive: the subtree plus what it waits on, across plans.
+would drive: the subtree plus what it waits on, across plans. Before
+its first pass the driver pulls what it reached into `.cursor/plans/`
+— a plan file per node, the plan's own among them — and keeps them
+fresh after every pass, so the plan you opened is in your editor too
+(*The plan's files*, below).
 
 Opening lifts nothing. `build <ref>` takes the ref's `held` and
 `failed` marks off as it starts; `open` keeps them, so a plan `new`
@@ -1239,6 +1246,31 @@ a driver holds stays. `dev plan watch` shows each record's age — since
 its last write — and says *next build removes it* on the ones the next
 start sweeps, so a failed pass's log is announced before it goes; the
 kept worktree, not the record, is the durable trace of a failure.
+
+**The plan's files.** The record keeps the runs, the stream and the
+wake; the plan itself the driver leaves in the checkout's
+`.cursor/plans/`, as pulled plan files (plans#137). Every driver on
+this machine — `open`'s, `build --local`'s, `build --watch`'s — writes,
+before its first pass, one file for every node its walk reached: the
+plan's own, its sub-plans' and every node under them, and the blockers
+outside the plan in whatever repo, named as `pull` names them
+(`gh-<n>-<slug>.plan.md`; `gh-<repo>-<n>-<slug>.plan.md` for another
+repo's). Each is the file `dev plan pull <ref>` would write — header,
+`store:` block, body, a split plan's sub-issues render — from what the
+driver read, never a second read of GitHub. After every pass the
+driver rewrites each reached file's `store:` block from what that pass
+read, `read_at` advancing, so the directory reads as the plan as of
+the last pass through `Dev::Plan::LocalStore`. A file whose body you
+edited keeps that body and its `synced_at` — they are the sync
+guard's, and `push` publishes them — and takes the header alone; a
+clean one takes the issue's body and sync point too, as a pull would.
+The session comment and frontmatter an editor adds ride through
+either way. `--dry` writes nothing. The same start that prunes records
+removes the plan files a driver left and nobody edited — `read_at`
+older than the cache TTL, body the issue's as last read — and nothing
+else: a file you edited, one `new` or `link` wrote without a `store:`
+block, one whose sync point's record is gone, and one not linked to an
+issue all stay.
 
 **The run record.** The driver — never the `build-node` child — writes
 `<node number>.json` (schema `dev-plan-run/1`) when it dispatches a

@@ -69,6 +69,14 @@ module Dev
     # event. The pass itself is never changed: a paced driver reads and
     # derives exactly what an unpaced one does, later. At the reset the
     # budget is whole and the tick is the loop's own again.
+    #
+    # And each pass leaves what it read (plans#137, *the driver keeps it
+    # fresh*): the `refresh` the driver is built with is handed the
+    # pass's reach as the pass ends, after its events — a local driver's
+    # writes the reach's pulled plan files under `.cursor/plans/`, so a
+    # board derives from the directory what the driver derived from
+    # GitHub. Nothing is read back from it: the refresh is a write of
+    # the nodes the pass already holds, never a second read.
     class Orchestrator
       extend T::Sig
 
@@ -86,6 +94,8 @@ module Dev
       Sleeper = T.type_alias { T.proc.params(seconds: Integer).void }
       # Whether the driver is paused, asked once per pass (dev#1225).
       Paused = T.type_alias { T.proc.returns(T::Boolean) }
+      # What is done with a pass's reach as the pass ends (plans#137).
+      Refresh = T.type_alias { T.proc.params(reach: Reach).void }
       # The most ticks an idle loop stretches its wait to (dev#1222).
       IDLE_TICKS = 8
       # The clock and sleeper a driver runs on; a test hands its own.
@@ -93,6 +103,8 @@ module Dev
       DEFAULT_SLEEPER = T.let(->(seconds) { sleep(seconds) }, Sleeper)
       # A driver with no flag to read — one in a job, one without a record — drives.
       DEFAULT_PAUSED = T.let(-> { false }, Paused)
+      # A driver that leaves nothing of its reach — one in a job, a dry one.
+      DEFAULT_REFRESH = T.let(->(_reach) {}, Refresh)
 
       # One reconcile's result: what was read, derived and started.
       class Pass
@@ -216,6 +228,9 @@ module Dev
       # @param meter [ReadMeter] the meter the store records each query's
       #   cost on — the same instance, so a pass reads what its walk cost;
       #   one nothing writes into says no budget, and paces nothing
+      # @param refresh [Proc] handed each pass's reach as the pass ends,
+      #   after its events — a local driver's writes the reach's pulled
+      #   plan files (plans#137); a driver with nothing to leave does nothing
       sig do
         params(
           graph_reader: GraphReader,
@@ -234,11 +249,12 @@ module Dev
           paused: Paused,
           attended: T::Boolean,
           meter: ReadMeter,
+          refresh: Refresh,
         ).void
       end
       def initialize(graph_reader:, executor:, listener:, requester:, runner:, watch_tick:, reach: false, model: nil, dry: false,
         driver_run: nil, driver_runner: nil, clock: DEFAULT_CLOCK, sleeper: DEFAULT_SLEEPER, paused: DEFAULT_PAUSED, attended: false,
-        meter: ReadMeter.new)
+        meter: ReadMeter.new, refresh: DEFAULT_REFRESH)
         @graph_reader = graph_reader
         @executor = executor
         @listener = listener
@@ -255,6 +271,7 @@ module Dev
         @paused = paused
         @attended = attended
         @meter = meter
+        @refresh = refresh
         @pacing = T.let(Pacing.new, Pacing)
         # The flag as the stream last heard it — not a fact of the build
         # (each pass reads the flag itself) but the stream's economy: the
@@ -286,7 +303,8 @@ module Dev
       # report is what `dry` prints and what the refusals read; the
       # second is the stream's last word on a dispatched node until the
       # next pass — `running` or `queued`, as the executor answered,
-      # never the `ready` it was started from (dev#1162).
+      # never the `ready` it was started from (dev#1162). Last, the reach
+      # is handed to the refresh (plans#137).
       #
       # @param plan [IssueRef] the ref the build stands on
       # @return [Pass]
@@ -307,6 +325,7 @@ module Dev
         started = ready.to_h { |ref| [ref, start(reach, ref)] }
         report_started(reach, runs, started.transform_values(&:last).compact)
         say_budget(reach)
+        @refresh.call(reach)
         Pass.new(reach: reach, derived: derived, runs: runs, members: members, dispatched: started.values.map(&:first), paused: paused)
       end
 

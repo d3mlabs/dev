@@ -43,6 +43,7 @@ require_relative "node_worktree"
 require_relative "orchestrator"
 require_relative "provenance"
 require_relative "pull_request"
+require_relative "reach_mirror"
 require_relative "read_meter"
 require_relative "resumable_mark"
 require_relative "screen"
@@ -352,6 +353,8 @@ module Dev
         @issues = T.let(issues || GithubIssues.new(executor: command_line), Issues)
         @settings = T.let(settings || Dev::Settings.new, T.untyped)
         @merge_base = T.let(merge_base || MergeBase.new, MergeBase)
+        # The reach as pulled plan files (plans#137): what a local driver writes before its first pass and after every pass.
+        @reach_mirror = T.let(ReachMirror.new(workspace: @workspace, merge_base: @merge_base, clock: clock), ReachMirror)
         @host_service = T.let(host_service || Dev::HostService.new(settings: @settings), Dev::HostService)
         # The one meter the store records every query's cost on and the
         # driver reads per pass (plans#136); an injected store writes nothing into it.
@@ -548,7 +551,7 @@ module Dev
           # file is a draft ahead of the issue until `dev plan push` publishes it.
           new_header = Header.new(owner_repo: owner_repo, number: issue.number, synced_at: issue.updated_at)
           target = move_into_convention(path, owner_repo, issue)
-          write_plan_file(target, plan.with_header(new_header))
+          plan.with_header(new_header).write(target)
           @merge_base.write(owner_repo, issue.number, Dev::Plan.from_issue_body(issue.body), synced_at: issue.updated_at)
           placed = place(owner_repo, issue, placement)
           @ui.note("{{v}} linked #{target} to #{ref} (#{issue.html_url})#{placed}")
@@ -667,7 +670,7 @@ module Dev
         elsif !remote_dirty
           # The body is the guard's and stays; the header takes the facts
           # under the sync point it had, since the issue's body did not move.
-          write_plan_file(path, plan.with_header(T.must(header).with_store(facts)).with_sub_issues(sub_issues))
+          plan.with_header(T.must(header).with_store(facts)).with_sub_issues(sub_issues).write(path)
           @ui.note("local plan is ahead of #{ref} — nothing to pull. Run `dev plan push`.")
         elsif merge
           merge_pull(path, issue, ref, plan.with_sub_issues(sub_issues), base, remote_body, facts)
@@ -741,7 +744,7 @@ module Dev
         # carried through from the local side untouched; the sub-issues
         # render and the facts the caller set are the fresh ones.
         header = Header.new(owner_repo: ref.owner_repo, number: ref.number, synced_at: issue.updated_at, store: facts)
-        write_plan_file(path, plan.with_header(header).with_body(result.content))
+        plan.with_header(header).with_body(result.content).write(path)
         @merge_base.write(ref.owner_repo, ref.number, remote_body, synced_at: issue.updated_at)
         if result.conflicts?
           @ui.note("{{x}} merged with conflicts — resolve the markers in #{path}, then run `dev plan push`.")
@@ -1220,7 +1223,18 @@ module Dev
       # re-attaches. A dispatched driver is never attended: its watcher
       # prints and its lull has nobody to end it. Before any of it, the
       # stale records and the released locks on this machine are swept
-      # (dev#1196).
+      # (dev#1196), and with them the plan files a driver left under
+      # `.cursor/plans/` past the same TTL that nobody edited (plans#137).
+      #
+      # The driver leaves the plan on the machine (plans#137, *`open`
+      # pulls the reach; the driver keeps it fresh*): before its first
+      # pass it writes every node its walk reached — the plan's, its
+      # sub-plans', the blockers outside it — as the pulled plan file
+      # `dev plan pull` would write under `.cursor/plans/`, and after
+      # every pass it rewrites each file's header from what the pass
+      # read, a body the operator edited kept; the directory is the
+      # `LocalStore` a board derives from. `dry` writes none: it derives
+      # and reports and changes nothing.
       #
       # @param ref [String] the plan, sub-plan or leaf, as typed
       # @param record [String] the dispatch id the record is written under
@@ -1245,6 +1259,7 @@ module Dev
       # @raise [Orchestrator::BlockedLeafError] a bare build of a leaf whose blocker has no PR
       # @raise [Dev::Settings::MissingSettingError] under `dispatched`, no pool configured to dispatch to
       # @raise [BuildStoppedError] stopped before the first pass
+      # @raise [ReachMirror::NoSyncPointError] a node the store reads without `updated_at`
       sig do
         params(
           ref: String, record: String, dispatched: T::Boolean, reach: T::Boolean, dry: T::Boolean, jobs: T.nilable(Integer),
@@ -1281,7 +1296,9 @@ module Dev
         @ui.frame("Building #{issue} (#{selection_name(reach)})") do
           @ui.note("{{i}} --local implies --watch: a node finishes inside this process.") if !watch && !dry && !dispatched
           @ui.note("jobs: #{cap}") if dry && !dispatched
-          check_before_build(issue, listener, @ui, refuse: !paused)
+          graph = check_before_build(issue, listener, @ui, refuse: !paused)
+          # Silent: the files are the fact, and the driver's log is the stream's render alone (dev#1155).
+          @reach_mirror.refresh(graph) unless dry
           executor = @executor_factory.call(!dispatched, cap.limit, $stderr, @ui, written)
           # The opener lifts nothing: a held plan opens held, for the operator to resume by key or by verb.
           lift_marks(issue, @ui, dry:) unless paused
@@ -1290,6 +1307,7 @@ module Dev
             requester: driver.requester || @ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
             runner: runner, driver_runner: driver_runner, watch_tick: watch_tick, reach: reach, model: model,
             dry: dry, driver_run: driver.run_url, paused: -> { written.paused? }, attended: attended, meter: @meter,
+            refresh: pass_refresh(dry),
           )
           note_departures(orchestrator, issue, @ui) if reach
           orchestrator.run(issue, watch: !dry)
@@ -1826,12 +1844,29 @@ module Dev
       # cache TTL go — a running one stays whatever its age — and so does
       # every node lock no process holds; nothing is said, since `dev
       # plan watch` names what the next start removes before it does.
+      # The plan files a driver left under `.cursor/plans/` go by the
+      # same TTL (plans#137): one whose `read_at` is older and whose body
+      # is the issue's as last read — never one an operator edited, nor
+      # one a pull or `new` wrote without a driver.
       #
       # @return [void]
       sig { void }
       def sweep_records
-        build_records.prune(ttl: RECORD_TTL, now: Time.now)
+        now = Time.now
+        build_records.prune(ttl: RECORD_TTL, now:)
         node_locks.prune
+        @reach_mirror.sweep(ttl: RECORD_TTL, now:)
+      end
+
+      # @param dry [Boolean]
+      # @return [Orchestrator::Refresh] what the driver does with each
+      #   pass's reach: the plan files refreshed from it; nothing under
+      #   `dry`, which writes nothing
+      sig { params(dry: T::Boolean).returns(Orchestrator::Refresh) }
+      def pass_refresh(dry)
+        return Orchestrator::DEFAULT_REFRESH if dry
+
+        ->(reach) { @reach_mirror.refresh(reach) }
       end
 
       # `build --local` and `build --watch` (dev#1213): the driver started
@@ -2106,8 +2141,8 @@ module Dev
         drafts = drafts.merge(rendered.to_h { |draft| [draft.slug, draft] })
         validate_stage(staged, drafts, root, champion)
         rehearse_split(plan, staged, drafts, champion)
-        rendered.each { |draft| write_plan_file(draft.path, draft.content) }
-        write_plan_file(path, content.with_body(staged.write_into(content.body)))
+        rendered.each { |draft| draft.content.write(draft.path) }
+        content.with_body(staged.write_into(content.body)).write(path)
         push_file(path, force: false, check: false)
         report_stage(plan_ref, staged, drafts, notes)
       end
@@ -2395,7 +2430,7 @@ module Dev
           pending << [draft, issue] unless draft.resolvable?(refs)
         end
         pending.each { |draft, issue| resolve_tokens(draft, issue, refs) }
-        write_plan_file(path, content.with_body(stage.applied(refs).write_into(content.body)))
+        content.with_body(stage.applied(refs).write_into(content.body)).write(path)
         push_file(path, force: false, check: false)
         order_sub_issues(plan_ref)
         check_applied(plan_ref)
@@ -2832,25 +2867,9 @@ module Dev
         content = Content.new(
           header: header, session_comment: session_comment, frontmatter: frontmatter, body: body, sub_issues: sub_issues,
         )
-        write_plan_file(path, content)
+        content.write(path)
         @merge_base.write(owner_repo, issue.number, body, synced_at: issue.updated_at)
         path
-      end
-
-      # The plan file landed whole: rendered beside its place and renamed
-      # into it, so a reader in another process — a `LocalStore` under a
-      # driver refreshing the same directory (plans#137) — finds the file
-      # as it was or as it is, never its first bytes.
-      #
-      # @param path [Pathname] where the file goes
-      # @param content [Dev::Plan::Content] what it holds
-      # @return [void]
-      sig { params(path: Pathname, content: Content).void }
-      def write_plan_file(path, content)
-        FileUtils.mkdir_p(path.dirname)
-        staged = path.sub_ext("#{path.extname}.tmp")
-        staged.write(content.render)
-        File.rename(staged, path)
       end
 
       # The base is the body as the issue reads it back — trailing blank
@@ -2864,7 +2883,7 @@ module Dev
       sig { params(path: Pathname, plan: Content, issue: Issues::Issue).void }
       def record_sync(path, plan, issue)
         header = T.must(plan.header)
-        write_plan_file(path, plan.with_synced_at(issue.updated_at))
+        plan.with_synced_at(issue.updated_at).write(path)
         @merge_base.write(header.owner_repo, header.number, Dev::Plan.from_issue_body(Dev::Plan.to_issue_body(plan.body)), synced_at: issue.updated_at)
       end
 

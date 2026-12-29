@@ -1142,6 +1142,33 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     unmetered_events.none? { |event| event.kind == "budget" }
   end
 
+  test "each pass hands its reach to the refresh as it ends, after the pass's events — the reach the pass derived from, passes apart; a driver built without one leaves nothing (plans#137)" do
+    Given "a two-pass build whose store moves between the passes, and a refresh that keeps each reach and how many events had been said by then"
+    store = linear_store
+    executor = FakePlanExecutor.new
+      .finish(ref("dev#10")) { store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base", merged: true)) }
+      .finish(ref("dev#11")) { store.add("dev#11", title: "Dependent", parent: "plans#1", blocked_by: ["dev#10"], closure: Dev::Plan::Closure::Completed) }
+    refreshed = []
+    events = []
+    orchestrator = Dev::Plan::Orchestrator.new(
+      graph_reader: Dev::Plan::GraphReader.new(store: store), executor: executor, listener: ->(event) { events << event },
+      requester: "operator", runner: "local", watch_tick: TICK, refresh: ->(reach) { refreshed << [reach, events.size] },
+    )
+    bare, bare_events = build(linear_store, FakePlanExecutor.new)
+
+    When
+    orchestrator.run(ref("plans#1"), watch: true)
+    bare.reconcile(ref("plans#1"))
+
+    Then "three passes, three reaches: each is what that pass read, handed after every event of the pass and before the next pass's first"
+    refreshed.size == 3
+    refreshed.map { |reach, _at| reach.node(ref("dev#10")).pull_request&.merged? } == [nil, true, true]
+    refreshed.map { |reach, _at| reach.node(ref("dev#11")).open? } == [true, true, false]
+    refreshed.map { |_reach, at| at } == [4, 8, 10]
+    events.map(&:kind) == ["state", "state", "dispatch", "state", "state", "state", "dispatch", "state", "state", "state", "tally"]
+    bare_events.map(&:kind) == ["state", "state", "dispatch", "state"]
+  end
+
   # plans#136, *pacing moves the next pass, never changes the pass*: the
   # tick the loop would wait — normal, or idle-stretched — is stretched
   # to what the hour's remainder affords at this pass's cost, a fifth
