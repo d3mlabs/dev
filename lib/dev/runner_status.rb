@@ -314,10 +314,11 @@ module Dev
       # from, and the slot facts name as their register run: the first
       # among this host's slots.
       @registration = T.let(nil, T.nilable(SlotRegistration))
-      # The fleet that deployed this host (`dev runner apply`, plans#105),
-      # as the first record naming one says: the one fleet every family
-      # here is held against; nil on a host no fleet deployed.
-      @host_fleet = T.let(nil, T.nilable(String))
+      # The fleets that deployed this host (`dev runner apply`, plans#105),
+      # every one the records name — a host carries several owners' fleets
+      # (dev#1207), and a family is held against its own owner's alone
+      # (#deploying_fleet_of); empty on a host no fleet deployed.
+      @host_fleets = T.let([], T::Array[String])
       @identity_factory = identity_factory
       @identities = T.let({}, T::Hash[String, JobIdentity])
       @brewfile_path = brewfile_path
@@ -363,7 +364,7 @@ module Dev
       slots = @discovery.enrollments.map { |enrollment| slot_of(enrollment) }
       families = RunnerFamily.of(slots, declared: roles_at_hand(slots, remote: true))
       @registration = families.filter_map(&:registration).first
-      @host_fleet = families.filter_map { |family| family.registration&.fleet }.first
+      @host_fleets = families.filter_map { |family| family.registration&.fleet }.uniq
       return report_selection(families, selector) if selector
 
       report_host(families)
@@ -720,8 +721,9 @@ module Dev
     # where its role is read from; otherwise a role read at an address
     # says where (`from:`), and a builtin (`role: agent (builtin)`), or
     # a role known by its pool alone, says what its slots advertise
-    # (`labels:`). On a host no fleet deployed, every family reads
-    # `fleet: none — declared by no fleet` after that.
+    # (`labels:`). A family held by no fleet, on a host no fleet of its
+    # owner deployed, reads `fleet: none — declared by no fleet` after
+    # that.
     #
     # @param family [Dev::RunnerFamily]
     # @return [String]
@@ -737,23 +739,41 @@ module Dev
       else
         address ? from_clause(family, address) : "labels: #{family.role.labels.empty? ? "none" : family.role.labels.join(",")}"
       end
-      values << "fleet: #{NO_FLEET}" if fleet.nil? && @host_fleet.nil?
+      values << "fleet: #{NO_FLEET}" if fleet.nil? && deploying_fleet_of(family).nil?
       values.join(" · ")
     end
 
     # On a host a fleet deployed, a family whose record names no fleet
-    # is one the plan does not declare — enrolled by hand, or left from
-    # before the fleet — and is drift: the fleet's `plan` lists it as a
-    # retire, `apply` performs it, or the pools file gains the family.
+    # and is scoped to that fleet's owner is one the plan does not
+    # declare — enrolled by hand, or left from before the fleet — and is
+    # drift: the fleet's `plan` lists it as a retire, `apply` performs
+    # it, or the pools file gains the family. A family of another owner
+    # is that owner's fleet's to judge (dev#1207), and is no drift of
+    # this one.
     #
     # @param family [Dev::RunnerFamily]
     sig { params(family: RunnerFamily).void }
     def report_fleet_drift(family)
-      fleet = @host_fleet
-      return if fleet.nil? || family.registration&.fleet
+      return if family.registration&.fleet
+
+      fleet = deploying_fleet_of(family)
+      return if fleet.nil?
 
       line(false, "declared by no fleet — #{fleet} deployed this host and its plan does not declare #{family.id}: " \
         "`#{APPLY} <archive>` retires it, or the fleet's pools file gains it")
+    end
+
+    # The fleet that deployed this host and speaks for the family: the
+    # one among the records' fleets whose owner is the family's org (the
+    # org of an org-scoped id, the repo's owner of a repo-scoped one,
+    # compared as GitHub does, case-blind); nil when no fleet of that
+    # owner deployed here.
+    #
+    # @param family [Dev::RunnerFamily]
+    # @return [String, nil] the fleet repo, "owner/repo"
+    sig { params(family: RunnerFamily).returns(T.nilable(String)) }
+    def deploying_fleet_of(family)
+      @host_fleets.find { |fleet| fleet.split("/").first.to_s.casecmp?(family.id.org) }
     end
 
     # Where the role was read — the address, at the ref the record kept

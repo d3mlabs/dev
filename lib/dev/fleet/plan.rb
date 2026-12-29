@@ -97,6 +97,29 @@ module Dev
         const :version, String
         const :roles, T::Hash[String, RolePin]
 
+        # The fleet's owner — the org or user the fleet repo belongs to:
+        # whose families the plan speaks for on a host (dev#1207).
+        #
+        # @return [String]
+        sig { returns(String) }
+        def owner
+          T.must(fleet.split("/").first)
+        end
+
+        # Whether a family is this fleet's to place: scoped to the fleet's
+        # owner (the org of an org-scoped id, the repo's owner of a
+        # repo-scoped one, compared as GitHub does, case-blind), or held
+        # by this fleet's record whatever its scope. Every other family
+        # on a host is another owner's.
+        #
+        # @param id [Dev::RunnerFamily::Id] the family's id
+        # @param held_by [String, nil] the fleet the family's record names; nil for none
+        # @return [Boolean]
+        sig { params(id: RunnerFamily::Id, held_by: T.nilable(String)).returns(T::Boolean) }
+        def speaks_for?(id, held_by:)
+          id.org.casecmp?(owner) || held_by == fleet
+        end
+
         # `<owner/fleet>@<version>`: how a record and `dev runner status`
         # name the generation.
         #

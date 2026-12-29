@@ -192,6 +192,25 @@ class Dev::Fleet::ApplierTest < Minitest::Test
     notes.include?("{{v}} 3 slots enrolled")
   end
 
+  test "another owner's family on the host is touched by nothing: not drained, not unregistered, its record not stamped" do
+    Given "the agent as declared, and JPDuchesne/snappy's build host enrolled by hand beside it"
+    enroll_agent(1, registration: agent_registration(fleet: FLEET, generation: GENERATION))
+    snappy = write_enrollment(@home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "box", registration: snappy_registration)
+    plan = fleet_plan(families: [agent_family(1)], groups: [])
+    registry = BusyRegistry.new
+    diff = diff_of(plan, registry: registry, groups: {})
+
+    When
+    applier(registry: registry).apply!(plan: plan, diff: diff, ui: @ui)
+
+    Then
+    @verbs.calls == []
+    @service.calls == []
+    registry.asks == []
+    record_in(snappy).fleet.nil?
+    notes.none? { |text| text.include?("held by") }
+  end
+
   test "a retire drains and unregisters every slot by id, in ordinal order" do
     Given "two agent slots the plan (holding only the lane) does not declare"
     enroll_agent(1)

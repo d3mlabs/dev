@@ -92,6 +92,14 @@ module FleetFixtures
     )
   end
 
+  # @return [Dev::SlotRegistration] the record of another owner's build host: JPDuchesne/snappy's
+  def snappy_registration(fleet: nil, generation: nil)
+    Dev::SlotRegistration.new(
+      checkout: nil, repo: "JPDuchesne/snappy", org: false, role: nil, repo_given: true, confined_as: nil, dev_version: Dev::Version.current,
+      fleet: fleet, generation: generation,
+    )
+  end
+
   # @param number [Integer] the slot's ordinal
   # @param registration [Dev::SlotRegistration, nil]
   # @param labels [Array<String>, nil] GitHub's; nil when it lists no such runner
@@ -109,6 +117,14 @@ module FleetFixtures
   def enrolled_lane_slot(registration: lane_registration, labels: ["cellbound-3d"], home: "/home/runner")
     Dev::Fleet::Enrolled::Slot.new(
       id: id("d3mlabs/cellbound-3d:build-host:1"), name: HOST, dir: "#{home}/actions-runner-cellbound-3d", scope: "d3mlabs/cellbound-3d",
+      registration: registration, labels: labels,
+    )
+  end
+
+  # @return [Dev::Fleet::Enrolled::Slot] another owner's family on the same host: `JPDuchesne/snappy:build-host`, one slot
+  def enrolled_snappy_slot(registration: snappy_registration, labels: ["snappy"], home: "/home/runner")
+    Dev::Fleet::Enrolled::Slot.new(
+      id: id("JPDuchesne/snappy:build-host:1"), name: HOST, dir: "#{home}/actions-runner-snappy", scope: "JPDuchesne/snappy",
       registration: registration, labels: labels,
     )
   end

@@ -48,8 +48,9 @@ class Dev::Fleet::PoolsParserTest < Minitest::Test
       mac1: {}
   YAML
 
-  def parse(text)
-    Dev::Fleet::PoolsParser.new.parse(text)
+  # The file read as d3mlabs/fleet's: d3mlabs is the owner every scope is held against.
+  def parse(text, owner: "d3mlabs")
+    Dev::Fleet::PoolsParser.new.parse(text, owner: owner)
   end
 
   def id(text)
@@ -109,6 +110,31 @@ class Dev::Fleet::PoolsParserTest < Minitest::Test
     Expect
     parse("d3mlabs/dev: { build-host: { role: build-host, labels: [dev], hosts: { a: 1 } } }\nhosts: { a: {} }").pools ==
       parse("d3mlabs/dev: { build-host: { labels: [dev], hosts: { a: 1 } } }\nhosts: { a: {} }").pools
+  end
+
+  # dev#1207: a pools file places its owner's families alone.
+  test "a scope of another owner is refused naming the key: #{which}" do
+    When
+    parse(text, owner: owner)
+
+    Then
+    e = raises(Dev::Fleet::PoolsParser::AnotherOwnersScopeError)
+    e.message == said
+
+    Where
+    which                            | owner        | text                                                                                          | said
+    "a lane at another owner's repo" | "d3mlabs"    | "JPDuchesne/snappy: { build-host: { labels: [snappy], hosts: { a: 1 } } }\nhosts: { a: {} }"  | "`JPDuchesne/snappy:` places families of JPDuchesne's scope, and this pools file is d3mlabs's — an owner places its own families; a lane at another owner's repo is that owner's to declare, in JPDuchesne's fleet"
+    "another org's groups"           | "JPDuchesne" | "d3mlabs: { ai-flow: { agent: { role: ai-flow:agent, hosts: { a: 1 } } } }\nhosts: { a: {} }" | "`d3mlabs:` places families of d3mlabs's scope, and this pools file is JPDuchesne's — an owner places its own families; a lane at another owner's repo is that owner's to declare, in d3mlabs's fleet"
+  end
+
+  test "the owner is compared as GitHub reads it, case-blind: #{scope} is #{owner}'s" do
+    Expect
+    parse("#{scope}: { build-host: { labels: [dev], hosts: { a: 1 } } }\nhosts: { a: {} }", owner: owner).pools.map { |pool| pool.id.to_s } == ["#{scope}:build-host"]
+
+    Where
+    scope         | owner
+    "d3mlabs/dev" | "D3MLabs"
+    "D3mlabs/dev" | "d3mlabs"
   end
 
   test "#{said}" do

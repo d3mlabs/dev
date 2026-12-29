@@ -26,6 +26,13 @@ module Dev
     # matching in every respect is unchanged. A host the plan does not
     # declare has no diff to speak of (#host_declared?): the fleet does
     # not know it, which is a fact to report, not a host to empty.
+    #
+    # A host carries several owners' fleets (dev#1207), and a plan speaks
+    # for its fleet's families alone: those scoped to the fleet's owner,
+    # and those its record stamps whatever their scope
+    # (Plan::Generation#speaks_for?). Every other family enrolled here is
+    # another owner's — neither retired nor amended, named once
+    # (#another_owners) so the frame says it was seen and left alone.
     class Diff
       extend T::Sig
       include Dev::ValueEquality::Derived
@@ -148,6 +155,35 @@ module Dev
         end
       end
 
+      # A family enrolled here that is another owner's: scoped to an owner
+      # other than the fleet's and held by no record of this fleet. Out of
+      # the diff — nothing is enrolled, amended or retired for it — and
+      # named once, as whose it is.
+      class AnotherOwners < T::Struct
+        extend T::Sig
+        include Dev::ValueEquality::Derived
+
+        const :id, RunnerFamily::Id
+
+        # The owner whose the family is: its id's org.
+        sig { returns(String) }
+        def owner
+          id.org
+        end
+
+        # @return [String] the line `dev runner plan` prints
+        sig { returns(String) }
+        def to_s
+          "#{id} — #{owner}'s, not this fleet's"
+        end
+
+        # @return [Array] the members that constitute identity
+        sig { override.returns(T::Array[T.anything]) }
+        def equality_members
+          [id]
+        end
+      end
+
       # One runner group this host's families sit in, against GitHub's:
       # the repos to grant and revoke, and what `register` re-converges
       # (the pins, the visibility, the group itself when absent).
@@ -206,6 +242,10 @@ module Dev
       sig { returns(T::Array[RunnerFamily::Id]) }
       attr_reader :unchanged
 
+      # The families enrolled here that are another owner's: left alone.
+      sig { returns(T::Array[AnotherOwners]) }
+      attr_reader :another_owners
+
       sig { returns(T::Array[GroupChange]) }
       attr_reader :groups
 
@@ -245,11 +285,11 @@ module Dev
             amend = amend(family, current, plan.generation, group_changes)
             amend ? amends << amend : unchanged << family.id
           end
-          retires = enrolled.families.reject { |family| declared.key?(family.id) }.map do |family|
-            Retire.new(id: family.id, slots: family.slots.map { |slot| enrolled_slot(slot) })
-          end
+          undeclared = enrolled.families.reject { |family| declared.key?(family.id) }
+          fleets, others = undeclared.partition { |family| plan.generation.speaks_for?(family.id, held_by: family.fleet) }
+          retires = fleets.map { |family| Retire.new(id: family.id, slots: family.slots.map { |slot| enrolled_slot(slot) }) }
           new(host: host, generation: plan.generation, host_declared: true, enrolls: enrolls, amends: amends, retires: retires,
-            unchanged: unchanged, groups: group_changes)
+            unchanged: unchanged, another_owners: others.map { |family| AnotherOwners.new(id: family.id) }, groups: group_changes)
         end
 
         # How a family's role reads in a line: its address at its version,
@@ -388,14 +428,15 @@ module Dev
       # @param amends [Array<Amend>]
       # @param retires [Array<Retire>]
       # @param unchanged [Array<Dev::RunnerFamily::Id>]
+      # @param another_owners [Array<AnotherOwners>]
       # @param groups [Array<GroupChange>]
       sig do
         params(
           host: String, generation: Plan::Generation, host_declared: T::Boolean, enrolls: T::Array[Enroll], amends: T::Array[Amend],
-          retires: T::Array[Retire], unchanged: T::Array[RunnerFamily::Id], groups: T::Array[GroupChange],
+          retires: T::Array[Retire], unchanged: T::Array[RunnerFamily::Id], another_owners: T::Array[AnotherOwners], groups: T::Array[GroupChange],
         ).void
       end
-      def initialize(host:, generation:, host_declared:, enrolls: [], amends: [], retires: [], unchanged: [], groups: [])
+      def initialize(host:, generation:, host_declared:, enrolls: [], amends: [], retires: [], unchanged: [], another_owners: [], groups: [])
         @host = host
         @generation = generation
         @host_declared = host_declared
@@ -403,6 +444,7 @@ module Dev
         @amends = T.let(amends.sort_by { |change| change.id.to_s }.freeze, T::Array[Amend])
         @retires = T.let(retires.sort_by { |change| change.id.to_s }.freeze, T::Array[Retire])
         @unchanged = T.let(unchanged.sort_by(&:to_s).freeze, T::Array[RunnerFamily::Id])
+        @another_owners = T.let(another_owners.sort_by { |family| family.id.to_s }.freeze, T::Array[AnotherOwners])
         @groups = T.let(groups.sort_by { |change| change.id.to_s }.freeze, T::Array[GroupChange])
       end
 
@@ -418,7 +460,8 @@ module Dev
         @enrolls.empty? && @amends.empty? && @retires.empty? && @groups.empty?
       end
 
-      # The ids the diff touches, every transition's.
+      # The ids the diff touches, every transition's — another owner's
+      # family is touched by none.
       #
       # @return [Array<Dev::RunnerFamily::Id>]
       sig { returns(T::Array[RunnerFamily::Id]) }
@@ -429,7 +472,7 @@ module Dev
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [@host, @generation, @host_declared, @enrolls, @amends, @retires, @unchanged, @groups]
+        [@host, @generation, @host_declared, @enrolls, @amends, @retires, @unchanged, @another_owners, @groups]
       end
     end
   end

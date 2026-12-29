@@ -74,13 +74,14 @@ module Dev
       # @raise [PoolsFileMissingError]
       # @raise [NoVersionError]
       # @raise [NoOriginError]
-      # @raise [PoolsParser::MalformedPoolsFileError] and the Pool, PoolsFile and Host refusals
+      # @raise [PoolsParser::MalformedPoolsFileError, PoolsParser::AnotherOwnersScopeError] and the Pool, PoolsFile and Host refusals
       # @raise [Planner::RoleUnreadableError, Planner::UnpinnedWorkflowProjectError, Planner::WorkflowProjectNoSeriesError,
       #   Planner::PublicRepoInUnpinnedGroupError]
       sig { override.params(target: Lifecycle::Target, stage: Pathname).void }
       def fill(target, stage)
         _ = target
-        plan = @planner.plan(pools_file, fleet: fleet_repo, version: generation_version)
+        fleet = fleet_repo
+        plan = @planner.plan(pools_file(owner: T.must(fleet.split("/").first)), fleet: fleet, version: generation_version)
         (stage / Plan::FILE_NAME).write(plan.render)
       end
 
@@ -103,10 +104,11 @@ module Dev
 
       private
 
+      # @param owner [String] the fleet repo's owner, whose families alone the file may place
       # @return [PoolsFile]
       # @raise [PoolsFileMissingError]
-      sig { returns(PoolsFile) }
-      def pools_file
+      sig { params(owner: String).returns(PoolsFile) }
+      def pools_file(owner:)
         path = @project_root / @pools
         unless path.file?
           raise PoolsFileMissingError,
@@ -114,7 +116,7 @@ module Dev
               "{ #{POOLS_OPTION}: <path> } }` names another)"
         end
 
-        @parser.parse(path.read)
+        @parser.parse(path.read, owner: owner)
       end
 
       # @return [String] the fleet's VERSION
