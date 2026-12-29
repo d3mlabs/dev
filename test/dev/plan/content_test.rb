@@ -3,6 +3,9 @@
 
 require "test_helper"
 require "dev/plan"
+require "fileutils"
+require "pathname"
+require "tmpdir"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::ContentTest < Minitest::Test
@@ -246,5 +249,24 @@ class Dev::Plan::ContentTest < Minitest::Test
     plan.with_body("# Edited\n").render == "#{draft_header}#{FRONTMATTER}# Edited\n"
     linked.draft.nil?
     linked.render == "#{header.render}#{FRONTMATTER}#{body}"
+  end
+
+  test "write lands the render whole at the path, its directory made, nothing staged left beside it (plans#137)" do
+    Given "a linked plan and a path under a directory that does not exist yet"
+    dir = Pathname.new(Dir.mktmpdir("plan-content-test-"))
+    header = Dev::Plan::Header.new(owner_repo: "d3mlabs/demo", number: 1, synced_at: "2026-01-01T00:00:00Z")
+    plan = Dev::Plan::Content.new(header: header, frontmatter: FRONTMATTER, body: "# Plan title\n\nprose\n")
+    path = dir / ".cursor" / "plans" / "gh-1-plan-title.plan.md"
+
+    When "writing it twice, the second over the first"
+    plan.write(path)
+    plan.with_body("# Plan title\n\nmore prose\n").write(path)
+
+    Then "the file is the last render, and the directory holds it alone"
+    path.read == "#{header.render}#{FRONTMATTER}# Plan title\n\nmore prose\n"
+    Dir.children(path.dirname) == ["gh-1-plan-title.plan.md"]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 end

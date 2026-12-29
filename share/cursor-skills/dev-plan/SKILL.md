@@ -247,14 +247,20 @@ isProject: false
 | Layer | On disk | On GitHub | Owner |
 |---|---|---|---|
 | `<!-- ai-flow -->` header: `issue:`, `synced_at:` | yes | no | `dev plan` sync guard |
-| `<!-- ai-flow -->` header: `store:` block | yes, once pulled | no | the store — written whole by every `dev plan pull`, read by `Dev::Plan::LocalStore` |
+| `<!-- ai-flow -->` header: `store:` block | yes, once pulled | no | the store — written whole by every `dev plan pull` and, for every node a driver reached, by `dev plan open` / `build --local` before the first pass and after each pass; read by `Dev::Plan::LocalStore` |
 | YAML frontmatter (`---`…`---`) | yes (optional) | **no** | Cursor plan UI |
 | Markdown body | yes | **yes (canonical)** | humans + ai-flow review |
 
 The `store:` block is what the store read of the issue — the facts a
 `Node` is made of, the refs of its sub-issues, and `read_at`. A directory
 of pulled files is a `Plan::Store` through it. Never edit it: the next
-pull overwrites it whole, whatever the body's state.
+pull, or the next pass of a driver that reached the node, overwrites it
+whole, whatever the body's state. A driver (`dev plan open <ref>`,
+`build --local`) writes one file per node it reached before its first
+pass and refreshes each after every pass — a body you edited is kept
+with its `synced_at`, the header alone taken; a clean one follows the
+issue as a pull would. Files a driver left and nobody edited are
+removed after the cache TTL by the next driver's start.
 
 Cursor YAML frontmatter (`name`, `overview`, `todos`, `isProject`) is local
 editor state — a picker label and session checklist. **Do not hand-edit
@@ -270,7 +276,7 @@ the file.
   carrying `issue:` and `synced_at:`, and — once pulled — the `store:`
   block. **Never hand-edit `synced_at`** — it is the sync guard's record of
   the remote state; never hand-edit `store:` either — it is the store's,
-  and the next pull overwrites it.
+  and the next pull or driver pass overwrites it.
 - **The body and title sync only through `dev plan`.** Never change a plan
   issue's body outside it (`gh issue edit --body`, the web editor): that
   bypasses the conflict guard and stales the merge base, which degrades

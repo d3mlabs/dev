@@ -1,6 +1,8 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "fileutils"
+require "pathname"
 require "dev/plan/draft_header"
 require "dev/plan/header"
 require "dev/plan/frontmatter"
@@ -195,6 +197,23 @@ module Dev
       sig { returns(String) }
       def render
         "#{header&.render || draft&.render}#{session_comment}#{frontmatter}#{body}#{sub_issues}"
+      end
+
+      # Land the render whole at the path: written beside it under a
+      # name of this process's own, then renamed into place, so a reader
+      # in another process — a `LocalStore` under a driver refreshing the
+      # same directory (plans#137) — finds the file as it was or as it
+      # is, never its first bytes, and two writers of one file each land
+      # a whole one, the later standing.
+      #
+      # @param path [Pathname] where the file goes; its directory made on the way
+      # @return [void]
+      sig { params(path: Pathname).void }
+      def write(path)
+        FileUtils.mkdir_p(path.dirname)
+        staged = path.sub_ext("#{path.extname}.#{Process.pid}.tmp")
+        staged.write(render)
+        File.rename(staged, path)
       end
 
       # The file linked: the sync header over the same layers, the draft
