@@ -433,6 +433,94 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "a kept node whose proposal names a Consumes entry it lacks is staged as its own body plus the entry, and the apply adds the edge" do
+    Given "Base and Dependent both intact; Dependent consumes nothing and has no edge, the proposal has it consume `thing` from Base"
+    dir = Dir.mktmpdir("split-acc-")
+    ui = RecordingUi.new
+    accessor, issues, plans_dir = build_env(dir, SplitScriptedAgent.new(two_node_proposal), ui: ui)
+    issues.seed("#{REPO}#7", title: "Elsewhere", body: "# Elsewhere\n\nAn issue outside the plan.\n")
+    issues.seed("#{REPO}#10", title: "Base", parent: PLAN, body: FakePlanStore.templated_body(title: "Base"))
+    issues.seed("#{REPO}#11", title: "Dependent", parent: PLAN, blocked_by: ["#{REPO}#7"], labels: ["manual"], assignees: ["al"],
+      body: FakePlanStore.templated_body(title: "Dependent", provides: ["`verb` — the author's words"],
+        extra: "The author's design paragraph."),
+      updated_at: "2026-12-19T10:00:00Z")
+
+    When
+    accessor.split("1", dry: true, err: StringIO.new)
+    stage = plans_dir / "split" / "gh-1"
+    staged = stage.children.map { |path| path.basename.to_s }.sort
+    draft = (stage / "01-dependent.plan.md").read
+    accessor.split("1", err: StringIO.new)
+
+    Then "one draft: Dependent's own body under the node's facts and `Kept: yes`, the entry in the empty section; " \
+      "the apply: the edge to Base added, the unrelated one kept, the prose and marks as they were, the facts gone"
+    staged == ["01-dependent.plan.md"]
+    draft.start_with?("# Dependent\n\nRepo: d3mlabs/demo\nNode: d3mlabs/demo#11 @ 2026-12-19T10:00:00Z\nKept: yes\n\n## Problem / Opportunity\n")
+    draft.include?("- `verb` — the author's words\n")
+    draft.include?("#### Consumes\n\n- `thing` — demo#10\n\nThe author's design paragraph.\n")
+    notes(ui).include?("kept d3mlabs/demo#10 — Base")
+    notes(ui).include?("kept d3mlabs/demo#11 — Dependent — Consumes gains `thing`: #{stage / "01-dependent.plan.md"}")
+    dependent = issues.store.fetch(Dev::Plan::IssueRef.parse(PLAN, default_repo: REPO)).nodes.find { |node| node.title == "Dependent" }
+    T.must(dependent).blocked_by.map(&:to_s).sort == ["#{REPO}#10", "#{REPO}#7"]
+    [T.must(dependent).labels, T.must(dependent).assignees] == [["manual"], ["al"]]
+    issues.creates == []
+    issues.updates.map(&:number) == [11]
+    body = issues.body_of("#{REPO}#11")
+    body.include?("- `verb` — the author's words\n")
+    body.include?("#### Consumes\n\n- `thing` — demo#10\n\nThe author's design paragraph.\n")
+    !body.include?("Kept:")
+    !body.include?("Node:")
+    (plans_dir / "gh-11-dependent.plan.md").read.include?("- `thing` — demo#10\n")
+    notes(ui).include?("{{v}} extended d3mlabs/demo#11's Consumes — Dependent — blocked by d3mlabs/demo#10")
+    !(stage).exist?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a kept node whose Consumes already carry the proposal's entries stages nothing, as before" do
+    Given "Dependent already consuming `thing` from Base, with the edge"
+    dir = Dir.mktmpdir("split-acc-")
+    ui = RecordingUi.new
+    accessor, issues, plans_dir = build_env(dir, SplitScriptedAgent.new(two_node_proposal), ui: ui)
+    issues.seed("#{REPO}#10", title: "Base", parent: PLAN, body: FakePlanStore.templated_body(title: "Base"))
+    issues.seed("#{REPO}#11", title: "Dependent", parent: PLAN, blocked_by: ["#{REPO}#10"],
+      body: FakePlanStore.templated_body(title: "Dependent", provides: ["`verb` — v"], consumes: ["`thing` — #10"]))
+
+    When
+    accessor.split("1", dry: true, err: StringIO.new)
+
+    Then
+    !(plans_dir / "split" / "gh-1").exist?
+    notes(ui).include?("kept d3mlabs/demo#11 — Dependent")
+    notes(ui).last == "{{v}} staged 0 drafts in #{plans_dir / "split" / "gh-1"}"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a kept node with a PR is not extended: the report names the Consumes entry it did not gain" do
+    Given "Dependent with a PR, consuming nothing, the proposal having it consume `thing`"
+    dir = Dir.mktmpdir("split-acc-")
+    ui = RecordingUi.new
+    accessor, issues, plans_dir = build_env(dir, SplitScriptedAgent.new(two_node_proposal), ui: ui)
+    pull_request = PlanPullRequests.pull_request(url: "https://github.com/#{REPO}/pull/3", head: "ai/11-dependent")
+    issues.seed("#{REPO}#10", title: "Base", parent: PLAN, body: FakePlanStore.templated_body(title: "Base"))
+    issues.seed("#{REPO}#11", title: "Dependent", parent: PLAN, pull_request: pull_request,
+      body: FakePlanStore.templated_body(title: "Dependent", provides: ["`verb` — v"]))
+
+    When
+    accessor.split("1", dry: true, err: StringIO.new)
+
+    Then
+    !(plans_dir / "split" / "gh-1").exist?
+    notes(ui).include?("kept d3mlabs/demo#11 — Dependent — the proposal adds Consumes `thing`, not applied: it has a PR")
+    issues.updates == []
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "a node that is closed or has a PR is kept whatever its anchors" do
     Given
     dir = Dir.mktmpdir("split-acc-")

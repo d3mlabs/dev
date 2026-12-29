@@ -2093,7 +2093,11 @@ module Dev
 
       # Match the proposal to the plan's nodes by exact title: kept as is
       # (closed, with a PR, or resting on anchors the plan still has),
-      # rewritten (open, no PR, an anchor gone), or new.
+      # rewritten (open, no PR, an anchor gone), or new. A kept node that
+      # is open without a PR, whose entry names Consumes its body lacks,
+      # is staged too — its own body with the entries added — so the
+      # edges they ride are made; one closed or with a PR is left as it
+      # is and the report says what it did not gain.
       #
       # @return [Array(Hash{Integer => IssueRef}, Array<NodeDraft>)] the kept entries by index, and the drafts
       sig { params(plan: Plan, proposal: SplitProposal).returns([T::Hash[Integer, IssueRef], T::Array[NodeDraft]]) }
@@ -2101,6 +2105,7 @@ module Dev
         anchors = plan.root.body.heading_anchors
         kept = T.let({}, T::Hash[Integer, IssueRef])
         rewrites = T.let({}, T::Hash[Integer, Node])
+        grown = T.let({}, T::Hash[Integer, Node])
         proposal.entries.each_with_index do |entry, index|
           existing = plan.nodes.find { |node| node.title == entry.title }
           next if existing.nil?
@@ -2108,14 +2113,28 @@ module Dev
           intact = existing.body.anchors_linking(plan.ref).all? { |anchor| anchors.include?(anchor) }
           if !existing.open? || existing.pull_request || intact
             kept[index] = existing.ref
+            grown[index] = existing if existing.open? && existing.pull_request.nil? && !missing_consumes(entry, existing).empty?
           else
             rewrites[index] = existing
           end
         end
-        drafts = proposal.entries.each_index.reject { |index| kept.key?(index) }.map do |index|
-          NodeDraft.compose(proposal:, index:, parent: plan.ref, parent_title: plan.root.title, node: rewrites[index], kept:)
+        drafts = proposal.entries.each_index.reject { |index| kept.key?(index) && !grown.key?(index) }.map do |index|
+          if (node = grown[index])
+            NodeDraft.keep(proposal:, index:, node:, consumes: missing_consumes(proposal.entries.fetch(index), node), kept:)
+          else
+            NodeDraft.compose(proposal:, index:, parent: plan.ref, parent_title: plan.root.title, node: rewrites[index], kept:)
+          end
         end
         [kept, drafts]
+      end
+
+      # @param entry [SplitProposal::Entry] the node as proposed
+      # @param node [Node] the node as it stands
+      # @return [Array<SplitProposal::Consumption>] the entry's Consumes the node's body lacks, by name
+      sig { params(entry: SplitProposal::Entry, node: Node).returns(T::Array[SplitProposal::Consumption]) }
+      def missing_consumes(entry, node)
+        names = node.body.consumes.map(&:name)
+        entry.consumes.reject { |consumption| names.include?(consumption.name) }
       end
 
       # `graph --check` over the plan as the stage would leave it.
@@ -2135,8 +2154,23 @@ module Dev
       # @return [void]
       sig { params(plan: Plan, proposal: SplitProposal, kept: T::Hash[Integer, IssueRef], drafts: T::Array[NodeDraft], stage: SplitStage).void }
       def report_stage(plan, proposal, kept, drafts, stage)
-        kept.each { |index, ref| @ui.note("kept #{ref} — #{proposal.entries.fetch(index).title}") }
-        drafts.each do |draft|
+        kept.each do |index, ref|
+          entry = proposal.entries.fetch(index)
+          node = T.must(plan.nodes.find { |candidate| candidate.ref == ref })
+          grown = drafts.find { |draft| draft.kept? && draft.node == ref }
+          names = missing_consumes(entry, node).map { |consumption| "`#{consumption.name}`" }.join(", ")
+          @ui.note(
+            if grown
+              "kept #{ref} — #{entry.title} — Consumes gains #{names}: #{stage.dir / grown.basename}"
+            elsif names.empty?
+              "kept #{ref} — #{entry.title}"
+            else
+              why = node.open? ? "it has a PR" : "it is closed"
+              "kept #{ref} — #{entry.title} — the proposal adds Consumes #{names}, not applied: #{why}"
+            end,
+          )
+        end
+        drafts.reject(&:kept?).each do |draft|
           verb = draft.node ? "rewrite #{draft.node}" : "create"
           @ui.note("#{verb} — #{draft.title}#{" (manual)" if draft.manual?}: #{stage.dir / draft.basename}")
         end
@@ -2202,7 +2236,8 @@ module Dev
       # A rewrite's Consumes ride edges like a creation's: the edges the
       # draft derives and the node lacks are added, the ones it has are
       # kept (an edge no Consumes rides is the check's to name, not this
-      # verb's to drop).
+      # verb's to drop). A kept node's draft takes the same path: its
+      # body is the node's own with the Consumes added.
       #
       # @return [GithubIssues::Issue] the rewritten issue
       # @raise [StaleStageError, PlacementError]
@@ -2215,11 +2250,12 @@ module Dev
         end
 
         body = draft.issue_body(refs, pending: true)
-        updated = @ui.spin("Rewriting #{node}") { @issues.update(node.owner_repo, node.number, body: Dev::Plan.to_issue_body(body)) }
+        doing, did = draft.kept? ? ["Extending #{node}'s Consumes", "extended #{node}'s Consumes"] : ["Rewriting #{node}", "rewrote #{node}"]
+        updated = @ui.spin(doing) { @issues.update(node.owner_repo, node.number, body: Dev::Plan.to_issue_body(body)) }
         write_linked_plan(node.owner_repo, updated, body, path: find_linked_plan(node))
         had = plan.nodes.find { |candidate| candidate.ref == node }&.blocked_by || []
         placed = place(node.owner_repo, updated, Placement.new(parent: nil, blocked_by: draft.blocked_by(refs) - had))
-        @ui.note("{{v}} rewrote #{node} — #{draft.title}#{placed}")
+        @ui.note("{{v}} #{did} — #{draft.title}#{placed}")
         updated
       end
 

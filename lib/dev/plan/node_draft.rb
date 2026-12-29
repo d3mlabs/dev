@@ -17,12 +17,13 @@ module Dev
     # parent, the four `### Scope` subsections) under a few fact lines the
     # issue never carries — `Repo:` (where the node routes), `Node:` (the
     # existing node this draft rewrites, at the `updated_at` it was read:
-    # the apply's conflict guard), `Manual:` — with `Model:` kept, since
-    # `build-node` reads it from the issue. A sibling of the stage
-    # has no number yet, so the draft names it by its file:
-    # `[repo#?](01-base.plan.md)`; the apply resolves every token to the
-    # ref it created, and a Consumes entry's tokens are the order it
-    # creates in.
+    # the apply's conflict guard), `Manual:`, `Kept:` (the body is the
+    # node's own, its Consumes grown by the entries the proposal added) —
+    # with `Model:` kept, since `build-node` reads it from the issue. A
+    # sibling of the stage has no number yet, so the draft names it by
+    # its file: `[repo#?](01-base.plan.md)`; the apply resolves every
+    # token to the ref it created, and a Consumes entry's tokens are the
+    # order it creates in.
     class NodeDraft
       extend T::Sig
 
@@ -34,7 +35,10 @@ module Dev
       REPO_LINE = /^Repo: (?<value>\S+)$/
       NODE_LINE = /^Node: (?<ref>\S+) @ (?<synced_at>\S+)$/
       MANUAL_LINE = /^Manual: yes$/
-      FACT_LINE = /^(?:Repo|Node|Manual): .*\n/
+      KEPT_LINE = /^Kept: yes$/
+      FACT_LINE = /^(?:Repo|Node|Manual|Kept): .*\n/
+      # A Consumes section with no entry says so in one word.
+      NOTHING_LINE = /\ANothing\.?\s*\z/i
       SIBLING_TOKEN = %r{\[(?<repo>[\w.-]+/[\w.-]+)#\?\]\((?<basename>[^)\s]+\.plan\.md)\)}
       FILE_SUFFIX = ".plan.md"
 
@@ -73,6 +77,7 @@ module Dev
         @node = T.let(node && self.class.node_ref(basename, T.must(node[:ref]), @repo), T.nilable(IssueRef))
         @node_synced_at = T.let(node && T.must(node[:synced_at]), T.nilable(String))
         @manual = T.let(text.match?(MANUAL_LINE), T::Boolean)
+        @kept = T.let(text.match?(KEPT_LINE), T::Boolean)
         @body = T.let(Body.parse(text, owner_repo: @repo), Body)
       end
 
@@ -131,7 +136,57 @@ module Dev
           new(basename: basename(index, entry.title), text: render(entry, proposal, parent, parent_title, node, kept))
         end
 
+        # Render a node the re-run keeps whose proposal entry names
+        # Consumes entries its body lacks: the node's own body, prose
+        # untouched, the entries added under `#### Consumes`, under the
+        # node's facts and `Kept: yes`.
+        #
+        # @param proposal [SplitProposal] the whole proposal, for the siblings' names
+        # @param index [Integer] which entry
+        # @param node [Node] the kept node
+        # @param consumes [Array<SplitProposal::Consumption>] the entries the node's Consumes lack
+        # @param kept [Hash{Integer => IssueRef}] the entries kept as existing nodes, by index
+        # @return [NodeDraft]
+        sig do
+          params(
+            proposal: SplitProposal, index: Integer, node: Node, consumes: T::Array[SplitProposal::Consumption],
+            kept: T::Hash[Integer, IssueRef],
+          ).returns(NodeDraft)
+        end
+        def keep(proposal:, index:, node:, consumes:, kept:)
+          entry = proposal.entries.fetch(index)
+          facts = ["Repo: #{entry.repo}", "Node: #{node.ref} @ #{T.must(node.updated_at)}", "Kept: yes"]
+          body = node.body.text.sub(/\A(# .+\n)\n*/, "\\1\n#{facts.join("\n")}\n\n")
+          lines = consumes_lines(consumes, proposal, entry.repo, kept)
+          new(basename: basename(index, entry.title), text: Dev::Plan.to_issue_body(with_consumes(body, lines)))
+        end
+
         private
+
+        # The body with `lines` added under `#### Consumes`: after the
+        # entries it has, or in place of `Nothing` or an empty section.
+        # What follows the list — a design paragraph — stays.
+        #
+        # @param body [String]
+        # @param lines [Array<String>] the `` - `name` — <ref> `` lines
+        # @return [String]
+        sig { params(body: String, lines: T::Array[String]).returns(String) }
+        def with_consumes(body, lines)
+          section = /^#{Regexp.escape(Body::CONSUMES_HEADING)}\n(?<content>.*?)(?=^#|\z)/m
+          added = lines.map { |line| "#{line}\n" }
+          body.sub(section) do
+            content = T.must(T.must(Regexp.last_match)[:content]).lines
+            last_entry = content.rindex { |line| line.chomp.match?(Body::LIST_ITEM) }
+            grown =
+              if last_entry
+                content.take(last_entry + 1) + added + content.drop(last_entry + 1)
+              else
+                rest = content.drop_while { |line| line.strip.empty? || line.match?(NOTHING_LINE) }
+                ["\n"] + added + ["\n"] + rest.drop_while { |line| line.strip.empty? }
+              end
+            "#{Body::CONSUMES_HEADING}\n#{grown.join}"
+          end
+        end
 
         sig do
           params(
@@ -198,11 +253,25 @@ module Dev
         def consumes(entry, proposal, kept)
           return "Nothing" if entry.consumes.empty?
 
-          entry.consumes.map do |consumption|
-            from = consumption.from
-            target = from.is_a?(Integer) ? sibling(proposal, from, entry.repo, kept) : from.relative_to(entry.repo)
+          consumes_lines(entry.consumes, proposal, entry.repo, kept).join("\n")
+        end
+
+        # @param consumes [Array<SplitProposal::Consumption>]
+        # @param proposal [SplitProposal]
+        # @param from [String] the repo the lines are read in
+        # @param kept [Hash{Integer => IssueRef}]
+        # @return [Array<String>] one `` - `name` — <ref> `` line per entry
+        sig do
+          params(
+            consumes: T::Array[SplitProposal::Consumption], proposal: SplitProposal, from: String, kept: T::Hash[Integer, IssueRef],
+          ).returns(T::Array[String])
+        end
+        def consumes_lines(consumes, proposal, from, kept)
+          consumes.map do |consumption|
+            source = consumption.from
+            target = source.is_a?(Integer) ? sibling(proposal, source, from, kept) : source.relative_to(from)
             "- `#{consumption.name}` — #{target}"
-          end.join("\n")
+          end
         end
 
         # @return [String] a kept sibling's ref, else `[repo#?](NN-slug.plan.md)` — the sibling by its draft
@@ -219,6 +288,12 @@ module Dev
       sig { returns(T::Boolean) }
       def manual?
         @manual
+      end
+
+      # @return [Boolean] whether the body is a kept node's own, its Consumes grown
+      sig { returns(T::Boolean) }
+      def kept?
+        @kept
       end
 
       # @return [String, nil] the `Model:` line's id

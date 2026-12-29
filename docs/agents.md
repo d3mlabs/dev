@@ -375,9 +375,15 @@ proposal, the draft carrying the node and the `updated_at` it was read
 at — the apply refuses when the node moved since, as `push` refuses a
 changed remote. A rewrite gains the edges its new Consumes entries ride
 as a creation does, and keeps the edges it had; one no entry rides any
-more is the check's notice, not the apply's to drop. A node the proposal leaves out is reported, never
-closed. `--dry` shows all of it: `kept`, `rewrite`, `create`, the stale
-ones.
+more is the check's notice, not the apply's to drop. A kept node whose
+proposal names a Consumes entry its body lacks gains the entry and the
+edge it rides, its prose untouched: the stage holds its own body with
+the entry added under `#### Consumes`, under a `Kept: yes` line, and
+the apply writes it through the same guard a rewrite passes. A kept
+node that is closed or has a PR gains nothing; the stage says which
+entry it did not take. A node the proposal leaves out is reported, never
+closed. `--dry` shows all of it: `kept`, `kept … — Consumes gains`,
+`rewrite`, `create`, the stale ones.
 
 A node never edits a plan body (plans#104, *a Provides entry is a
 contract*): a plan's body is read by every node of it when dispatched, so

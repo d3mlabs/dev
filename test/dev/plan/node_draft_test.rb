@@ -70,6 +70,36 @@ class Dev::Plan::NodeDraftTest < Minitest::Test
     draft.siblings == []
   end
 
+  test "keep renders a kept node's own body under its facts and `Kept: yes`, the missing Consumes entries #{placed}" do
+    Given "Late as an existing node whose body lacks the proposal's `verb` Consumes; Dependent not yet created"
+    body = FakePlanStore.templated_body(title: "Late", provides: ["`late` — the author's"], extra: "The author's paragraph.")
+    body = body.sub("#### Consumes\n\n\n\n", "#### Consumes\n\n#{section}\n\n") unless section.empty?
+    existing = FakePlanStore.new.add("#{REPO}#12", title: "Late", body: body, updated_at: "2026-12-20T10:00:00Z").fetch(
+      Dev::Plan::IssueRef.new(owner_repo: REPO, number: 12),
+    ).root
+    missing = proposal.entries.fetch(2).consumes
+
+    When
+    draft = Dev::Plan::NodeDraft.keep(proposal: proposal, index: 2, node: existing, consumes: missing, kept: {})
+
+    Then
+    draft.basename == "02-late.plan.md"
+    draft.kept?
+    draft.node == Dev::Plan::IssueRef.new(owner_repo: REPO, number: 12)
+    draft.node_synced_at == "2026-12-20T10:00:00Z"
+    draft.text.start_with?("# Late\n\nRepo: d3mlabs/demo\nNode: d3mlabs/demo#12 @ 2026-12-20T10:00:00Z\nKept: yes\n\n## Problem / Opportunity\n")
+    draft.text.include?("- `late` — the author's\n")
+    draft.text.include?("#### Consumes\n\n#{expected}\n\nThe author's paragraph.\n")
+    draft.consumed_siblings == ["01-dependent.plan.md"]
+    draft.issue_body({}, pending: true).start_with?("# Late\n\n## Problem / Opportunity\n")
+
+    Where
+    placed                          | section                  | expected
+    "in place of an empty section"  | ""                       | "- `verb` — [d3mlabs/other#?](01-dependent.plan.md)"
+    "in place of Nothing"           | "Nothing"                | "- `verb` — [d3mlabs/other#?](01-dependent.plan.md)"
+    "after the entries it has"      | "- `flag` — plans#104"   | "- `flag` — plans#104\n- `verb` — [d3mlabs/other#?](01-dependent.plan.md)"
+  end
+
   test "a draft with no Consumes writes Nothing, and no Out siblings when none are near" do
     When
     draft = Dev::Plan::NodeDraft.compose(proposal: proposal, index: 0, parent: PLAN, parent_title: "Plan")
