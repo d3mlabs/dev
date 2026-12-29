@@ -571,7 +571,7 @@ module Dev
       end
 
       # Ready, and not already run to success by this executor: a pass
-      # that succeeded left its mark on GitHub — a PR, a not-planned
+      # that succeeded left its mark on GitHub — a PR, a completed
       # closure — and the store shows it on the next read; starting the
       # node again in the gap would run it twice.
       #

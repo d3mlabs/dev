@@ -80,8 +80,8 @@ class RecordingNodeIssues
     @bodies[id] = body
   end
 
-  def close_not_planned(ref)
-    @writes << [:close_not_planned, ref.to_s]
+  def close_completed(ref)
+    @writes << [:close_completed, ref.to_s]
   end
 
   def collaborator_permission(owner_repo, login)
@@ -383,31 +383,71 @@ class Dev::Plan::NodePassTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "a no-changes outcome: the node is closed as not planned under a comment carrying the agent's account, the ⏳ comment edited into ✅ Closed as not planned above it; no branch is pushed; the worktree is gone" do
+  # dev#1244: the pass's second end. The agent changed nothing and ended
+  # its message on a `Complete:` line — the node's work exists already.
+  test "a completion with no change: the node is closed as completed under a ➖ comment carrying the `Complete:` line's reason, the ⏳ comment edited into ✅ Closed as completed above it; no branch is pushed; the worktree is gone" do
     Given
     dir, origin, clone = fixture
     issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
     pull_requests = RecordingNodePullRequests.new
-    agent = ScriptedAgent.new(write: {}, text: "Nothing to do: the second thing already exists.", model: nil)
+    agent = ScriptedAgent.new(write: {}, text: "I read the node against the tree.\n\nComplete: the second thing shipped in demo#11's PR.\n", model: nil)
 
     When
     result = node_pass(store: store(blocker: :done), issues: issues, pull_requests: pull_requests, agent: agent, clone: clone).call(job(bases: []))
 
     Then
-    issues.writes.map(&:first) == [:comment, :comment, :close_not_planned, :edit_comment]
+    issues.writes.map(&:first) == [:comment, :comment, :close_completed, :edit_comment]
     issues.comments == [
-      "> ✅ Closed as not planned – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a",
-      "> ➖ No changes – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n\nNothing to do: the second thing already exists.",
+      "> ✅ Closed as completed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a",
+      "> ➖ No changes – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n\nthe second thing shipped in demo#11's PR.",
     ]
+    issues.labels(ref(NODE)) == []
     pull_requests.writes.empty?
     !git(origin, "branch", "--list", "ai/12-second-thing").include?("ai/12")
     result.pull_request_url.nil?
-    result.line == "{{v}} closed d3mlabs/demo#12 as not planned — no changes; model unreported by the provider, token usage not reported"
+    result.line == "{{v}} closed d3mlabs/demo#12 as completed — the second thing shipped in demo#11's PR.; model unreported by the provider, token usage not reported"
     !worktree_of(clone).exist?
     git(clone, "branch", "--list", "ai/12-second-thing") == ""
 
     Cleanup
     FileUtils.rm_rf(dir)
+  end
+
+  # dev#1244: a pass with neither end. The agent changed nothing and stated
+  # no completion — the work belonged elsewhere, or it stopped short — so
+  # the node is not closed: it fails as any pass does, for a person to read.
+  test "no change and no completion line — #{label} — is the failure, never a closure: ❌ with its reason, the `failed` label, the worktree kept, the node open" do
+    Given
+    dir, origin, clone = fixture
+    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    pull_requests = RecordingNodePullRequests.new
+    agent = ScriptedAgent.new(write: {}, text: text)
+    ui = RecordingUi.new
+
+    When
+    node_pass(store: store(blocker: :done), issues: issues, pull_requests: pull_requests, agent: agent, clone: clone, ui: ui).call(job(bases: []))
+
+    Then
+    error = raises(Dev::Plan::NodePass::NoOutcomeError)
+    error.message == "the agent changed nothing and stated no completion"
+    issues.writes.map(&:first) == [:comment, :edit_comment, :add_labels]
+    issues.comments == ["> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n" \
+      "> the agent changed nothing and stated no completion\n> worktree: #{worktree_of(clone)}"]
+    issues.labels(ref(NODE)) == ["failed"]
+    pull_requests.writes.empty?
+    !git(origin, "branch", "--list", "ai/12-second-thing").include?("ai/12")
+    worktree_of(clone).directory?
+    ui.events.any? { |event| event.kind == :note && event.text == "worktree kept at #{worktree_of(clone)} — `dev plan build-node` again replaces it." }
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                               | text
+    "the work belongs elsewhere"        | "There is no code to change in this repository; the node's work belongs in ai-flow."
+    "a silent agent"                    | ""
+    "a completion with no reason"       | "Nothing to do.\nComplete:"
+    "a completion not on the last line" | "Complete: it exists.\nOn reflection, I am not sure it does."
   end
 
   test "a repo without a dev.yml has no toolchain to set up: `dev up` is not run, the pass says so and goes on" do

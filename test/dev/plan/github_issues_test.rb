@@ -321,17 +321,18 @@ class Dev::Plan::GithubIssuesTest < Minitest::Test
     "the response carries no body" | "{}" | "" | true | "unexpected gh api response"
   end
 
-  test "close_not_planned PATCHes the state and its reason" do
+  test "close_completed PATCHes the state and its reason: completed, never not planned" do
     Given
     executor = RecordingPlanExecutor.new([["{}", "", true]])
     ref = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5)
 
     When
-    Dev::Plan::GithubIssues.new(executor: executor).close_not_planned(ref)
+    Dev::Plan::GithubIssues.new(executor: executor).close_completed(ref)
 
     Then
     executor.calls.fetch(0)[:argv] == ["gh", "api", "-X", "PATCH", "--input", "-", "repos/d3mlabs/demo/issues/5"]
-    JSON.parse(executor.calls.fetch(0)[:stdin]) == { "state" => "closed", "state_reason" => "not_planned" }
+    JSON.parse(executor.calls.fetch(0)[:stdin]) == { "state" => "closed", "state_reason" => "completed" }
+    !Dev::Plan::GithubIssues.method_defined?(:close_not_planned)
   end
 
   test "collaborator_permission, default_branch and viewer_login read one field each off their endpoint" do

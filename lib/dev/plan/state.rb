@@ -13,7 +13,7 @@ module Dev
     # | state       | glyph | fact                                                          |
     # |-------------|-------|---------------------------------------------------------------|
     # | done        | 🛠️    | closed as completed, or its PR merged; a sub-plan: every node done |
-    # | no_changes  | ➖    | closed as not planned — the node job found nothing to build   |
+    # | no_changes  | ➖    | closed as not planned by a person — a pass never writes one (dev#1244) |
     # | built       | 🛠️    | an open PR on `ai/<n>-…`                                       |
     # | running     | ⏳    | its run is in progress                                        |
     # | queued      | 🕒    | its run is queued — accepted by GitHub, waiting for a slot    |

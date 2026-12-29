@@ -128,10 +128,16 @@ PR merged or an issue closed by hand shows within a tick — the driver
 then a process of its own, the command the board over its record, as
 under `--local` — or `--local` to run them on this machine — and `dev plan build-node <plan> <node>`
 is one node's pass run by the plan workflow (or the local driver) in a
-git worktree of its own under the repo's `.git/dev/worktrees/<n>`,
-leaving a PR on `ai/<n>-…` or the node closed as not planned, and one
-comment on the node, posted ⏳ and edited in place into ✅ with the PR,
-✅ closed as not planned, or ❌ (naming the worktree a failed pass kept).
+git worktree of its own under the repo's `.git/dev/worktrees/<n>`, with
+two ends: a PR on `ai/<n>-…` from the changes the agent left, or the
+node closed as **completed** when the agent left none and ended its
+final message on one line `Complete: <why the work already exists>` —
+the reason recorded under the mark. A pass that leaves neither (the
+work belonged in another repository, the agent could not do it or
+stopped short) fails and the node stays open; a pass never closes a
+node as not planned. One comment on the node, posted ⏳ and edited in
+place into ✅ Built with the PR, ✅ Closed as completed, or ❌ (naming
+the worktree a failed pass kept).
 A plan is created `held` and stays so until
 `dev plan build <ref>` or `dev plan resume <ref>` lifts it. A
 staged (unapplied) `## Subtasks` spec blocks `/build` until applied or

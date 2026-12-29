@@ -6,6 +6,7 @@ require_relative "../agent/accessor"
 require_relative "../ui"
 require_relative "brief_assembler"
 require_relative "build_stamp"
+require_relative "completion"
 require_relative "derivation"
 require_relative "github_issues"
 require_relative "github_pull_requests"
@@ -32,14 +33,17 @@ module Dev
     # worktree of the node repo added for this pass alone (dev#1143) —
     # stand on the node's bases, make the tree runnable, hand the agent
     # the brief, and leave exactly one terminal mark: a PR on the node's
-    # branch with the requester as reviewer, a closure as not planned
-    # with the agent's account, or the failure's reason. The worktree
-    # goes once the mark is on GitHub; a failed pass keeps it, and the
-    # mark names its path.
+    # branch with the requester as reviewer, a completed closure under
+    # the agent's `Complete:` reason, or the failure's reason. A pass has
+    # two ends (dev#1244): the PR, or the completion the agent stated; a
+    # pass that changed nothing and stated none fails, the node left
+    # open under its ❌ — never closed as not planned. The worktree goes
+    # once the mark is on GitHub; a failed pass keeps it, and the mark
+    # names its path.
     #
     # The pass leaves one comment on the node (dev#1144): posted as ⏳
     # when it starts and edited in place into its terminal form — ✅ Built
-    # with the PR, ✅ Closed as not planned, ❌ Failed with the reason. A
+    # with the PR, ✅ Closed as completed, ❌ Failed with the reason. A
     # comment gone by then (deleted meanwhile) gets the mark appended
     # instead; a mark never fails the pass. A failure is also a label
     # (plans#133, *the failure is a mark on the node*): `failed` goes on
@@ -75,6 +79,15 @@ module Dev
       # The agent's turn ended other than by completing (a refusal, a
       # cancelled turn): no result to judge.
       class AgentStoppedError < RuntimeError; end
+
+      # The agent's turn completed with neither end of a pass: no staged
+      # change to open a PR from, and no `Complete:` line to close the
+      # node on (dev#1244). The node stays open under the ❌ mark for a
+      # person to read.
+      class NoOutcomeError < RuntimeError; end
+
+      # What the ❌ mark says of a pass that left neither end.
+      NO_OUTCOME = "the agent changed nothing and stated no completion"
 
       # The verb the project's `agent: models:` is read for.
       VERB = "build-node"
@@ -136,6 +149,7 @@ module Dev
       # @raise [ManualNodeError, NotReadyError, NotANodeError] a preflight refusal, before any mark
       # @raise [LabelError] the `failed` label did not read back as written — at the ⏳ step, marked ❌
       #   like any failure; at the ❌ step, raised in the failure's place with it as the cause
+      # @raise [NoOutcomeError] the agent changed nothing and stated no completion — marked ❌ like any failure
       # @raise [StandardError] anything after the start comment, re-raised once the ❌ mark is left
       sig { params(job: NodeJob).returns(Result) }
       def call(job)
@@ -216,14 +230,14 @@ module Dev
 
       # The ⏳ comment edited into the outcome's mark — ✅ Built with the
       # PR (and the workflow patch the pass withheld, under its marker),
-      # or ✅ Closed as not planned; when it could not be, the result line
+      # or ✅ Closed as completed; when it could not be, the result line
       # says the mark is a comment of its own.
       #
       # @return [Result] the result, its line amended on the fallback
       sig { params(node: Node, marks: NodeMarks, comment: GithubIssues::Comment, result: Result).returns(Result) }
       def mark_outcome(node, marks, comment, result)
         url = result.pull_request_url
-        text = url ? marks.built_comment(url, patch: result.workflows_patch) : marks.not_planned_comment
+        text = url ? marks.built_comment(url, patch: result.workflows_patch) : marks.completed_comment
         return result if finish_mark(node, comment, text)
 
         Result.new(pull_request_url: url, model: result.model, line: "#{result.line}; #{MARK_APPENDED}", workflows_patch: result.workflows_patch)
@@ -308,11 +322,14 @@ module Dev
         run
       end
 
-      # The terminal mark: a PR when the agent changed the tree, the
-      # closure otherwise.
+      # The terminal mark, by the pass's two ends (dev#1244): a PR when
+      # the agent changed the tree; a completed closure under the agent's
+      # reason when it changed nothing and ended its message on a
+      # `Complete:` line; neither is the failure the rescue arm marks.
       #
       # @param comment [GithubIssues::Comment] the pass's ⏳ comment, where a workflow patch will sit
       # @return [Result]
+      # @raise [NoOutcomeError] no staged change and no completion
       sig do
         params(
           job: NodeJob, node: Node, marks: NodeMarks, worktree: NodeWorktree, run: Dev::Agent::RunResult, stamp: BuildStamp,
@@ -320,23 +337,46 @@ module Dev
         ).returns(Result)
       end
       def leave_result(job, node, marks, worktree, run, stamp, comment)
-        outcome = run.usage_label
-        if worktree.stage_changes
-          patch = withhold_workflows(job, worktree)
-          url = @ui.spin("Pushing #{node.branch} and opening its PR") { publish(job, node, marks, worktree, stamp, comment, patch) }
-          line = "{{v}} opened #{url} — model #{model_label(run)}, #{outcome}"
-          line = "#{line}; 🧩 workflow patch awaits `dev plan apply-workflows #{url}`" if patch
-          Result.new(pull_request_url: url, model: run.model, line: line, workflows_patch: patch)
-        else
-          @ui.spin("Closing #{node.ref} as not planned") do
-            @issues.comment(node.ref, marks.no_changes_comment(run.text))
-            @issues.close_not_planned(node.ref)
-          end
-          Result.new(
-            pull_request_url: nil, model: run.model,
-            line: "{{v}} closed #{node.ref} as not planned — no changes; model #{model_label(run)}, #{outcome}",
-          )
+        return open_pull_request(job, node, marks, worktree, run, stamp, comment) if worktree.stage_changes
+
+        completion = Completion.in_message(run.text)
+        raise NoOutcomeError, NO_OUTCOME if completion.nil?
+
+        close_completed(node, marks, run, completion)
+      end
+
+      # The first end: the branch pushed and its PR opened.
+      #
+      # @return [Result]
+      sig do
+        params(
+          job: NodeJob, node: Node, marks: NodeMarks, worktree: NodeWorktree, run: Dev::Agent::RunResult, stamp: BuildStamp,
+          comment: GithubIssues::Comment,
+        ).returns(Result)
+      end
+      def open_pull_request(job, node, marks, worktree, run, stamp, comment)
+        patch = withhold_workflows(job, worktree)
+        url = @ui.spin("Pushing #{node.branch} and opening its PR") { publish(job, node, marks, worktree, stamp, comment, patch) }
+        line = "{{v}} opened #{url} — model #{model_label(run)}, #{run.usage_label}"
+        line = "#{line}; 🧩 workflow patch awaits `dev plan apply-workflows #{url}`" if patch
+        Result.new(pull_request_url: url, model: run.model, line: line, workflows_patch: patch)
+      end
+
+      # The second end: the agent's reason as a ➖ comment, then the node
+      # closed as completed — the claim the agent made, recorded where a
+      # person reads it.
+      #
+      # @return [Result]
+      sig { params(node: Node, marks: NodeMarks, run: Dev::Agent::RunResult, completion: Completion).returns(Result) }
+      def close_completed(node, marks, run, completion)
+        @ui.spin("Closing #{node.ref} as completed") do
+          @issues.comment(node.ref, marks.completion_comment(completion.reason))
+          @issues.close_completed(node.ref)
         end
+        Result.new(
+          pull_request_url: nil, model: run.model,
+          line: "{{v}} closed #{node.ref} as completed — #{completion.reason}; model #{model_label(run)}, #{run.usage_label}",
+        )
       end
 
       # Under the App identity, the staged changes under `.github/workflows`

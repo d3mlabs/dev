@@ -54,7 +54,7 @@ class Dev::Plan::NodeMarksTest < Minitest::Test
     !Dev::Plan::NodeMarks.new(job: job, node: node).start_comment.match?(/(?<!`)@JPDuchesne/)
   end
 
-  test "the built mark takes the start comment's first line with the PR's URL under it; the not-planned mark is the first line alone" do
+  test "the built mark takes the start comment's first line with the PR's URL under it; the completed mark is the first line alone, and no mark says not planned" do
     Given
     marks = Dev::Plan::NodeMarks.new(job: job, node: node)
 
@@ -63,7 +63,9 @@ class Dev::Plan::NodeMarksTest < Minitest::Test
       > ✅ Built – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a
       > https://github.com/d3mlabs/dev/pull/1117
     TEXT
-    marks.not_planned_comment == "> ✅ Closed as not planned – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a"
+    marks.completed_comment == "> ✅ Closed as completed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a"
+    !Dev::Plan::NodeMarks.const_defined?(:NOT_PLANNED)
+    !Dev::Plan::NodeMarks.method_defined?(:not_planned_comment)
     Dev::Plan::NodeMarks.new(job: job(run_url: nil), node: node).built_comment("https://github.com/d3mlabs/dev/pull/1117").lines.first.strip ==
       "> ✅ Built – on JPDuchesne's machine · dispatch 20261219T091502Z-7f3a"
   end
@@ -89,17 +91,16 @@ class Dev::Plan::NodeMarksTest < Minitest::Test
     marks.failed_comment("") == "> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a"
   end
 
-  test "the no-changes comment carries the agent's account under the mark, or says there was none" do
+  test "the completion comment carries the agent's `Complete:` reason under the ➖ mark" do
     Given
     marks = Dev::Plan::NodeMarks.new(job: job, node: node)
 
     Expect
-    marks.no_changes_comment("Nothing to do: the verb exists.\n") == <<~TEXT.strip
+    marks.completion_comment("the verb exists — dev#1200 shipped it.") == <<~TEXT.strip
       > ➖ No changes – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a
 
-      Nothing to do: the verb exists.
+      the verb exists — dev#1200 shipped it.
     TEXT
-    marks.no_changes_comment("  ").end_with?("(the agent left no account of why)")
   end
 
   # ai-flow's `/build` rebases a PR from the fork point its own marker
