@@ -305,7 +305,8 @@ module Dev
           ui = context.ui
           page = env.release!
           sha = @cut.sha(env.tag)
-          manifest = ui.frame("Publishing #{env.tag}") do
+          finished = finished_release(env)
+          manifest = finished || ui.frame("Publishing #{env.tag}") do
             entries = ui.spin("Reading each build's fact from #{env.tag}'s release") { released_entries(env, sha:) }
             completed = ui.spin("Writing #{Lifecycle::Manifest::Release::FILE_NAME}") { @facts.release(env.tag, sha:, archives: entries) }
             # Last, so the asset list a repository with immutable releases
@@ -313,7 +314,7 @@ module Dev
             ui.spin("Publishing GitHub release #{env.tag}") { @releases.publish(env.tag, latest: @designates_latest) } if page.draft
             completed
           end
-          report(env, sha, page.url, manifest, facts: @releases.facts(env.tag), ui:)
+          report(env, sha, page.url, manifest, facts: @releases.facts(env.tag), finished: !finished.nil?, ui:)
         end
 
         private
@@ -437,6 +438,22 @@ module Dev
           Lifecycle::GithubReleases::Found.new(url: page, draft: true)
         end
 
+        # A release nothing is left to do on: published, every build found
+        # on it by the seam, `release.json` composed — a bare retry after
+        # the whole release went through (HEAD still tagged, so the cut
+        # resumes). Its manifest is read back, never written again: a
+        # frozen release refuses the write, and the write would say
+        # nothing new.
+        #
+        # @param env [ReleaseEnv]
+        # @return [Lifecycle::Manifest::Release, nil] nil when the release still has a step to take
+        sig { params(env: ReleaseEnv).returns(T.nilable(Lifecycle::Manifest::Release)) }
+        def finished_release(env)
+          return nil if env.release!.draft || env.done.size < env.targets.size
+
+          @facts.released(env.tag)
+        end
+
         # The builds whose unit's work is on the release the seam found:
         # a fact on, its asset among the release's, its build id from a
         # clean tree at the tag's commit — the check `after` makes, made
@@ -534,13 +551,18 @@ module Dev
         # @param url [URI] the release's page
         # @param manifest [Lifecycle::Manifest::Release]
         # @param facts [Lifecycle::GithubReleases::Facts] the release as the forge holds it
+        # @param finished [Boolean] whether the release was found finished rather than released now
         # @param ui [Ui]
         # @return [void]
         sig do
-          params(env: ReleaseEnv, sha: String, url: URI::Generic, manifest: Lifecycle::Manifest::Release, facts: Lifecycle::GithubReleases::Facts, ui: Ui).void
+          params(
+            env: ReleaseEnv, sha: String, url: URI::Generic, manifest: Lifecycle::Manifest::Release, facts: Lifecycle::GithubReleases::Facts,
+            finished: T::Boolean, ui: Ui,
+          ).void
         end
-        def report(env, sha, url, manifest, facts:, ui:)
-          ui.note("{{v}} {{bold:#{env.tag} released!}} (#{sha[0, Lifecycle::GitState::SHORT_SHA_LENGTH]}, from #{env.plan.branch}) → #{url}")
+        def report(env, sha, url, manifest, facts:, finished:, ui:)
+          headline = finished ? "#{env.tag} is already released" : "#{env.tag} released!"
+          ui.note("{{v}} {{bold:#{headline}}} (#{sha[0, Lifecycle::GitState::SHORT_SHA_LENGTH]}, from #{env.plan.branch}) → #{url}")
           manifest.archives.each { |archive| ui.note("  #{archive.name} (#{archive.build_id})") }
           unless facts.immutable
             ui.note(

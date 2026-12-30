@@ -76,6 +76,26 @@ module Dev
         fact
       end
 
+      # The release's `release.json` as the forge holds it now — what a
+      # retry onto a finished release reads instead of writing.
+      #
+      # @param tag [ReleaseTag]
+      # @return [Manifest::Release, nil] nil when the cut has not composed it yet
+      # @raise [GithubReleases::AssetMissingError] a tag with no release
+      # @raise [GithubReleases::Error] a refused read
+      # @raise [Manifest::MalformedManifestError]
+      sig { params(tag: ReleaseTag).returns(T.nilable(Manifest::Release)) }
+      def released(tag)
+        name = Manifest::Release::FILE_NAME
+        return nil unless @releases.asset_names(tag).include?(name)
+
+        Dir.mktmpdir("dev-release-manifest-") do |tmp|
+          dir = Pathname(tmp)
+          @releases.download(tag, [name], into: dir)
+          Manifest::Release.read(dir, targets: @targets)
+        end
+      end
+
       # The release's `release.json`, composed by the cut from every build's
       # fact: the tag, its commit, the entries in release order.
       #
