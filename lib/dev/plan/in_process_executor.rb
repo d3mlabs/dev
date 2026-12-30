@@ -671,7 +671,9 @@ module Dev
         node = dispatch.node
         return nil if node.nil?
 
-        NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: cwd_of(dispatch))).worktree_path(node.number)
+        checkout = @checkouts.checkout(node.owner_repo) ||
+          raise(NoCheckoutError, "#{node.owner_repo} has no checkout on this machine — `dev clone #{node.owner_repo}` first")
+        checkout.worktree_path(node.number)
       end
 
       # @param ref [IssueRef]

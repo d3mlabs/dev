@@ -55,6 +55,21 @@ class Dev::Plan::CheckoutsTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "checkout is the located checkout as a node's passes use it, rooted there; nil where locate finds nothing" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-checkouts-")
+    checkouts = build_env(dir)
+
+    Expect
+    checkouts.checkout("d3mlabs/other").is_a?(Dev::Plan::NodeCheckout)
+    checkouts.checkout("d3mlabs/other").root == Pathname(dir) / "src/github.com/D3MLabs/Other"
+    checkouts.checkout("d3mlabs/demo").root == Pathname(dir) / "repo"
+    checkouts.checkout("d3mlabs/absent").nil?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "the search root is $DEV_CD_ROOT when set, else ~/src" do
     Expect
     Dev::Plan::Checkouts.default_search_root(env: { "DEV_CD_ROOT" => "/var/tmp/code" }) == Pathname("/var/tmp/code")

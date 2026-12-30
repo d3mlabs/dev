@@ -17,6 +17,29 @@ require "support/scripted_children"
 # step of the test's, not a wait. Three tests run real children: a
 # grandchild holding the pipe, `stop` interrupting a running pass, and a
 # pass outliving the driver that started it.
+# A checkout of the `dev clone` layout without a repository: its node
+# worktrees stand under `.git/dev/worktrees`, as a clone's do.
+class DirectoryCheckout < Dev::Plan::NodeCheckout
+  def initialize(root:)
+    @root = root
+  end
+
+  attr_reader :root
+
+  def worktree_path(number)
+    @root / ".git" / "dev" / "worktrees" / number.to_s
+  end
+end
+
+# This machine's checkouts as directories: the layout `Checkouts` reads,
+# each answered as a DirectoryCheckout.
+class DirectoryCheckouts < Dev::Plan::Checkouts
+  def checkout(owner_repo)
+    path = locate(owner_repo)
+    DirectoryCheckout.new(root: path) if path
+  end
+end
+
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::InProcessExecutorTest < Minitest::Test
   Run = Dev::Plan::Run
@@ -58,11 +81,11 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   end
 
   # The driver's own checkout (REPO) and OTHER's under the `dev clone`
-  # layout — real repositories, read for their common dir — and a locks
-  # dir, all under the test's dir.
+  # layout, directories with a `.git` for the layout's sake, all under
+  # the test's dir.
   def checkouts
-    [project, other_checkout].each { |checkout| system("git", "init", "-q", checkout.to_s, exception: true) unless (checkout / ".git").exist? }
-    Dev::Plan::Checkouts.new(project_root: project, origin_repo: REPO, search_root: Pathname(@dir) / "src")
+    [project, other_checkout].each { |checkout| (checkout / ".git").mkpath }
+    DirectoryCheckouts.new(project_root: project, origin_repo: REPO, search_root: Pathname(@dir) / "src")
   end
 
   def project

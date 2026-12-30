@@ -1630,10 +1630,8 @@ module Dev
       # @raise [NoCheckoutError]
       sig { params(owner_repo: String).returns(NodeCheckout) }
       def checkout_of(owner_repo)
-        path = checkouts.locate(owner_repo)
-        raise NoCheckoutError, "this machine has no checkout of #{owner_repo} — `dev clone #{owner_repo}` first" if path.nil?
-
-        NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: path))
+        checkouts.checkout(owner_repo) ||
+          raise(NoCheckoutError, "this machine has no checkout of #{owner_repo} — `dev clone #{owner_repo}` first")
       end
 
       # `workflows-patch` off the PR, judged by the labels read back; a PR

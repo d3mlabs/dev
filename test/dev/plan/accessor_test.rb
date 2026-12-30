@@ -13,6 +13,7 @@ require "support/fake_plan_store"
 require "support/plan_pull_requests"
 require "support/fake_plan_runs"
 require "support/recording_ui"
+require "support/standing_workspace"
 require "support/fake_plan_executor"
 require "support/fake_screen"
 require "support/answering_ui"
@@ -168,11 +169,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
   def build_env(dir, ui: RecordingUi.new)
     project = File.join(dir, "repo")
     FileUtils.mkdir_p(project)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    FileUtils.mkdir_p(File.join(project, ".git"))
     root = Pathname.new(project)
     issues = FakePlanIssues.new
     accessor = Dev::Plan::Accessor.new(
+      workspace: StandingWorkspace.new(project_root: Pathname(project), origin_repo: REPO),
       project_root: root,
       ui: ui,
       issues: issues,
@@ -929,8 +930,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
   def build_drift_env(dir, ui:, runs:, plan_labels: [])
     project = File.join(dir, "repo")
     FileUtils.mkdir_p(project)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    FileUtils.mkdir_p(File.join(project, ".git"))
     root = Pathname.new(project)
     issues = FakePlanIssues.new
     issues.create(REPO, title: "Graph verb", body: DRIFT_SYNCED)
@@ -941,6 +941,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       .add("#{REPO}#3", title: "The label", parent: "#{REPO}#1",
         body: "# The label\n\n## Background\n\n- https://github.com/#{REPO}/issues/1#rollout\n")
     accessor = Dev::Plan::Accessor.new(
+      workspace: StandingWorkspace.new(project_root: Pathname(project), origin_repo: REPO),
       project_root: root, ui: ui, issues: issues, settings: FakePlanSettings.new,
       merge_base: Dev::Plan::MergeBase.new(state_dir: File.join(dir, "state")),
       host_service: NoopHostService.new, store: store, runs: runs,
@@ -1165,10 +1166,10 @@ class Dev::Plan::AccessorTest < Minitest::Test
   def build_sibling_checkout(dir, issues, ui: RecordingUi.new)
     project = File.join(dir, "sibling")
     FileUtils.mkdir_p(project)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    FileUtils.mkdir_p(File.join(project, ".git"))
     root = Pathname.new(project)
     accessor = Dev::Plan::Accessor.new(
+      workspace: StandingWorkspace.new(project_root: Pathname(project), origin_repo: REPO),
       project_root: root,
       ui: ui,
       issues: issues,
@@ -1261,8 +1262,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
   def build_store_env(dir, ui: RecordingUi.new)
     project = File.join(dir, "repo")
     FileUtils.mkdir_p(project)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    FileUtils.mkdir_p(File.join(project, ".git"))
     root = Pathname.new(project)
     issues = FakePlanIssues.new
     issues.create(REPO, title: "Carve system", body: "# Carve system\n\nProse.\n")
@@ -1272,6 +1272,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
         pull_request: PlanPullRequests.pull_request(url: "https://github.com/#{REPO}/pull/40", head: "ai/1-carve"))
       .add("#{REPO}#3", title: "Chunk streaming", parent: "#{REPO}#1")
     accessor = Dev::Plan::Accessor.new(
+      workspace: StandingWorkspace.new(project_root: Pathname(project), origin_repo: REPO),
       project_root: root, ui: ui, issues: issues, settings: FakePlanSettings.new,
       merge_base: Dev::Plan::MergeBase.new(state_dir: File.join(dir, "state")), host_service: NoopHostService.new,
       store: store, clock: -> { READ_AT },
@@ -1781,10 +1782,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
   end
 
   test "status reports clean, ahead, behind, and diverged plans" do
-    Given "four linked plans in each sync state"
+    Given "four linked plans in each sync state, in a repository whose gitignore git can be asked about"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     accessor, root, issues = build_env(dir, ui: ui)
+    system("git", "init", "-q", root.to_s, exception: true)
     accessor.new_plan("Clean plan", blank: false, org: false)
     accessor.new_plan("Ahead plan", blank: false, org: false)
     accessor.new_plan("Behind plan", blank: false, org: false)
@@ -2157,9 +2159,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
   # records it derives over live under `dir`, never the machine's state home.
   def build_graph_env(dir, ui: RecordingUi.new, store: graph_store)
     project = Dir.mktmpdir("repo-", dir)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    FileUtils.mkdir_p(File.join(project, ".git"))
     Dev::Plan::Accessor.new(
+      workspace: StandingWorkspace.new(project_root: Pathname(project), origin_repo: REPO),
       project_root: Pathname.new(project), ui: ui, issues: FakePlanIssues.new, settings: FakePlanSettings.new,
       host_service: NoopHostService.new, store: store, build_records: build_records(dir),
     )
@@ -2323,9 +2325,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui = RecordingUi.new
     out = StringIO.new
     project = Dir.mktmpdir("fork-", dir)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:JPDuchesne/demo.git", exception: true)
+    FileUtils.mkdir_p(File.join(project, ".git"))
     accessor = Dev::Plan::Accessor.new(
+      workspace: StandingWorkspace.new(project_root: Pathname(project), origin_repo: "JPDuchesne/demo"),
       project_root: Pathname.new(project), ui: ui, issues: FakePlanIssues.new, settings: FakePlanSettings.new,
       host_service: NoopHostService.new, store: graph_store, build_records: build_records(dir),
     )
@@ -2486,12 +2488,12 @@ class Dev::Plan::AccessorTest < Minitest::Test
   # viewer as `operator`.
   def build_node_env(dir, ui: RecordingUi.new)
     project = Dir.mktmpdir("repo-", dir)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    FileUtils.mkdir_p(File.join(project, ".git"))
     node_pass = RecordingNodePass.new
     issues = FakePlanIssues.new
     issues.define_singleton_method(:viewer_login) { "operator" }
     accessor = Dev::Plan::Accessor.new(
+      workspace: StandingWorkspace.new(project_root: Pathname(project), origin_repo: REPO),
       project_root: Pathname.new(project), ui: ui, issues: issues, settings: FakePlanSettings.new,
       host_service: NoopHostService.new, node_pass: node_pass,
     )
@@ -2590,12 +2592,12 @@ class Dev::Plan::AccessorTest < Minitest::Test
   def build_plan_env(dir, store, ui: RecordingUi.new, settings: FakePlanSettings.new, executor: FakePlanExecutor.new, screen: nil,
     dev_yml: nil, clock: -> { READ_AT }, sleeper: Dev::Plan::Accessor::DEFAULT_SLEEPER)
     project = Dir.mktmpdir("repo-", dir)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    FileUtils.mkdir_p(File.join(project, ".git"))
     File.write(File.join(project, "dev.yml"), dev_yml) if dev_yml
     issues = FakePlanIssues.new
     issues.define_singleton_method(:viewer_login) { "operator" }
     accessor = Dev::Plan::Accessor.new(
+      workspace: StandingWorkspace.new(project_root: Pathname(project), origin_repo: REPO),
       project_root: Pathname.new(project), ui: ui, issues: issues, settings: settings,
       merge_base: Dev::Plan::MergeBase.new(state_dir: File.join(dir, "state")),
       host_service: NoopHostService.new, store: store, executor_factory: ->(_local, _jobs, _err, _ui, _record) { executor },
@@ -3328,12 +3330,12 @@ class Dev::Plan::AccessorTest < Minitest::Test
   # An accessor whose executor factory records the jobs cap it is handed.
   def jobs_cap_env(dir, ui:, settings:, received:)
     project = Dir.mktmpdir("repo-", dir)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    FileUtils.mkdir_p(File.join(project, ".git"))
     issues = FakePlanIssues.new
     issues.define_singleton_method(:viewer_login) { "operator" }
     executor = FakePlanExecutor.new
     Dev::Plan::Accessor.new(
+      workspace: StandingWorkspace.new(project_root: Pathname(project), origin_repo: REPO),
       project_root: Pathname.new(project), ui: ui, issues: issues, settings: settings,
       host_service: NoopHostService.new, store: linear_plan_store,
       executor_factory: lambda { |_local, jobs, _err, _ui, _record|
@@ -3416,13 +3418,13 @@ class Dev::Plan::AccessorTest < Minitest::Test
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     project = Dir.mktmpdir("repo-", dir)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    FileUtils.mkdir_p(File.join(project, ".git"))
     issues = FakePlanIssues.new
     issues.define_singleton_method(:viewer_login) { "operator" }
     store = linear_plan_store.add("d3mlabs/elsewhere#5", title: "Far", parent: "#{REPO}#1")
     checkouts = Dev::Plan::Checkouts.new(project_root: Pathname.new(project), origin_repo: REPO, search_root: Pathname(dir) / "src")
     accessor = Dev::Plan::Accessor.new(
+      workspace: StandingWorkspace.new(project_root: Pathname(project), origin_repo: REPO),
       project_root: Pathname.new(project), ui: ui, issues: issues, settings: FakePlanSettings.new,
       host_service: NoopHostService.new, store: store, build_records: build_records(dir), node_locks: node_locks(dir), checkouts: checkouts,
       screen_factory: -> { nil },
@@ -3445,13 +3447,13 @@ class Dev::Plan::AccessorTest < Minitest::Test
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     project = Dir.mktmpdir("repo-", dir)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    FileUtils.mkdir_p(File.join(project, ".git"))
     issues = FakePlanIssues.new
     issues.define_singleton_method(:viewer_login) { "operator" }
     actions = FakePlanActions.new(carrying: [REPO])
     store = linear_plan_store.add("d3mlabs/elsewhere#5", title: "Far", parent: "#{REPO}#1")
     accessor = Dev::Plan::Accessor.new(
+      workspace: StandingWorkspace.new(project_root: Pathname(project), origin_repo: REPO),
       project_root: Pathname.new(project), ui: ui, issues: issues, settings: FakePlanSettings.new,
       host_service: NoopHostService.new, store: store, runs: Dev::Plan::GithubRuns.new(executor: actions.command_line),
       workflow_runs: Dev::Lifecycle::WorkflowRuns.new(gh: actions.gh, sleeper: ->(_seconds) { nil }),
@@ -3476,8 +3478,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
   # standing in for the world moving.
   def dispatched_plan_env(dir, store, actions, ui: RecordingUi.new, &on_sleep)
     project = Dir.mktmpdir("repo-", dir)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    FileUtils.mkdir_p(File.join(project, ".git"))
     issues = FakePlanIssues.new
     issues.define_singleton_method(:viewer_login) { "operator" }
     executor_factory = lambda do |_local, _jobs, err, _ui, _record|
@@ -3488,6 +3489,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       )
     end
     Dev::Plan::Accessor.new(
+      workspace: StandingWorkspace.new(project_root: Pathname(project), origin_repo: REPO),
       project_root: Pathname(project), ui: ui, issues: issues, settings: FakePlanSettings.new,
       host_service: NoopHostService.new, store: store, executor_factory: executor_factory, build_records: build_records(dir),
       node_locks: node_locks(dir),
@@ -3596,6 +3598,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       )
     end
     accessor = Dev::Plan::Accessor.new(
+      workspace: StandingWorkspace.new(project_root: Pathname(project), origin_repo: REPO),
       project_root: Pathname(project), ui: ui, issues: issues, settings: FakePlanSettings.new,
       host_service: NoopHostService.new, store: store, executor_factory: executor_factory,
       build_records: build_records(dir), node_locks: node_locks(dir), screen_factory: -> { nil },
@@ -3721,8 +3724,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
   # A checkout for a driver's test: a repo whose origin is REPO.
   def checkout(dir)
     project = Dir.mktmpdir("repo-", dir)
-    system("git", "init", "-q", project, exception: true)
-    system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
+    FileUtils.mkdir_p(File.join(project, ".git"))
     Pathname.new(project)
   end
 
@@ -3740,6 +3742,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       executor || raise(NotImplementedError, "the watcher runs no executor: the driver does")
     end
     Dev::Plan::Accessor.new(
+      workspace: StandingWorkspace.new(project_root: checkout, origin_repo: REPO),
       project_root: checkout, ui: ui, issues: FakePlanIssues.new, settings: settings,
       host_service: NoopHostService.new, store: linear_plan_store, executor_factory: factory,
       build_records: build_records(dir), screen_factory: -> { screen }, dev: scenario ? [RbConfig.ruby, FAKE_DRIVER, scenario.to_s] : DEV,
