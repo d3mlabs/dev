@@ -14,6 +14,7 @@ $LOAD_PATH.unshift(File.expand_path("..", __dir__))
 require "sorbet-runtime"
 require "pathname"
 require "dev/ui"
+require "dev/plan/board_acts"
 require "dev/plan/build_records"
 require "dev/plan/driver_process"
 require "dev/plan/driver_watcher"
@@ -27,9 +28,9 @@ driver = Dev::Plan::DriverProcess.spawn(
   dir: records.dir(id),
   chdir: Pathname(Dir.pwd),
 )
-# Off a terminal no board sits, so no key writes a label: the fake port is never asked.
+# Off a terminal no board sits, so no key acts: the fake port behind the acts is never asked.
 watcher = Dev::Plan::DriverWatcher.new(
-  driver: driver, records: records, id: id, issues: FakePlanIssues.new, ui: Dev::NoUi.new(out: $stdout), out: $stdout, err: $stderr, screen: nil,
-  json: false,
+  driver: driver, records: records, id: id, acts: Dev::Plan::BoardActs.new(issues: FakePlanIssues.new), ui: Dev::NoUi.new(out: $stdout),
+  out: $stdout, err: $stderr, screen: nil, json: false,
 )
 exit(watcher.run.exitstatus)

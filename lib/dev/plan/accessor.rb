@@ -16,6 +16,7 @@ require_relative "../lifecycle/workflow_runs"
 require_relative "../platform"
 require_relative "../ui"
 require_relative "actions_executor"
+require_relative "board_acts"
 require_relative "board_session"
 require_relative "build_event"
 require_relative "build_record"
@@ -84,7 +85,7 @@ module Dev
 
       # A mark written or lifted — `held`, `failed` — did not read back as
       # such: the label is still (or still not) on the issue after the
-      # write.
+      # write; or the store refused the write, the message its words.
       class HoldError < RuntimeError; end
 
       # The push edits a section a node links while that node's pass is
@@ -368,6 +369,8 @@ module Dev
         # The one place the GitHub adapter is named: every verb writes
         # through the port, so a test stands a fake behind it (plans#137).
         @issues = T.let(issues || GithubIssues.new(executor: command_line), Issues)
+        # The one implementation of hold, resume, pause and drive (plans#135): the verbs and the board's keys act through it.
+        @board_acts = T.let(BoardActs.new(issues: @issues), BoardActs)
         @settings = T.let(settings || Dev::Settings.new, T.untyped)
         @merge_base = T.let(merge_base || MergeBase.new, MergeBase)
         # The reach as pulled plan files (plans#137): what a local driver writes before its first pass and after every pass.
@@ -1394,7 +1397,7 @@ module Dev
         screen = @screen_factory.call
         raise NoTerminalError, "`dev plan watch #{ref}` draws a board: it needs a terminal" if screen.nil?
 
-        BoardSession.new(screen: screen, records: build_records, record: record, issues: @issues, ui: @ui, poll_interval: @poll_interval, drivers: @drivers).run
+        BoardSession.new(screen: screen, records: build_records, record: record, acts: @board_acts, ui: @ui, poll_interval: @poll_interval, drivers: @drivers).run
       end
 
       # `dev plan open <ref> [--reach] [--local]` — the plan on the
@@ -1436,7 +1439,7 @@ module Dev
 
         running = build_records.newest(issue)
         if running && running.status == BuildRecord::Status::Running
-          BoardSession.new(screen: screen, records: build_records, record: running, issues: @issues, ui: @ui, poll_interval: @poll_interval, drivers: @drivers).run
+          BoardSession.new(screen: screen, records: build_records, record: running, acts: @board_acts, ui: @ui, poll_interval: @poll_interval, drivers: @drivers).run
           return
         end
 
@@ -1454,21 +1457,22 @@ module Dev
 
       # `dev plan hold <ref>` — put the `held` label on an issue: a held
       # node is never run, a held plan holds every node under it
-      # (plans#104, *readiness and holds are one flag*).
+      # (plans#104, *readiness and holds are one flag*). The act is
+      # `BoardActs#hold`, the board's `h`; this renders its result.
       #
       # @param ref [String] as typed
       # @return [void]
       # @raise [UsageError] a malformed ref
-      # @raise [HoldError] the label did not read back
+      # @raise [HoldError] the label did not read back, or the store refused it
       sig { params(ref: String).void }
       def hold(ref)
         issue = parse_ref(ref)
         @ui.frame("Holding #{issue}") do
-          if held?(issue)
-            @ui.note("{{v}} #{issue} is already held.")
+          acted = acted(@ui.spin("Putting `#{Node::HELD_LABEL}` on #{issue}") { @board_acts.hold(issue) })
+          if acted.written
+            @ui.note("{{v}} #{acted.line} — `dev plan resume #{issue}` or `dev plan build #{issue}` lifts it.")
           else
-            write_hold(issue)
-            @ui.note("{{v}} held #{issue} — `dev plan resume #{issue}` or `dev plan build #{issue}` lifts it.")
+            @ui.note("{{v}} #{acted.line}.")
           end
         end
       end
@@ -1476,23 +1480,19 @@ module Dev
       # `dev plan resume <ref>` — take `held` and `failed` off an issue,
       # whichever it carries, one readback each, and say which (plans#133,
       # *the failure is a mark on the node*: the exit from a hold and from
-      # a failure is the one act "this node may run").
+      # a failure is the one act "this node may run"). The act is
+      # `BoardActs#resume`, the board's `r`; this renders its result.
       #
       # @param ref [String] as typed
       # @return [void]
       # @raise [UsageError] a malformed ref
-      # @raise [HoldError] a label did not lift
+      # @raise [HoldError] a label did not lift, or the store refused it
       sig { params(ref: String).void }
       def resume(ref)
         issue = parse_ref(ref)
         @ui.frame("Resuming #{issue}") do
-          marks = marks_on(issue, @ui)
-          if marks.empty?
-            @ui.note("{{v}} #{issue} is neither held nor failed.")
-          else
-            marks.each { |mark| remove_mark(issue, mark, @ui) }
-            @ui.note("{{v}} resumed #{issue} — #{marks.map(&:resumed).join(" and ")}.")
-          end
+          acted = acted(@ui.spin("Lifting the marks on #{issue}") { @board_acts.resume(issue) })
+          @ui.note("{{v}} #{acted.line}.")
         end
       end
 
@@ -1725,23 +1725,17 @@ module Dev
         end
       end
 
-      # @param issue [IssueRef]
-      # @param ui [Dev::Ui]
-      # @return [Boolean] whether the issue carries `held`
-      sig { params(issue: IssueRef, ui: Dev::Ui).returns(T::Boolean) }
-      def held?(issue, ui = @ui)
-        ui.spin("Reading #{issue}'s labels") { @issues.labels(issue) }.include?(Node::HELD_LABEL)
-      end
-
-      # Put `held` on an issue; the labels read back are the verdict.
+      # An act's result as done — a verb ends on a refusal, the store's
+      # or the readback's words the error's.
       #
-      # @param issue [IssueRef]
-      # @return [void]
-      # @raise [HoldError] the label did not read back
-      sig { params(issue: IssueRef).void }
-      def write_hold(issue)
-        after = @ui.spin("Adding `#{Node::HELD_LABEL}` to #{issue}") { @issues.add_labels(issue, [Node::HELD_LABEL]) }
-        raise HoldError, "#{issue} does not carry `#{Node::HELD_LABEL}` after the write" unless after.include?(Node::HELD_LABEL)
+      # @param result [BoardActs::Acted, BoardActs::Refused]
+      # @return [BoardActs::Acted]
+      # @raise [HoldError] the act was refused
+      sig { params(result: BoardActs::Result).returns(BoardActs::Acted) }
+      def acted(result)
+        raise HoldError, result.line if result.is_a?(BoardActs::Refused)
+
+        result
       end
 
       # The marks `resume` lifts that the issue carries, `held` first.
@@ -1925,7 +1919,7 @@ module Dev
           dir: build_records.dir(id), chdir: @project_root,
         )
         status = DriverWatcher.new(
-          driver: driver, records: build_records, id: id, issues: @issues, ui: @ui, out: out, err: err, screen: screen, json: json,
+          driver: driver, records: build_records, id: id, acts: @board_acts, ui: @ui, out: out, err: err, screen: screen, json: json,
           poll_interval: @poll_interval, sleeper: @sleeper, drivers: @drivers,
         ).run
         return if status.nil? || status.success?
@@ -2464,13 +2458,11 @@ module Dev
       #
       # @param plan_ref [IssueRef]
       # @return [void]
-      # @raise [HoldError] the label did not read back
+      # @raise [HoldError] the label did not read back, or the store refused it
       sig { params(plan_ref: IssueRef).void }
       def hold_for_split(plan_ref)
-        return if held?(plan_ref)
-
-        write_hold(plan_ref)
-        @ui.note("held #{plan_ref} — its new nodes wait for review; build #{plan_ref} lifts it")
+        acted = acted(@ui.spin("Putting `#{Node::HELD_LABEL}` on #{plan_ref}") { @board_acts.hold(plan_ref) })
+        @ui.note("#{acted.line} — its new nodes wait for review; build #{plan_ref} lifts it") if acted.written
       end
 
       # @return [Issues::Issue] the created issue

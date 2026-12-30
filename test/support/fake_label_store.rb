@@ -7,8 +7,8 @@ require "support/fake_plan_issues"
 # over the whole-port fake: labels per ref, each write recorded and
 # answered with the labels after it, as GitHub answers. `refuse!` makes
 # every write fail as gh does for an issue the token cannot write;
-# `stick!` makes a removal answer with the label still on, as a readback
-# that disagrees.
+# `stick!` makes every write change nothing — a removal answers with the
+# label still on, an addition without it — as a readback that disagrees.
 class FakeLabelStore < FakePlanIssues
   attr_reader :writes
 
@@ -42,7 +42,7 @@ class FakeLabelStore < FakePlanIssues
   def add_labels(ref, names)
     refuse(ref, "POST") if @refuse
     @writes << [:add, ref.to_s, names]
-    @labels[ref.to_s] |= names
+    @labels[ref.to_s] |= names unless @stick
     labels(ref)
   end
 

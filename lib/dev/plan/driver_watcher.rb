@@ -4,12 +4,12 @@
 require "pathname"
 require "stringio"
 require_relative "../ui"
+require_relative "board_acts"
 require_relative "board_session"
 require_relative "build_event"
 require_relative "build_record"
 require_relative "build_records"
 require_relative "driver_process"
-require_relative "issues"
 require_relative "screen"
 
 module Dev
@@ -74,7 +74,7 @@ module Dev
       # @param driver [DriverProcess] the driver started for this watcher
       # @param records [BuildRecords] where the driver's record lands
       # @param id [String] the driver's dispatch id: its record's name
-      # @param issues [Issues] the port the board's `h` and `r` write their labels through (dev#1226)
+      # @param acts [BoardActs] what the board's keys act through (dev#1226)
       # @param ui [Dev::Ui] where the tally and the detach line go, on a terminal
       # @param out [IO, StringIO] the watcher's stdout: the log off a terminal, the stream under `json`
       # @param err [IO, StringIO] where the log goes under `json`
@@ -85,17 +85,17 @@ module Dev
       # @param drivers [Class] what the board's `q` stops the driver through, by its pid
       sig do
         params(
-          driver: DriverProcess, records: BuildRecords, id: String, issues: Issues, ui: Dev::Ui, out: T.any(IO, StringIO),
+          driver: DriverProcess, records: BuildRecords, id: String, acts: BoardActs, ui: Dev::Ui, out: T.any(IO, StringIO),
           err: T.any(IO, StringIO), screen: T.nilable(Screen), json: T::Boolean, poll_interval: Float, sleeper: Sleeper,
           drivers: BoardSession::Drivers,
         ).void
       end
-      def initialize(driver:, records:, id:, issues:, ui:, out:, err:, screen:, json:, poll_interval: POLL_INTERVAL, sleeper: DEFAULT_SLEEPER,
+      def initialize(driver:, records:, id:, acts:, ui:, out:, err:, screen:, json:, poll_interval: POLL_INTERVAL, sleeper: DEFAULT_SLEEPER,
         drivers: DriverProcess)
         @driver = driver
         @records = records
         @id = id
-        @issues = issues
+        @acts = acts
         @ui = ui
         @out = out
         @err = err
@@ -176,7 +176,7 @@ module Dev
         end
 
         session = BoardSession.new(
-          screen: screen, records: @records, record: record, issues: @issues, ui: @ui, ended: -> { @driver.exited? }, poll_interval: @poll_interval,
+          screen: screen, records: @records, record: record, acts: @acts, ui: @ui, ended: -> { @driver.exited? }, poll_interval: @poll_interval,
           drivers: @drivers,
         )
         outcome = session.run

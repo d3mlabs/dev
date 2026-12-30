@@ -4844,11 +4844,10 @@ class Dev::Plan::AccessorTest < Minitest::Test
     issues.labels(demo_ref(1)) == ["held"]
     ui.rows == [
       [:frame, "Holding #{REPO}#1", 0],
-      [:spin, "Reading #{REPO}#1's labels", 1],
-      [:spin, "Adding `held` to #{REPO}#1", 1],
+      [:spin, "Putting `held` on #{REPO}#1", 1],
       [:note, "{{v}} held #{REPO}#1 — `dev plan resume #{REPO}#1` or `dev plan build #{REPO}#1` lifts it.", 1],
       [:frame, "Holding #{REPO}#1", 0],
-      [:spin, "Reading #{REPO}#1's labels", 1],
+      [:spin, "Putting `held` on #{REPO}#1", 1],
       [:note, "{{v}} #{REPO}#1 is already held.", 1],
     ]
 
@@ -4871,15 +4870,15 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor.resume("1")
     accessor.resume("1")
 
-    Then "the marks are gone and the other label untouched; the second resume finds nothing"
+    Then "the marks are gone and the other label untouched, `held` lifted first; the second resume finds nothing"
     issues.labels(demo_ref(1)) == ["manual"]
+    issues.writes.select { |write| write.first == :remove_label }.map(&:last) == removed
     ui.rows == [
       [:frame, "Resuming #{REPO}#1", 0],
-      [:spin, "Reading #{REPO}#1's labels", 1],
-      *spins.map { |spin| [:spin, spin, 1] },
+      [:spin, "Lifting the marks on #{REPO}#1", 1],
       [:note, "{{v}} resumed #{REPO}#1 — #{lifted}.", 1],
       [:frame, "Resuming #{REPO}#1", 0],
-      [:spin, "Reading #{REPO}#1's labels", 1],
+      [:spin, "Lifting the marks on #{REPO}#1", 1],
       [:note, "{{v}} #{REPO}#1 is neither held nor failed.", 1],
     ]
 
@@ -4887,10 +4886,10 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
 
     Where
-    label               | seeded             | spins                                                                 | lifted
-    "`held`"            | ["held"]           | ["Lifting the hold on #{REPO}#1"]                                     | "lifted held"
-    "`failed`"          | ["failed"]         | ["Clearing `failed` on #{REPO}#1"]                                    | "cleared failed"
-    "`held` and `failed`" | ["failed", "held"] | ["Lifting the hold on #{REPO}#1", "Clearing `failed` on #{REPO}#1"] | "lifted held and cleared failed"
+    label                 | seeded             | removed            | lifted
+    "`held`"              | ["held"]           | ["held"]           | "lifted held"
+    "`failed`"            | ["failed"]         | ["failed"]         | "cleared failed"
+    "`held` and `failed`" | ["failed", "held"] | ["held", "failed"] | "lifted held and cleared failed"
   end
 
   test "a hold or a lift whose readback disagrees is the typed error: #{verb} with #{seeded.inspect}" do
@@ -4915,6 +4914,22 @@ class Dev::Plan::AccessorTest < Minitest::Test
     :hold    | []         | "does not carry `held` after the write"
     :resume  | ["held"]   | "still carries `held` after the write"
     :resume  | ["failed"] | "still carries `failed` after the write"
+  end
+
+  test "a hold the store refuses is the same typed error, the store's words in it (dev#1278)" do
+    Given "a labels API that refuses the write, as gh does for an issue the token cannot write"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, issues, _executor = build_plan_env(dir, linear_plan_store)
+    issues.refuse_placement!
+
+    When
+    error = assert_raises(Dev::Plan::Accessor::HoldError) { accessor.hold("1") }
+
+    Then
+    error.message == "#{REPO}#1 could not be held — gh api repos/#{REPO}/issues/1/labels failed: HTTP 403"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   test "hold, resume and build refuse a malformed ref as a usage error" do
