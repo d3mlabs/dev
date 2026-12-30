@@ -7,11 +7,13 @@ require "dev/footprint"
 require "dev/plan"
 require "fileutils"
 require "pathname"
+require "stringio"
 require "support/fake_container_engine"
 require "support/fake_plan_issues"
 require "support/fake_plan_store"
 require "support/plan_pull_requests"
 require "support/recording_ui"
+require "support/sorbet_helper"
 require "tmpdir"
 
 # The GitHub writes a node's pass makes, recorded in order, and the
@@ -161,32 +163,26 @@ class RecordingNodePullRequests
 end
 
 # An agent whose pass is a script over the tree it is handed: what it
-# runs there first (the suite, as the brief asks), what it writes, what
-# it says, how its turn ends — recording the prompt and the model rungs
-# it was handed.
+# writes there, what it says, how its turn ends — recording the prompt
+# and the model rungs it was handed.
 class ScriptedAgent < Dev::Agent::Accessor
   attr_reader :calls
 
-  # @param suite [Array<String>, nil] a command to run in the cwd before
-  #   writing, its success recorded on the call as `suite_passed`
   # @param during [Proc, nil] what happens elsewhere while the agent
   #   works — a base's PR merging, say
-  def initialize(write: {}, text: "Done.", stop: "end_turn", model: "acme-large-v2", usage: nil, suite: nil, during: nil)
+  def initialize(write: {}, text: "Done.", stop: "end_turn", model: "acme-large-v2", usage: nil, during: nil)
     super()
     @write = write
     @text = text
     @stop = stop
     @model = model
     @usage = usage
-    @suite = suite
     @during = during
     @calls = []
   end
 
   def run_prompt(prompt, cwd:, model: nil, force: false, json: false, resume: nil, caller_model: nil, verb: RUN_VERB, out: $stdout, err: $stderr)
-    call = { prompt: prompt, cwd: cwd, model: model, force: force, caller_model: caller_model, verb: verb }
-    call[:suite_passed] = system(*@suite, chdir: cwd, out: File::NULL, err: File::NULL) if @suite
-    @calls << call
+    @calls << { prompt: prompt, cwd: cwd, model: model, force: force, caller_model: caller_model, verb: verb }
     @during&.call
     @write.each do |path, content|
       file = Pathname(cwd) / path
@@ -197,24 +193,88 @@ class ScriptedAgent < Dev::Agent::Accessor
   end
 end
 
-# Dev::Plan::NodePass end to end over the fakes above and a real checkout:
-# the preflight refusals, the start comment, the worktree the pass works
-# in, the agent pass, and the one terminal mark each outcome leaves.
+# NodeCheckout as a pass sees it, with no repository beneath: the node's
+# worktree path is a directory under the test's dir, which `prepare`
+# makes — replacing one a previous pass left — and `remove` deletes, or
+# refuses as git does a locked tree. `prepare` answers the worktree the
+# test stood for the number and records what it was asked. A checkout
+# that is no repository refuses every question as git does.
+class StandingCheckout < Dev::Plan::NodeCheckout
+  attr_reader :prepared, :removed
+
+  # @param worktrees [Pathname] where the node worktrees stand
+  # @param standing [Hash{Integer => Dev::Plan::NodeWorktree}] the worktree `prepare` answers, by node number
+  def initialize(worktrees:, standing: {}, refuse_removal: false, repository: true)
+    @worktrees = worktrees
+    @standing = standing
+    @refuse_removal = refuse_removal
+    @repository = repository
+    @prepared = []
+    @removed = []
+  end
+
+  def worktree_path(number)
+    raise Dev::Lifecycle::Git::CommandFailedError, "git rev-parse --git-common-dir failed: fatal: not a git repository" unless @repository
+
+    @worktrees / number.to_s
+  end
+
+  def prepare(number:, branch:, bases:, default_branch:)
+    @prepared << { number: number, branch: branch, bases: bases, default_branch: default_branch }
+    path = worktree_path(number)
+    FileUtils.rm_rf(path)
+    path.mkpath
+    @standing.fetch(number)
+  end
+
+  def remove(worktree)
+    raise Dev::Lifecycle::Git::CommandFailedError, "git worktree remove --force #{worktree.path} failed: fatal: '#{worktree.path}' is locked" if @refuse_removal
+
+    @removed << worktree
+    FileUtils.rm_rf(worktree.path)
+  end
+end
+
+# Dev::Plan::NodePass over the fakes above, its checkout, worktree and
+# toolchain as roles: the preflight refusals, the start comment, the
+# worktree the pass works in, the agent pass, and the one terminal mark
+# each outcome leaves. Three tests run the pass over a real checkout and
+# a real `dev up`: the built outcome end to end, the operator's dirty
+# clone left alone, two nodes of one repo at once.
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::NodePassTest < Minitest::Test
+  include SorbetHelper
+
+  Base = Dev::Plan::NodeWorktree::Base
   REPO = "d3mlabs/demo"
   PLAN = "d3mlabs/demo#10"
   NODE = "d3mlabs/demo#12"
+  BRANCH = "ai/12-second-thing"
+  BLOCKER_BRANCH = "ai/11-first"
+  BASE_SHA = "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432"
   RUN = "https://github.com/d3mlabs/demo/actions/runs/777"
   PR_A = "https://github.com/d3mlabs/demo/pull/11"
+  COMMIT_MESSAGE = "dev plan build-node: Second thing\n\nRequested by @JPDuchesne"
   # The project file a repo declaring a Ruby carries: `dev up` converges it.
   DEV_YML = "name: demo\nruby: \"3.4.1\"\ncommands:\n  test:\n    run: ruby -e 'exit 0'\n"
+
+  def setup
+    @dir = Pathname(Dir.mktmpdir("node-pass-"))
+    @worktrees = @dir / "worktrees"
+    @ui = RecordingUi.new
+    @err = StringIO.new
+  end
+
+  def teardown
+    FileUtils.rm_rf(@dir)
+    super
+  end
 
   def ref(text)
     Dev::Plan::IssueRef.parse(text, default_repo: REPO)
   end
 
-  BLOCKER_PR = PlanPullRequests.pull_request(url: PR_A, head: "ai/11-first")
+  BLOCKER_PR = PlanPullRequests.pull_request(url: PR_A, head: BLOCKER_BRANCH)
 
   # A plan of three: #11 the node's blocker — built (open PR), done
   # (closed) or ready (nothing yet) — #12 the node waiting on it, #13 a
@@ -231,50 +291,90 @@ class Dev::Plan::NodePassTest < Minitest::Test
       .add("d3mlabs/demo#13", title: "Third", parent: PLAN)
   end
 
-  def job(bases: ["ai/11-first"], run_url: RUN, summary_path: nil, model: nil)
+  def job(bases: [BLOCKER_BRANCH], run_url: RUN, summary_path: nil, model: nil)
     Dev::Plan::NodeJob.new(
       plan: ref(PLAN), node: ref(NODE), bases: bases, requester: "JPDuchesne", dispatch_id: "20261219T091502Z-7f3a", model: model,
       driver_run: "https://github.com/d3mlabs/demo/actions/runs/700", run_url: run_url, summary_path: summary_path,
     )
   end
 
-  # The pass over the clone, its `dev up` the fake dev under `dir`, its
-  # containers on `engine`.
-  def node_pass(store:, issues:, pull_requests:, agent:, clone:, ui: RecordingUi.new, dev: fake_dev(clone.dirname), engine: FakeContainerEngine.new,
-    err: StringIO.new)
+  def node_issues(**options)
+    RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" }, **options)
+  end
+
+  # Where the node's worktree stands under the test's dir.
+  def path_of(number = 12)
+    @worktrees / number.to_s
+  end
+
+  # The worktree `prepare` answers, as NodeCheckout stands one: its path,
+  # branch and base known. A pass that ends built finds changes to stage,
+  # none of them under .github/workflows, the base still on origin, and
+  # its commit and push taken; a test about any of those states it as an
+  # interaction.
+  def standing_worktree(number: 12, branch: BRANCH, base: BLOCKER_BRANCH, gone: [], default_branch: "main")
+    worktree = typed_mock(Dev::Plan::NodeWorktree)
+    worktree.stubs(:path).returns(path_of(number))
+    worktree.stubs(:branch).returns(branch)
+    worktree.stubs(:base).returns(Base.new(branch: base, sha: BASE_SHA, stacked: [base] - [default_branch], gone: gone, default_branch: default_branch))
+    worktree.stubs(:ensure_clean!)
+    worktree.stubs(:stage_changes).returns(true)
+    worktree.stubs(:withhold_workflows).returns(nil)
+    worktree.stubs(:commit).returns("c0ffee")
+    worktree.stubs(:push)
+    worktree.stubs(:pull_request_base).returns(base)
+    worktree
+  end
+
+  # The checkout the pass stands the worktree through, `prepare` answering `worktree`.
+  def standing_checkout(worktree = standing_worktree, **options)
+    StandingCheckout.new(worktrees: @worktrees, standing: { 12 => worktree, 13 => worktree }, **options)
+  end
+
+  # A toolchain whose `dev up` runs and whose containers go quietly; a test about either states it as an interaction.
+  def quiet_toolchain
+    toolchain = typed_mock(Dev::Plan::WorktreeToolchain)
+    toolchain.stubs(:install).returns(true)
+    toolchain.stubs(:uninstall).returns([])
+    toolchain
+  end
+
+  # The pass over the roles above.
+  def node_pass(store: self.store(blocker: :done), issues: node_issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new(write: { "x" => "x\n" }),
+    checkout: standing_checkout, toolchain: quiet_toolchain, ui: @ui, err: @err)
     Dev::Plan::NodePass.new(
       ui: ui, graph_reader: Dev::Plan::GraphReader.new(store: store), store: store, issues: issues, pull_requests: pull_requests,
-      provenance: Dev::Plan::Provenance.new(issues: issues),
-      checkout: Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone)),
-      toolchain: Dev::Plan::WorktreeToolchain.new(dev: [dev.to_s], err: StringIO.new, containers: Dev::BuildContainer.new(engine: engine, ui: ui)),
-      agent: agent, err: err,
+      provenance: Dev::Plan::Provenance.new(issues: issues), checkout: checkout, toolchain: toolchain, agent: agent, err: err,
     )
   end
 
-  # Where the pass's worktree for the node lives under the clone.
-  def worktree_of(clone, number = 12)
-    clone / ".git" / "dev" / "worktrees" / number.to_s
+  def notes
+    @ui.events.select { |event| event.kind == :note }.map(&:text)
   end
 
-  # The clone as the operator left it: its HEAD, its branch and its status.
-  def snapshot(clone)
-    [git(clone, "rev-parse", "HEAD"), git(clone, "rev-parse", "--abbrev-ref", "HEAD"), git(clone, "status", "--porcelain")]
-  end
+  # The patch a pass under the App identity withholds: a workflow added.
+  WORKFLOW_PATCH = <<~DIFF
+    diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+    new file mode 100644
+    index 0000000..5b3f7a1
+    --- /dev/null
+    +++ b/.github/workflows/ci.yml
+    @@ -0,0 +1 @@
+    +on: push
+  DIFF
 
-  test "a built outcome: the ⏳ comment first, a worktree stood on the base and made runnable, the brief handed to the agent there with the node's model as the caller's, the suite green in it, the commit pushed, the PR opened on the base with the stamp and the requester as reviewer, the ⏳ comment edited into ✅ Built with the PR, the worktree and its branch gone, the result line with model and usage, the job summary written; the clone never touched" do
+  test "a built outcome: the ⏳ comment first; the worktree stood on the base as the node's branch and made runnable; the brief handed to the agent there with the node's model as the caller's; the commit as dev with the requester, pushed; the PR opened on the base with the stamp and the requester as reviewer; the ⏳ comment edited into ✅ Built with the PR; the worktree's containers and the worktree gone; the result line with model and usage; the job summary written" do
     Given
-    dir, origin, clone = fixture(branches: { "ai/11-first" => "first.txt" })
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    worktree = standing_worktree
+    checkout = standing_checkout(worktree)
+    toolchain = quiet_toolchain
     pull_requests = RecordingNodePullRequests.new
-    agent = ScriptedAgent.new(
-      write: { "second.txt" => "second\n" }, usage: Dev::Agent::Usage.new(used: 53_000, size: 200_000), suite: [fake_dev(dir).to_s, "test"],
-    )
-    summary = dir / "summary.md"
-    ui = RecordingUi.new
-    before = snapshot(clone)
+    issues = node_issues
+    agent = ScriptedAgent.new(write: { "second.txt" => "second\n" }, usage: Dev::Agent::Usage.new(used: 53_000, size: 200_000))
+    summary = @dir / "summary.md"
 
     When
-    result = node_pass(store: store, issues: issues, pull_requests: pull_requests, agent: agent, clone: clone, ui: ui)
+    result = node_pass(store: store, issues: issues, pull_requests: pull_requests, agent: agent, checkout: checkout, toolchain: toolchain)
       .call(job(summary_path: summary))
 
     Then "the ⏳ comment is the first GitHub write, and its edit into ✅ Built the only other one: one comment on the node, the terminal mark"
@@ -283,12 +383,19 @@ class Dev::Plan::NodePassTest < Minitest::Test
     issues.start_comment.include?("> 🗣️ Requested by `@JPDuchesne`")
     issues.comment_bodies == ["> ✅ Built – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n> https://github.com/d3mlabs/demo/pull/41"]
 
-    # the agent ran in the node's worktree under the clone's common dir — where `dev up` had run first, so the suite passed there —
-    # forced, under the build-node verb, the node's Model: as the caller's rung, the brief carrying the sections
+    # the worktree stood on the job's base as the node's branch, made runnable, the agent's work staged, committed as the pass and pushed
+    checkout.prepared == [{ number: 12, branch: BRANCH, bases: [BLOCKER_BRANCH], default_branch: "main" }]
+    1 * toolchain.install(path_of) >> true
+    1 * worktree.ensure_clean!
+    1 * worktree.stage_changes >> true
+    1 * worktree.commit(COMMIT_MESSAGE, allow_empty: false) >> "c0ffee"
+    1 * worktree.push
+    1 * worktree.pull_request_base >> BLOCKER_BRANCH
+    (path_of / "second.txt").exist? == false
+
+    # the agent ran in the worktree, forced, under the build-node verb, the node's Model: as the caller's rung, the brief carrying the sections
     call = agent.calls.fetch(0)
-    call[:cwd] == worktree_of(clone).to_s
-    (dir / "up.cwd").read.lines.map(&:chomp) == [worktree_of(clone.realpath).to_s]
-    call[:suite_passed]
+    call[:cwd] == path_of.to_s
     call[:force]
     call[:verb] == "build-node"
     call[:caller_model] == "acme-mini"
@@ -297,18 +404,14 @@ class Dev::Plan::NodePassTest < Minitest::Test
     call[:prompt].include?("<<<DEPENDENCY d3mlabs/demo#11: First>>>\nProvides:\n- `first` — the first thing\nPR: #{PR_A}\nSummary:\nSummary of #{PR_A}\nDiff:\ndiff of #{PR_A}")
     call[:prompt].include?("TL;DR:\nShort.\nKey decisions:\n#### Decision: one\n\nYes.")
     call[:prompt].include?("implement only this node:\n- First\n- Third\n")
-    call[:prompt].include?("- ai/11-first")
-
-    # the branch on origin carries the base's file and the agent's, committed as dev
-    git(origin, "ls-tree", "--name-only", "ai/12-second-thing").lines.map(&:strip).sort == %w[.gitignore README.md dev.yml first.txt second.txt]
-    git(origin, "log", "-1", "--format=%an|%s|%b", "ai/12-second-thing").strip == "dev|dev plan build-node: Second thing|Requested by @JPDuchesne"
+    call[:prompt].include?("- #{BLOCKER_BRANCH}")
 
     # the PR on the base, its body stamped with base sha, model and the parent's synced_at, the requester as reviewer
     open = pull_requests.writes.fetch(0)
-    open[0..3] == [:open, "ai/12-second-thing", "ai/11-first", "Second thing"]
+    open[0..3] == [:open, BRANCH, BLOCKER_BRANCH, "Second thing"]
     stamp = Dev::Plan::BuildStamp.parse(open[4])
     stamp.node == ref(NODE)
-    stamp.base == git(origin, "rev-parse", "ai/11-first")
+    stamp.base == BASE_SHA
     stamp.model == "acme-large-v2"
     stamp.parent_synced_at == "2026-12-19T09:15:02Z"
     open[4].include?("Requested by @JPDuchesne.\n\nCloses d3mlabs/demo#12")
@@ -318,86 +421,66 @@ class Dev::Plan::NodePassTest < Minitest::Test
     result.pull_request_url == "https://github.com/d3mlabs/demo/pull/41"
     result.model == "acme-large-v2"
     result.line == "{{v}} opened https://github.com/d3mlabs/demo/pull/41 — model acme-large-v2, 53000/200000 tokens"
-    ui.events.last.text == result.line
+    @ui.events.last.text == result.line
     summary.read.include?("- opened https://github.com/d3mlabs/demo/pull/41 — model acme-large-v2, 53000/200000 tokens\n- model: `acme-large-v2`\n")
     summary.read.include?("- parent `synced_at`: `2026-12-19T09:15:02Z`")
 
-    # the worktree and its local branch are gone; the operator's clone is exactly as it was
-    !worktree_of(clone).exist?
-    git(clone, "worktree", "list").lines.size == 1
-    git(clone, "branch", "--list", "ai/12-second-thing") == ""
-    snapshot(clone) == before
-    !(clone / "second.txt").exist?
-
-    Cleanup
-    FileUtils.rm_rf(dir)
+    # the containers go with the worktree, then the worktree
+    1 * toolchain.uninstall(path_of) >> []
+    checkout.removed == [worktree]
+    !path_of.exist?
   end
 
   # A pass runs for an hour; the base it stood on can merge meanwhile, and
   # GitHub deletes a merged PR's branch. A PR opened on that branch is a
   # 422 — and the pass's work, pushed, goes unpublished (dev#1181's first pass).
   test "a base merged and deleted while the agent worked: the PR opens on the default branch instead, the stamp keeps the sha the pass stood on, and the line says so" do
-    Given "the blocker's branch on origin, deleted while the agent works"
-    dir, origin, clone = fixture(branches: { "ai/11-first" => "first.txt" })
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    Given "a worktree whose base origin no longer has when the PR opens"
+    worktree = standing_worktree
     pull_requests = RecordingNodePullRequests.new
-    base_sha = git(origin, "rev-parse", "ai/11-first")
-    agent = ScriptedAgent.new(write: { "second.txt" => "second\n" }, during: -> { git(origin, "branch", "-D", "ai/11-first") })
-    ui = RecordingUi.new
 
     When
-    result = node_pass(store: store, issues: issues, pull_requests: pull_requests, agent: agent, clone: clone, ui: ui).call(job)
+    result = node_pass(store: store, pull_requests: pull_requests, checkout: standing_checkout(worktree)).call(job)
 
     Then "the PR targets main, its stamp the base sha the tree was built on"
+    1 * worktree.pull_request_base >> "main"
     open = pull_requests.writes.fetch(0)
-    open[0..3] == [:open, "ai/12-second-thing", "main", "Second thing"]
-    Dev::Plan::BuildStamp.parse(open[4]).base == base_sha
+    open[0..3] == [:open, BRANCH, "main", "Second thing"]
+    Dev::Plan::BuildStamp.parse(open[4]).base == BASE_SHA
     result.pull_request_url == "https://github.com/d3mlabs/demo/pull/41"
-    ui.events.map(&:text).include?("base ai/11-first is no longer on origin — merged while the pass ran; the PR opens on main instead.")
-
-    Cleanup
-    FileUtils.rm_rf(dir)
+    notes.include?("base #{BLOCKER_BRANCH} is no longer on origin — merged while the pass ran; the PR opens on main instead.")
   end
 
-  # `dev up` in the worktree stands a build container on it, keyed by the
-  # worktree's path. It goes with the worktree — before it, while the path
-  # still resolves to the tree the container was keyed on.
-  test "the worktree's build container goes with the worktree" do
-    Given "an engine with a container on the worktree"
-    dir, _origin, clone = fixture
-    worktree = worktree_of(clone.realpath)
-    engine = FakeContainerEngine.new(capture_result: lambda { |args|
-      next "" unless args.first == "ps" && args.include?("label=dev.workspace=#{Dev::BuildContainer.workspace_id(worktree)}")
-
-      "dev-demo-linux-#{Dev::BuildContainer.workspace_id(worktree)}-abc\trunning\n"
-    })
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+  test "a base gone from origin before the pass stood: the worktree stands on the default branch, and the pass says so" do
+    Given
+    worktree = standing_worktree(base: "main", gone: [BLOCKER_BRANCH])
+    checkout = standing_checkout(worktree)
 
     When
-    node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new(write: { "x" => "x\n" }), clone: clone, engine: engine)
-      .call(job(bases: []))
+    node_pass(store: store, checkout: checkout).call(job)
 
-    Then "the container is removed, the worktree too"
-    engine.runs.include?(["rm", "-f", "dev-demo-linux-#{Dev::BuildContainer.workspace_id(worktree)}-abc"])
-    !worktree_of(clone).exist?
-
-    Cleanup
-    FileUtils.rm_rf(dir)
+    Then
+    checkout.prepared == [{ number: 12, branch: BRANCH, bases: [BLOCKER_BRANCH], default_branch: "main" }]
+    notes.include?("base #{BLOCKER_BRANCH} is no longer on origin — merged; standing on main instead.")
   end
 
   # dev#1244: the pass's second end. The agent changed nothing and ended
   # its message on a `Complete:` line — the node's work exists already.
-  test "a completion with no change: the node is closed as completed under a ➖ comment carrying the `Complete:` line's reason, the ⏳ comment edited into ✅ Closed as completed above it; no branch is pushed; the worktree is gone" do
+  test "a completion with no change: the node is closed as completed under a ➖ comment carrying the `Complete:` line's reason, the ⏳ comment edited into ✅ Closed as completed above it; nothing is committed or pushed; the worktree is gone" do
     Given
-    dir, origin, clone = fixture
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    worktree = standing_worktree
+    checkout = standing_checkout(worktree)
+    issues = node_issues
     pull_requests = RecordingNodePullRequests.new
     agent = ScriptedAgent.new(write: {}, text: "I read the node against the tree.\n\nComplete: the second thing shipped in demo#11's PR.\n", model: nil)
 
     When
-    result = node_pass(store: store(blocker: :done), issues: issues, pull_requests: pull_requests, agent: agent, clone: clone).call(job(bases: []))
+    result = node_pass(issues: issues, pull_requests: pull_requests, agent: agent, checkout: checkout).call(job(bases: []))
 
     Then
+    1 * worktree.stage_changes >> false
+    0 * worktree.commit
+    0 * worktree.push
     issues.writes.map(&:first) == [:comment, :comment, :close_completed, :edit_comment]
     issues.comment_bodies == [
       "> ✅ Closed as completed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a",
@@ -405,14 +488,10 @@ class Dev::Plan::NodePassTest < Minitest::Test
     ]
     issues.labels(ref(NODE)) == []
     pull_requests.writes.empty?
-    !git(origin, "branch", "--list", "ai/12-second-thing").include?("ai/12")
     result.pull_request_url.nil?
     result.line == "{{v}} closed d3mlabs/demo#12 as completed — the second thing shipped in demo#11's PR.; model unreported by the provider, token usage not reported"
-    !worktree_of(clone).exist?
-    git(clone, "branch", "--list", "ai/12-second-thing") == ""
-
-    Cleanup
-    FileUtils.rm_rf(dir)
+    checkout.removed == [worktree]
+    !path_of.exist?
   end
 
   # dev#1244: a pass with neither end. The agent changed nothing and stated
@@ -420,29 +499,28 @@ class Dev::Plan::NodePassTest < Minitest::Test
   # the node is not closed: it fails as any pass does, for a person to read.
   test "no change and no completion line — #{label} — is the failure, never a closure: ❌ with its reason, the `failed` label, the worktree kept, the node open" do
     Given
-    dir, origin, clone = fixture
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    worktree = standing_worktree
+    checkout = standing_checkout(worktree)
+    issues = node_issues
     pull_requests = RecordingNodePullRequests.new
     agent = ScriptedAgent.new(write: {}, text: text)
-    ui = RecordingUi.new
 
     When
-    node_pass(store: store(blocker: :done), issues: issues, pull_requests: pull_requests, agent: agent, clone: clone, ui: ui).call(job(bases: []))
+    node_pass(issues: issues, pull_requests: pull_requests, agent: agent, checkout: checkout).call(job(bases: []))
 
     Then
+    1 * worktree.stage_changes >> false
+    0 * worktree.push
     error = raises(Dev::Plan::NodePass::NoOutcomeError)
     error.message == "the agent changed nothing and stated no completion"
     issues.writes.map(&:first) == [:comment, :edit_comment, :add_labels]
     issues.comment_bodies == ["> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n" \
-      "> the agent changed nothing and stated no completion\n> worktree: #{worktree_of(clone)}"]
+      "> the agent changed nothing and stated no completion\n> worktree: #{path_of}"]
     issues.labels(ref(NODE)) == ["failed"]
     pull_requests.writes.empty?
-    !git(origin, "branch", "--list", "ai/12-second-thing").include?("ai/12")
-    worktree_of(clone).directory?
-    ui.events.any? { |event| event.kind == :note && event.text == "worktree kept at #{worktree_of(clone)} — `dev plan build-node` again replaces it." }
-
-    Cleanup
-    FileUtils.rm_rf(dir)
+    checkout.removed.empty?
+    path_of.directory?
+    notes.include?("worktree kept at #{path_of} — `dev plan build-node` again replaces it.")
 
     Where
     label                               | text
@@ -452,85 +530,67 @@ class Dev::Plan::NodePassTest < Minitest::Test
     "a completion not on the last line" | "Complete: it exists.\nOn reflection, I am not sure it does."
   end
 
-  test "a repo without a dev.yml has no toolchain to set up: `dev up` is not run, the pass says so and goes on" do
-    Given
-    dir, _origin, clone = fixture(dev_yml: false)
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
-    ui = RecordingUi.new
+  test "a repo without a dev.yml has no toolchain to set up: the pass says so and goes on" do
+    Given "a toolchain that finds nothing to set up"
+    toolchain = quiet_toolchain
 
     When
-    result = node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new(write: { "x" => "x\n" }), clone: clone, ui: ui)
-      .call(job(bases: []))
+    result = node_pass(toolchain: toolchain).call(job(bases: []))
 
     Then
+    1 * toolchain.install(path_of) >> false
     result.pull_request_url == "https://github.com/d3mlabs/demo/pull/41"
-    !(dir / "up.cwd").exist?
-    ui.events.any? { |event| event.kind == :note && event.text == "#{worktree_of(clone)} has no dev.yml — nothing to set up." }
-
-    Cleanup
-    FileUtils.rm_rf(dir)
+    notes.include?("#{path_of} has no dev.yml — nothing to set up.")
   end
 
-  test "a worktree whose `dev up` fails makes the pass refuse before the agent starts, the ❌ mark and the error naming the tree and what up said" do
-    Given "a fake dev whose up fails"
-    dir, _origin, clone = fixture
-    (dir / "up-fails").write("ruby 3.4.1 is not installed\n")
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+  test "a worktree whose `dev up` fails makes the pass refuse before the agent starts, the ❌ mark naming the tree and what up said, the worktree kept" do
+    Given "a toolchain whose up fails"
+    toolchain = quiet_toolchain
+    refusal = Dev::Plan::WorktreeToolchain::SetupFailedError.new("`dev up` failed in #{path_of} (exit 1) — the worktree cannot run the suite:\nruby 3.4.1 is not installed")
+    issues = node_issues
     agent = ScriptedAgent.new(write: { "x" => "x\n" })
 
     When
-    node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: agent, clone: clone).call(job(bases: []))
+    node_pass(issues: issues, agent: agent, toolchain: toolchain).call(job(bases: []))
 
     Then
+    1 * toolchain.install(path_of) >> raises(refusal)
     error = raises(Dev::Plan::WorktreeToolchain::SetupFailedError)
-    error.message.start_with?("`dev up` failed in #{worktree_of(clone)} (exit 1) — the worktree cannot run the suite:\n")
-    error.message.include?("ruby 3.4.1 is not installed")
+    error.equal?(refusal)
     agent.calls.empty?
     issues.comment_bodies == ["> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n" \
-      "> `dev up` failed in #{worktree_of(clone)} (exit 1) — the worktree cannot run the suite:\n> worktree: #{worktree_of(clone)}"]
-    worktree_of(clone).directory?
-
-    Cleanup
-    FileUtils.rm_rf(dir)
+      "> `dev up` failed in #{path_of} (exit 1) — the worktree cannot run the suite:\n> worktree: #{path_of}"]
+    path_of.directory?
   end
 
   test "a second pass on a node whose branch already has an open PR refreshes that PR's body instead of opening another" do
     Given
-    dir, _origin, clone = fixture
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
-    pull_requests = RecordingNodePullRequests.new(open: { "ai/12-second-thing" => 39 })
+    pull_requests = RecordingNodePullRequests.new(open: { BRANCH => 39 })
 
     When
-    result = node_pass(store: store(blocker: :done), issues: issues, pull_requests: pull_requests, agent: ScriptedAgent.new(write: { "x" => "x\n" }), clone: clone)
-      .call(job(bases: []))
+    result = node_pass(pull_requests: pull_requests).call(job(bases: []))
 
     Then
     pull_requests.writes.map(&:first) == [:update_body, :request_reviewers]
     pull_requests.writes.fetch(0)[1] == 39
     result.pull_request_url == "https://github.com/d3mlabs/demo/pull/39"
-
-    Cleanup
-    FileUtils.rm_rf(dir)
   end
 
   # dev#1181: a dispatched pass pushes as the App, which holds no
   # `workflows` permission. Its workflow changes travel as a patch in the
   # built comment, the PR labelled, and never in the pushed tree.
-  test "under the App identity a pass that touches .github/workflows/** pushes the rest and leaves the workflow diff as a labelled patch: the commit holds the lib change alone, the comment the patch under its marker, the PR body the pointer, the label on the PR, the patch in the log" do
-    Given "an agent that changes a workflow and a lib file"
-    dir, origin, clone = fixture(branches: { "ai/11-first" => "first.txt" })
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+  test "under the App identity a pass that touches .github/workflows/** commits the rest and leaves the workflow diff as a labelled patch: the comment holds the patch under its marker, the PR body the pointer, the label on the PR, the patch in the log" do
+    Given "a worktree whose staged changes include a workflow"
+    worktree = standing_worktree
+    issues = node_issues
     pull_requests = RecordingNodePullRequests.new
-    agent = ScriptedAgent.new(write: { ".github/workflows/ci.yml" => "on: push\n", "second.txt" => "second\n" })
-    err = StringIO.new
 
     When
-    result = node_pass(store: store, issues: issues, pull_requests: pull_requests, agent: agent, clone: clone, err: err).call(job)
+    result = node_pass(store: store, issues: issues, pull_requests: pull_requests, checkout: standing_checkout(worktree)).call(job)
 
-    Then "the tree the App pushed has no path under .github/workflows — the wall"
-    tree = git(origin, "ls-tree", "-r", "--name-only", "ai/12-second-thing").lines.map(&:strip)
-    tree.none? { |path| path.start_with?(".github/workflows/") }
-    tree.include?("second.txt")
+    Then "the workflow diff left the index before the commit — the wall — and the commit is not empty"
+    1 * worktree.withhold_workflows >> WORKFLOW_PATCH
+    1 * worktree.commit(COMMIT_MESSAGE, allow_empty: true) >> "c0ffee"
 
     # the built comment: the 🧩 line naming the verb, the marker, the patch, which reads back as the diff
     comment = issues.comment_bodies.fetch(0)
@@ -553,176 +613,124 @@ class Dev::Plan::NodePassTest < Minitest::Test
 
     # the result line says what waits; the log holds the patch too
     result.line == "{{v}} opened https://github.com/d3mlabs/demo/pull/41 — model acme-large-v2, token usage not reported; 🧩 workflow patch awaits `dev plan apply-workflows https://github.com/d3mlabs/demo/pull/41`"
-    err.string.include?("--- workflow patch withheld from the commit ---\ndiff --git a/.github/workflows/ci.yml")
-
-    Cleanup
-    FileUtils.rm_rf(dir)
+    @err.string.include?("--- workflow patch withheld from the commit ---\ndiff --git a/.github/workflows/ci.yml")
   end
 
-  test "the same pass under --local commits the workflow change with the rest and sets no label: the operator pushes as themselves" do
+  test "the same pass under --local withholds nothing and sets no label: the operator pushes as themselves, workflows and all" do
     Given
-    dir, origin, clone = fixture(branches: { "ai/11-first" => "first.txt" })
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    worktree = standing_worktree
+    issues = node_issues
     pull_requests = RecordingNodePullRequests.new
-    agent = ScriptedAgent.new(write: { ".github/workflows/ci.yml" => "on: push\n", "second.txt" => "second\n" })
 
     When
-    result = node_pass(store: store, issues: issues, pull_requests: pull_requests, agent: agent, clone: clone).call(job(run_url: nil))
+    result = node_pass(store: store, issues: issues, pull_requests: pull_requests, checkout: standing_checkout(worktree)).call(job(run_url: nil))
 
     Then
-    tree = git(origin, "ls-tree", "-r", "--name-only", "ai/12-second-thing").lines.map(&:strip)
-    tree.include?(".github/workflows/ci.yml")
-    tree.include?("second.txt")
+    0 * worktree.withhold_workflows
+    1 * worktree.commit(COMMIT_MESSAGE, allow_empty: false) >> "c0ffee"
     issues.writes.map(&:first) == [:comment, :edit_comment]
     issues.labels(ref("d3mlabs/demo#41")) == []
     issues.comment_bodies.fetch(0) == "> ✅ Built – on JPDuchesne's machine · dispatch 20261219T091502Z-7f3a\n> https://github.com/d3mlabs/demo/pull/41"
     Dev::Plan::WorkflowsPatch.pointed_comment(pull_requests.writes.fetch(0)[4]).nil?
     result.workflows_patch.nil?
     result.line == "{{v}} opened https://github.com/d3mlabs/demo/pull/41 — model acme-large-v2, token usage not reported"
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "an App-identity pass whose only change is a workflow still opens its PR, on an empty commit, so the label and the patch have a PR to ride" do
-    Given
-    dir, origin, clone = fixture
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
-    agent = ScriptedAgent.new(write: { ".github/workflows/ci.yml" => "on: push\n" })
-
-    When
-    result = node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: agent, clone: clone).call(job(bases: []))
-
-    Then
-    result.pull_request_url == "https://github.com/d3mlabs/demo/pull/41"
-    git(origin, "diff", "--stat", "main", "ai/12-second-thing") == ""
-    git(origin, "log", "-1", "--format=%s", "ai/12-second-thing") == "dev plan build-node: Second thing"
-    issues.labels(ref("d3mlabs/demo#41")) == ["workflows-patch"]
-    result.workflows_patch.files == [".github/workflows/ci.yml"]
-
-    Cleanup
-    FileUtils.rm_rf(dir)
   end
 
   test "a refresh pass that withholds no patch lifts a stale `workflows-patch` off the PR: this pass's head replaced the one the label was for" do
     Given
-    dir, _origin, clone = fixture
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    issues = node_issues
     issues.seed_label(ref("d3mlabs/demo#39"), "workflows-patch")
-    pull_requests = RecordingNodePullRequests.new(open: { "ai/12-second-thing" => 39 })
+    pull_requests = RecordingNodePullRequests.new(open: { BRANCH => 39 })
 
     When
-    node_pass(store: store(blocker: :done), issues: issues, pull_requests: pull_requests, agent: ScriptedAgent.new(write: { "x" => "x\n" }), clone: clone)
-      .call(job(bases: []))
+    node_pass(issues: issues, pull_requests: pull_requests).call(job(bases: []))
 
     Then
     issues.writes.include?([:remove_label, "d3mlabs/demo#39", "workflows-patch"])
     issues.labels(ref("d3mlabs/demo#39")) == []
-
-    Cleanup
-    FileUtils.rm_rf(dir)
   end
 
   test "a label write whose readback disagrees is the typed error — #{label}: the label is the fact dependents derive from" do
     Given
-    dir, _origin, clone = fixture
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" }, labels_stick: ["d3mlabs/demo#39"])
+    worktree = standing_worktree
+    issues = node_issues(labels_stick: ["d3mlabs/demo#39"])
     issues.seed_label(ref("d3mlabs/demo#39"), "workflows-patch") if seeded
-    pull_requests = RecordingNodePullRequests.new(open: { "ai/12-second-thing" => 39 })
+    pull_requests = RecordingNodePullRequests.new(open: { BRANCH => 39 })
 
     When
-    error = assert_raises(Dev::Plan::NodePass::LabelError) do
-      node_pass(store: store(blocker: :done), issues: issues, pull_requests: pull_requests, agent: ScriptedAgent.new(write: write), clone: clone)
-        .call(job(bases: []))
-    end
+    node_pass(issues: issues, pull_requests: pull_requests, checkout: standing_checkout(worktree)).call(job(bases: []))
 
     Then
+    _ * worktree.withhold_workflows >> patch
+    error = raises(Dev::Plan::NodePass::LabelError)
     error.message == "https://github.com/d3mlabs/demo/pull/39 #{message}"
 
     Where
-    label | write | seeded | message
-    "not added" | { ".github/workflows/ci.yml" => "on: push\n" } | false | "does not carry `workflows-patch` after the write"
-    "not removed" | { "x" => "x\n" } | true | "still carries `workflows-patch` after the write"
+    label         | patch          | seeded | message
+    "not added"   | WORKFLOW_PATCH | false  | "does not carry `workflows-patch` after the write"
+    "not removed" | nil            | true   | "still carries `workflows-patch` after the write"
   end
 
   test "a patch the comment cannot hold — past GitHub's 65,536 characters — is said to be in the job log, never truncated; the label is still set" do
-    Given "a workflow larger than a comment"
-    dir, _origin, clone = fixture
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
-    huge = (1..3000).map { |i| "  - run: echo step-#{i}\n" }.join
-    agent = ScriptedAgent.new(write: { ".github/workflows/big.yml" => "on: push\njobs:\n  big:\n    steps:\n#{huge}" })
+    Given "a workflow diff larger than a comment"
+    worktree = standing_worktree
+    issues = node_issues
+    huge = "diff --git a/.github/workflows/big.yml b/.github/workflows/big.yml\n--- /dev/null\n+++ b/.github/workflows/big.yml\n@@ -0,0 +1,3000 @@\n" +
+      (1..3000).map { |i| "+  - run: echo step-#{i}\n" }.join
 
     When
-    result = node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: agent, clone: clone).call(job(bases: []))
+    result = node_pass(issues: issues, checkout: standing_checkout(worktree)).call(job(bases: []))
 
     Then
+    _ * worktree.withhold_workflows >> huge
     comment = issues.comment_bodies.fetch(0)
     comment.size < 65_536
     comment.lines.size == 3
-    comment.lines.fetch(2).start_with?("> 🧩 Workflow patch – the changes under `.github/workflows/` (#{result.workflows_patch.diff.size} characters) exceed what a comment holds; the patch is in the job log")
+    comment.lines.fetch(2).start_with?("> 🧩 Workflow patch – the changes under `.github/workflows/` (#{huge.size} characters) exceed what a comment holds; the patch is in the job log")
     !comment.include?("<!-- dev-plan:workflows-patch -->")
     Dev::Plan::WorkflowsPatch.in_comment(comment).nil?
     issues.labels(ref("d3mlabs/demo#41")) == ["workflows-patch"]
-
-    Cleanup
-    FileUtils.rm_rf(dir)
+    result.workflows_patch.diff == huge
   end
 
   test "a review request GitHub refuses is noted, not fatal: the PR is the mark" do
-    Given
-    dir, _origin, clone = fixture
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
-    ui = RecordingUi.new
-
     When
-    result = node_pass(
-      store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new(refuse_review: true),
-      agent: ScriptedAgent.new(write: { "x" => "x\n" }), clone: clone, ui: ui,
-    ).call(job(bases: []))
+    result = node_pass(pull_requests: RecordingNodePullRequests.new(refuse_review: true)).call(job(bases: []))
 
     Then
     result.pull_request_url == "https://github.com/d3mlabs/demo/pull/41"
-    ui.events.any? { |event| event.kind == :note && event.text.include?("could not request @JPDuchesne's review") }
-
-    Cleanup
-    FileUtils.rm_rf(dir)
+    notes.any? { |text| text.include?("could not request @JPDuchesne's review") }
   end
 
   test "a --local job derives its bases from the blockers' open PR heads, the job summary is skipped, the marks name the requester's machine and the start line the ref the operator typed" do
     Given
-    dir, _origin, clone = fixture(branches: { "ai/11-first" => "first.txt" })
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    checkout = standing_checkout
+    issues = node_issues
     pull_requests = RecordingNodePullRequests.new
     agent = ScriptedAgent.new(write: { "x" => "x\n" })
     local = Dev::Plan::NodeJob.local(plan: ref(PLAN), node: ref(NODE), requester: "me", driver_ref: "demo#12", dispatch_id: "20261219T091502Z-0001")
 
     When
-    node_pass(store: store, issues: issues, pull_requests: pull_requests, agent: agent, clone: clone).call(local)
+    node_pass(store: store, issues: issues, pull_requests: pull_requests, agent: agent, checkout: checkout).call(local)
 
     Then
+    checkout.prepared.fetch(0).fetch(:bases) == [BLOCKER_BRANCH]
     issues.start_comment.lines.map(&:chomp).take(2) == [
       "> ⏳ Building – on me's machine · dispatch 20261219T091502Z-0001",
       "> 🎮 Driven by `dev plan build demo#12 --local` on me's machine",
     ]
     issues.comment_bodies == ["> ✅ Built – on me's machine · dispatch 20261219T091502Z-0001\n> https://github.com/d3mlabs/demo/pull/41"]
-    agent.calls.fetch(0)[:prompt].include?("- ai/11-first")
-    (clone / "first.txt").exist? == false
-    pull_requests.writes.fetch(0)[2] == "ai/11-first"
-
-    Cleanup
-    FileUtils.rm_rf(dir)
+    agent.calls.fetch(0)[:prompt].include?("- #{BLOCKER_BRANCH}")
+    pull_requests.writes.fetch(0)[2] == BLOCKER_BRANCH
   end
 
-  test "a failure after the start comment edits it into the one ❌ mark with the reason's first line and the kept worktree, labels the node `failed` beside it, notes the tree, and re-raises; the clone is untouched" do
+  test "a failure after the start comment edits it into the one ❌ mark with the reason's first line and the kept worktree, labels the node `failed` beside it, notes the tree, and re-raises" do
     Given "an agent whose turn ends without completing, after editing"
-    dir, _origin, clone = fixture
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
-    ui = RecordingUi.new
-    before = snapshot(clone)
+    checkout = standing_checkout
+    issues = node_issues
 
     When
-    node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new(write: { "half.txt" => "half\n" }, stop: "refusal"), clone: clone, ui: ui)
-      .call(job(bases: []))
+    node_pass(issues: issues, agent: ScriptedAgent.new(write: { "half.txt" => "half\n" }, stop: "refusal"), checkout: checkout).call(job(bases: []))
 
     Then
     error = raises(Dev::Plan::NodePass::AgentStoppedError)
@@ -731,16 +739,12 @@ class Dev::Plan::NodePassTest < Minitest::Test
     issues.writes.fetch(2) == [:add_labels, NODE, ["failed"]]
     issues.labels(ref(NODE)) == ["failed"]
     issues.comment_bodies == ["> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n" \
-      "> the agent stopped without completing (refusal)\n> worktree: #{worktree_of(clone)}"]
-    ui.events.any? { |event| event.kind == :note && event.text == "worktree kept at #{worktree_of(clone)} — `dev plan build-node` again replaces it." }
+      "> the agent stopped without completing (refusal)\n> worktree: #{path_of}"]
+    notes.include?("worktree kept at #{path_of} — `dev plan build-node` again replaces it.")
 
-    # the worktree stays, the agent's half-done edit in it on the node's branch; the clone is as it was
-    (worktree_of(clone) / "half.txt").exist?
-    git(worktree_of(clone), "rev-parse", "--abbrev-ref", "HEAD") == "ai/12-second-thing"
-    snapshot(clone) == before
-
-    Cleanup
-    FileUtils.rm_rf(dir)
+    # the worktree stays, the agent's half-done edit in it
+    checkout.removed.empty?
+    (path_of / "half.txt").exist?
   end
 
   # plans#133: a node that is running again never reads failed. The label
@@ -749,20 +753,15 @@ class Dev::Plan::NodePassTest < Minitest::Test
   # pass through and the ⏳ step finds it.
   test "the ⏳ step takes a `failed` label off the node, so a node running again never reads failed; a node without one gets no label write" do
     Given
-    dir, _origin, clone = fixture
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    issues = node_issues
     issues.seed_label(ref(NODE), "failed") if labelled
 
     When
-    node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new(write: { "x" => "x\n" }), clone: clone)
-      .call(job(bases: []))
+    node_pass(issues: issues).call(job(bases: []))
 
     Then
     issues.writes.map(&:first) == writes
     issues.labels(ref(NODE)) == []
-
-    Cleanup
-    FileUtils.rm_rf(dir)
 
     Where
     labelled | writes
@@ -772,24 +771,18 @@ class Dev::Plan::NodePassTest < Minitest::Test
 
   test "a `failed` label write whose readback disagrees is the typed error — #{label}: the label is what every surface derives from" do
     Given "a labels API whose writes change nothing"
-    dir, _origin, clone = fixture
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" }, labels_stick: [NODE])
+    issues = node_issues(labels_stick: [NODE])
     issues.seed_label(ref(NODE), "failed") if seeded
 
     When
-    error = assert_raises(Dev::Plan::NodePass::LabelError) do
-      node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new(write: { "x" => "x\n" }, stop: stop), clone: clone)
-        .call(job(bases: []))
-    end
+    node_pass(issues: issues, agent: ScriptedAgent.new(write: { "x" => "x\n" }, stop: stop)).call(job(bases: []))
 
     Then "the ❌ mark names the failure the pass ended on; a failure under the label write is its cause"
+    error = raises(Dev::Plan::NodePass::LabelError)
     error.message == "#{NODE} #{message}"
     error.cause.class == cause
     issues.comment_bodies.fetch(0).start_with?("> ❌ Failed – ")
     issues.comment_bodies.fetch(0).include?(reason)
-
-    Cleanup
-    FileUtils.rm_rf(dir)
 
     Where
     label         | seeded | stop       | message                                   | cause                                  | reason
@@ -798,210 +791,114 @@ class Dev::Plan::NodePassTest < Minitest::Test
   end
 
   test "a worktree git refuses to remove after the PR is open is noted, never a failure: the PR is the mark" do
-    Given "an agent that locks its worktree"
-    dir, _origin, clone = fixture
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
-    ui = RecordingUi.new
-    agent = ScriptedAgent.new(write: { "x" => "x\n" }, suite: %w[git worktree lock .])
+    Given "a checkout that refuses the removal, as git does a locked tree"
+    issues = node_issues
 
     When
-    result = node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: agent, clone: clone, ui: ui)
-      .call(job(bases: []))
+    result = node_pass(issues: issues, checkout: standing_checkout(refuse_removal: true)).call(job(bases: []))
 
     Then
     result.pull_request_url == "https://github.com/d3mlabs/demo/pull/41"
     issues.comment_bodies.size == 1
-    ui.events.any? { |event| event.kind == :note && event.text.start_with?("{{x}} could not remove the worktree at #{worktree_of(clone)}: ") }
-    worktree_of(clone).directory?
-
-    Cleanup
-    FileUtils.rm_rf(dir)
+    notes.any? { |text| text.start_with?("{{x}} could not remove the worktree at #{path_of}: ") }
+    path_of.directory?
   end
 
   test "a checkout that is not a repository fails the pass after the start comment, the ❌ mark without a worktree line" do
     Given
-    dir = Pathname(Dir.mktmpdir("node-pass-"))
-    not_a_repo = dir / "clone"
-    not_a_repo.mkpath
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    issues = node_issues
 
     When
-    node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new, clone: not_a_repo).call(job(bases: []))
+    node_pass(issues: issues, agent: ScriptedAgent.new, checkout: standing_checkout(repository: false)).call(job(bases: []))
 
     Then
     raises Dev::Lifecycle::Git::CommandFailedError
     issues.comment_bodies.size == 1
     issues.comment_bodies.fetch(0).start_with?("> ❌ Failed – ")
     !issues.comment_bodies.fetch(0).include?("worktree:")
-
-    Cleanup
-    FileUtils.rm_rf(dir)
   end
 
   test "a failure before the worktree exists leaves a ❌ mark without a worktree line" do
     Given "GitHub cannot say the default branch"
-    dir, _origin, clone = fixture
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
+    checkout = standing_checkout
+    issues = node_issues
     issues.define_singleton_method(:default_branch) { |_repo| raise Dev::Plan::Issues::Error, "HTTP 500" }
 
     When
-    node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new, clone: clone).call(job(bases: []))
+    node_pass(issues: issues, agent: ScriptedAgent.new, checkout: checkout).call(job(bases: []))
 
     Then
     raises Dev::Plan::Issues::Error
     issues.comment_bodies == ["> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n> HTTP 500"]
-    !worktree_of(clone).exist?
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "the operator's tree is never inspected: a clone that is dirty and on another branch builds the node all the same, and is left as it was" do
-    Given "the operator mid-work in the clone"
-    dir, _origin, clone = fixture
-    git(clone, "checkout", "-q", "-b", "work")
-    (clone / "README.md").write("edited by the operator\n")
-    (clone / "wip.txt").write("wip\n")
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
-    before = snapshot(clone)
-
-    When
-    result = node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new(write: { "x" => "x\n" }), clone: clone)
-      .call(job(bases: []))
-
-    Then
-    result.pull_request_url == "https://github.com/d3mlabs/demo/pull/41"
-    before[1] == "work"
-    before[2].lines.map(&:strip).sort == ["?? wip.txt", "M README.md"]
-    snapshot(clone) == before
-    (clone / "README.md").read == "edited by the operator\n"
-
-    Cleanup
-    FileUtils.rm_rf(dir)
+    checkout.prepared.empty?
+    !path_of.exist?
   end
 
   test "re-dispatch of a node whose worktree a failed pass kept replaces it, noting so, and ends built with the worktree gone" do
-    Given "a first pass that failed, its worktree left with half-done work"
-    dir, origin, clone = fixture
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
-    assert_raises(Dev::Plan::NodePass::AgentStoppedError) do
-      node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new(write: { "half.txt" => "half\n" }, stop: "refusal"), clone: clone)
-        .call(job(bases: []))
-    end
-    kept = worktree_of(clone).directory?
-    pull_requests = RecordingNodePullRequests.new
-    ui = RecordingUi.new
+    Given "the worktree a failed pass left, half-done work in it"
+    path_of.mkpath
+    (path_of / "half.txt").write("half\n")
+    checkout = standing_checkout
 
     When "the node is dispatched again"
-    result = node_pass(store: store(blocker: :done), issues: issues, pull_requests: pull_requests, agent: ScriptedAgent.new(write: { "whole.txt" => "whole\n" }), clone: clone, ui: ui)
-      .call(job(bases: []))
+    result = node_pass(agent: ScriptedAgent.new(write: { "whole.txt" => "whole\n" }), checkout: checkout).call(job(bases: []))
 
     Then
-    kept
-    ui.events.any? { |event| event.kind == :note && event.text == "replacing the worktree a previous pass left at #{worktree_of(clone)}." }
+    notes.include?("replacing the worktree a previous pass left at #{path_of}.")
+    checkout.prepared.size == 1
     result.pull_request_url == "https://github.com/d3mlabs/demo/pull/41"
-    git(origin, "ls-tree", "--name-only", "ai/12-second-thing").lines.map(&:strip).sort == %w[.gitignore README.md dev.yml whole.txt]
-    !worktree_of(clone).exist?
-    git(clone, "worktree", "list").lines.size == 1
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "two nodes of one repo build at once, each in its own worktree, each ending in its own PR, neither worktree left" do
-    Given "two ready nodes of the plan, a pass each"
-    dir, origin, clone = fixture
-    passes = [ref(NODE), ref("d3mlabs/demo#13")].map do |node|
-      issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" })
-      pull_requests = RecordingNodePullRequests.new
-      agent = ScriptedAgent.new(write: { "#{node.number}.txt" => "#{node.number}\n" })
-      pass = node_pass(store: store(blocker: :done), issues: issues, pull_requests: pull_requests, agent: agent, clone: clone)
-      job = Dev::Plan::NodeJob.new(
-        plan: ref(PLAN), node: node, bases: [], requester: "me", dispatch_id: "20261219T091502Z-000#{node.number}", model: nil,
-        driver_run: nil, run_url: nil, summary_path: nil,
-      )
-      [pass, job, agent, pull_requests]
-    end
-
-    When "both run concurrently"
-    results = passes.map { |pass, job, _agent, _pull_requests| Thread.new { pass.call(job) } }.map(&:value)
-
-    Then
-    results.map(&:pull_request_url) == ["https://github.com/d3mlabs/demo/pull/41", "https://github.com/d3mlabs/demo/pull/41"]
-    passes.map { |_pass, _job, agent, _pull_requests| agent.calls.fetch(0)[:cwd] } == [worktree_of(clone, 12).to_s, worktree_of(clone, 13).to_s]
-    passes.map { |_pass, _job, _agent, pull_requests| pull_requests.writes.fetch(0)[1] } == ["ai/12-second-thing", "ai/13-third"]
-    git(origin, "ls-tree", "--name-only", "ai/12-second-thing").include?("12.txt")
-    git(origin, "ls-tree", "--name-only", "ai/13-third").include?("13.txt")
-    !worktree_of(clone, 12).exist?
-    !worktree_of(clone, 13).exist?
-    git(clone, "worktree", "list").lines.size == 1
-
-    Cleanup
-    FileUtils.rm_rf(dir)
+    checkout.removed.size == 1
+    !path_of.exist?
   end
 
   test "a ⏳ comment gone by the end of a built pass (a 404 on the edit) gets the ✅ mark appended as a comment of its own, and the result line says so" do
     Given "GitHub answering the edit as it does for a deleted comment"
-    dir, _origin, clone = fixture
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" }, editable: false)
-    ui = RecordingUi.new
+    issues = node_issues(editable: false)
 
     When
-    result = node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new(write: { "x" => "x\n" }), clone: clone, ui: ui)
-      .call(job(bases: []))
+    result = node_pass(issues: issues).call(job(bases: []))
 
     Then
     issues.writes.map(&:first) == [:comment, :comment]
     issues.comment_bodies.fetch(1) == "> ✅ Built – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n> https://github.com/d3mlabs/demo/pull/41"
     result.line == "{{v}} opened https://github.com/d3mlabs/demo/pull/41 — model acme-large-v2, token usage not reported; " \
       "the ⏳ comment could not be edited, so the mark is a new comment"
-    ui.events.any? { |event| event.kind == :note && event.text.start_with?("{{x}} could not edit the ⏳ comment on d3mlabs/demo#12 (") }
-    ui.events.last.text == result.line
-    !worktree_of(clone).exist?
-
-    Cleanup
-    FileUtils.rm_rf(dir)
+    notes.any? { |text| text.start_with?("{{x}} could not edit the ⏳ comment on d3mlabs/demo#12 (") }
+    @ui.events.last.text == result.line
+    !path_of.exist?
   end
 
   test "a ⏳ comment gone by a failed pass's end gets the ❌ mark appended; a mark GitHub refuses altogether is noted and does not hide the pass's own failure" do
     Given "GitHub answering the edit as it does for a deleted comment, and refusing every comment after the first"
-    dir, _origin, clone = fixture
-    issues = RecordingNodeIssues.new(permissions: { ["maintainer", REPO] => "write" }, editable: false, comments_allowed: 1)
-    ui = RecordingUi.new
+    issues = node_issues(editable: false, comments_allowed: 1)
 
     When
-    node_pass(store: store(blocker: :done), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new(stop: "refusal"), clone: clone, ui: ui)
-      .call(job(bases: []))
+    node_pass(issues: issues, agent: ScriptedAgent.new(stop: "refusal")).call(job(bases: []))
 
     Then "the label is still written: the comment is the reason, the label the state"
     raises Dev::Plan::NodePass::AgentStoppedError
     issues.writes.map(&:first) == [:comment, :add_labels]
     issues.labels(ref(NODE)) == ["failed"]
     issues.comment_bodies.size == 1
-    ui.events.any? { |event| event.kind == :note && event.text.include?("could not edit the ⏳ comment on d3mlabs/demo#12") }
-    ui.events.any? { |event| event.kind == :note && event.text.include?("could not leave the mark on d3mlabs/demo#12") }
-
-    Cleanup
-    FileUtils.rm_rf(dir)
+    notes.any? { |text| text.include?("could not edit the ⏳ comment on d3mlabs/demo#12") }
+    notes.any? { |text| text.include?("could not leave the mark on d3mlabs/demo#12") }
   end
 
-  test "a preflight refusal — #{label} — raises before any GitHub write" do
+  test "a preflight refusal — #{label} — raises before any GitHub write or worktree" do
     Given
-    dir, _origin, clone = fixture
+    checkout = standing_checkout
     issues = RecordingNodeIssues.new
     agent = ScriptedAgent.new
 
     When
-    node_pass(store: plan_store(label), issues: issues, pull_requests: RecordingNodePullRequests.new, agent: agent, clone: clone).call(job)
+    node_pass(store: plan_store(label), issues: issues, agent: agent, checkout: checkout).call(job)
 
     Then
     error = raises(error_class)
     error.message.include?(words)
     issues.writes.empty?
     agent.calls.empty?
-
-    Cleanup
-    FileUtils.rm_rf(dir)
+    checkout.prepared.empty?
 
     Where
     label                    | error_class                           | words
@@ -1032,46 +929,144 @@ class Dev::Plan::NodePassTest < Minitest::Test
 
   test "a leaf is built as its own plan: the node ref equal to the plan's, no ancestors, no siblings" do
     Given
-    dir, _origin, clone = fixture
     leaf = FakePlanStore.new.add("d3mlabs/demo#7", title: "A bug", body: "# A bug\n\nFix it.\n")
-    issues = RecordingNodeIssues.new
     agent = ScriptedAgent.new(write: { "fix.txt" => "fixed\n" })
+    worktree = standing_worktree(number: 7, branch: "ai/7-a-bug", base: "main")
+    checkout = StandingCheckout.new(worktrees: @worktrees, standing: { 7 => worktree })
     leaf_job = Dev::Plan::NodeJob.new(
       plan: ref("d3mlabs/demo#7"), node: ref("d3mlabs/demo#7"), bases: [], requester: "me", dispatch_id: "20261219T091502Z-0001", model: nil,
       driver_run: nil, run_url: nil, summary_path: nil,
     )
 
     When
-    result = node_pass(store: leaf, issues: issues, pull_requests: RecordingNodePullRequests.new, agent: agent, clone: clone).call(leaf_job)
+    result = node_pass(store: leaf, issues: RecordingNodeIssues.new, agent: agent, checkout: checkout).call(leaf_job)
 
     Then
     result.pull_request_url == "https://github.com/d3mlabs/demo/pull/41"
+    checkout.prepared == [{ number: 7, branch: "ai/7-a-bug", bases: [], default_branch: "main" }]
     agent.calls.fetch(0)[:prompt].include?("BACKGROUND — none: this node is a plan of its own.")
     agent.calls.fetch(0)[:prompt].include?("implement only this node:\n(none)")
+  end
 
-    Cleanup
-    FileUtils.rm_rf(dir)
+  # --- over a real checkout ---------------------------------------------
+
+  test "over a real checkout, a built outcome end to end: the worktree under the clone's common dir on the base, `dev up` run there first, the agent's file committed as dev and pushed to origin on the node's branch with the base's file, the PR stamped with the base's sha, the worktree and its branch gone, the clone never touched" do
+    Given
+    origin, clone = fixture(branches: { BLOCKER_BRANCH => "first.txt" })
+    pull_requests = RecordingNodePullRequests.new
+    agent = ScriptedAgent.new(write: { "second.txt" => "second\n" })
+    before = snapshot(clone)
+
+    When
+    result = real_node_pass(store: store, pull_requests: pull_requests, agent: agent, clone: clone).call(job)
+
+    Then "`dev up` ran in the worktree before the agent did"
+    (@dir / "up.cwd").read.lines.map(&:chomp) == [worktree_of(clone.realpath).to_s]
+    agent.calls.fetch(0)[:cwd] == worktree_of(clone).to_s
+
+    # the branch on origin carries the base's file and the agent's, committed as dev
+    git(origin, "ls-tree", "--name-only", BRANCH).lines.map(&:strip).sort == %w[.gitignore README.md dev.yml first.txt second.txt]
+    git(origin, "log", "-1", "--format=%an|%s|%b", BRANCH).strip == "dev|dev plan build-node: Second thing|Requested by @JPDuchesne"
+
+    # the PR on the base, stamped with the base's sha
+    open = pull_requests.writes.fetch(0)
+    open[0..3] == [:open, BRANCH, BLOCKER_BRANCH, "Second thing"]
+    Dev::Plan::BuildStamp.parse(open[4]).base == git(origin, "rev-parse", BLOCKER_BRANCH)
+    result.pull_request_url == "https://github.com/d3mlabs/demo/pull/41"
+
+    # the worktree and its local branch are gone; the operator's clone is exactly as it was
+    !worktree_of(clone).exist?
+    git(clone, "worktree", "list").lines.size == 1
+    git(clone, "branch", "--list", BRANCH) == ""
+    snapshot(clone) == before
+    !(clone / "second.txt").exist?
+  end
+
+  test "over a real checkout, the operator's tree is never inspected: a clone that is dirty and on another branch builds the node all the same, and is left as it was" do
+    Given "the operator mid-work in the clone"
+    _origin, clone = fixture
+    git(clone, "checkout", "-q", "-b", "work")
+    (clone / "README.md").write("edited by the operator\n")
+    (clone / "wip.txt").write("wip\n")
+    before = snapshot(clone)
+
+    When
+    result = real_node_pass(clone: clone).call(job(bases: []))
+
+    Then
+    result.pull_request_url == "https://github.com/d3mlabs/demo/pull/41"
+    before[1] == "work"
+    before[2].lines.map(&:strip).sort == ["?? wip.txt", "M README.md"]
+    snapshot(clone) == before
+    (clone / "README.md").read == "edited by the operator\n"
+  end
+
+  test "over a real checkout, two nodes of one repo build at once, each in its own worktree, each ending in its own PR, neither worktree left" do
+    Given "two ready nodes of the plan, a pass each"
+    origin, clone = fixture
+    passes = [ref(NODE), ref("d3mlabs/demo#13")].map do |node|
+      pull_requests = RecordingNodePullRequests.new
+      agent = ScriptedAgent.new(write: { "#{node.number}.txt" => "#{node.number}\n" })
+      pass = real_node_pass(pull_requests: pull_requests, agent: agent, clone: clone)
+      job = Dev::Plan::NodeJob.new(
+        plan: ref(PLAN), node: node, bases: [], requester: "me", dispatch_id: "20261219T091502Z-000#{node.number}", model: nil,
+        driver_run: nil, run_url: nil, summary_path: nil,
+      )
+      [pass, job, agent, pull_requests]
+    end
+
+    When "both run concurrently"
+    results = passes.map { |pass, job, _agent, _pull_requests| Thread.new { pass.call(job) } }.map(&:value)
+
+    Then
+    results.map(&:pull_request_url) == ["https://github.com/d3mlabs/demo/pull/41", "https://github.com/d3mlabs/demo/pull/41"]
+    passes.map { |_pass, _job, agent, _pull_requests| agent.calls.fetch(0)[:cwd] } == [worktree_of(clone, 12).to_s, worktree_of(clone, 13).to_s]
+    passes.map { |_pass, _job, _agent, pull_requests| pull_requests.writes.fetch(0)[1] } == [BRANCH, "ai/13-third"]
+    git(origin, "ls-tree", "--name-only", BRANCH).include?("12.txt")
+    git(origin, "ls-tree", "--name-only", "ai/13-third").include?("13.txt")
+    !worktree_of(clone, 12).exist?
+    !worktree_of(clone, 13).exist?
+    git(clone, "worktree", "list").lines.size == 1
   end
 
   private
 
-  # A bare origin with `main` (README.md and, by default, a dev.yml
-  # declaring a Ruby, dev's gitignore block as `dev up` leaves a real
-  # repo) and the given branches, each one file ahead of main; a clone of
-  # it on main.
-  def fixture(branches: {}, dev_yml: true)
-    dir = Pathname(Dir.mktmpdir("node-pass-"))
-    seed = dir / "seed"
+  # The pass over a real checkout of `clone`, its `dev up` the fake dev
+  # under the test's dir, its containers on a fake engine.
+  def real_node_pass(store: self.store(blocker: :done), pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new(write: { "x" => "x\n" }), clone:)
+    node_pass(
+      store: store, issues: node_issues, pull_requests: pull_requests, agent: agent, ui: RecordingUi.new,
+      checkout: Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone)),
+      toolchain: Dev::Plan::WorktreeToolchain.new(
+        dev: [fake_dev.to_s], err: StringIO.new, containers: Dev::BuildContainer.new(engine: FakeContainerEngine.new, ui: RecordingUi.new),
+      ),
+    )
+  end
+
+  # Where the pass's worktree for the node lives under the clone.
+  def worktree_of(clone, number = 12)
+    clone / ".git" / "dev" / "worktrees" / number.to_s
+  end
+
+  # The clone as the operator left it: its HEAD, its branch and its status.
+  def snapshot(clone)
+    [git(clone, "rev-parse", "HEAD"), git(clone, "rev-parse", "--abbrev-ref", "HEAD"), git(clone, "status", "--porcelain")]
+  end
+
+  # A bare origin with `main` (README.md, a dev.yml declaring a Ruby,
+  # dev's gitignore block as `dev up` leaves a real repo) and the given
+  # branches, each one file ahead of main; a clone of it on main. Both
+  # under the test's dir.
+  def fixture(branches: {})
+    seed = @dir / "seed"
     seed.mkpath
     git(seed, "init", "-q", "-b", "main")
     (seed / "README.md").write("readme\n")
-    if dev_yml
-      (seed / "dev.yml").write(DEV_YML)
-      Dev::Footprint::Gitignore.new.apply(seed)
-    end
+    (seed / "dev.yml").write(DEV_YML)
+    Dev::Footprint::Gitignore.new.apply(seed)
     git(seed, "-c", "user.name=t", "-c", "user.email=t@t", "add", "-A")
     git(seed, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "one")
-    origin = dir / "origin.git"
+    origin = @dir / "origin.git"
     system("git", "init", "-q", "--bare", "-b", "main", origin.to_s, exception: true)
     git(seed, "push", "-q", origin.to_s, "main")
     branches.each do |branch, file|
@@ -1081,31 +1076,23 @@ class Dev::Plan::NodePassTest < Minitest::Test
       git(seed, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", file)
       git(seed, "push", "-q", origin.to_s, branch)
     end
-    clone = dir / "clone"
+    clone = @dir / "clone"
     system("git", "clone", "-q", origin.to_s, clone.to_s, exception: true)
-    [dir, origin, clone]
+    [origin, clone]
   end
 
-  # A `dev` standing in for the pass's toolchain step, under `dir`: `up`
-  # records where it ran (`up.cwd`) and leaves the tree runnable — a mark
-  # under `.shadowenv.d/`, which dev's gitignore block covers — unless
-  # `up-fails` exists, in which case it prints that file and exits 1;
-  # `test` passes only where `up` has run. Anything else is refused.
-  def fake_dev(dir)
-    script = dir / "dev"
+  # A `dev` standing in for the pass's toolchain step, under the test's
+  # dir: `up` records where it ran (`up.cwd`) and leaves a mark under
+  # `.shadowenv.d/`, which dev's gitignore block covers. Anything else is refused.
+  def fake_dev
+    script = @dir / "dev"
     return script if script.exist?
 
     script.write(<<~SH)
       #!/bin/sh
       case "$1" in
-        up)
-          pwd -P >> "#{dir}/up.cwd"
-          if [ -f "#{dir}/up-fails" ]; then cat "#{dir}/up-fails"; exit 1; fi
-          mkdir -p .shadowenv.d && touch .shadowenv.d/ready ;;
-        test)
-          [ -f .shadowenv.d/ready ] || { echo "no toolchain here"; exit 1; } ;;
-        *)
-          echo "unexpected verb: $1"; exit 2 ;;
+        up) pwd -P >> "#{@dir}/up.cwd"; mkdir -p .shadowenv.d && touch .shadowenv.d/ready ;;
+        *) echo "unexpected verb: $1"; exit 2 ;;
       esac
     SH
     script.chmod(0o755)

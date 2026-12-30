@@ -158,6 +158,15 @@ transform!(RSpock::AST::Transformation)
 class Dev::RunnerStatusTest < Minitest::Test
   include SorbetHelper
 
+  def setup
+    @tmp = Dir.mktmpdir("runner-status-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
+
   # The user this test runs as: it owns every enrollment dir the test
   # writes, so it plays the runner user every slot is expected to run as.
   ME = Etc.getpwuid(Process.uid).name
@@ -264,10 +273,10 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a host a fleet named is titled by its record with the hostname beside it, says what it joined, and frames the management slot as the fleet's, run as the operator" do
     Given "a Mac named jpd-mbp by d3mlabs/fleet, its management slot enrolled and online under its two labels"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-fleet-d3mlabs-fleet", scope: "d3mlabs/fleet", name: "jpd-mbp-fleet")
     File.write(File.join(dir, Dev::SlotRegistration::FILE), management_registration.to_json)
-    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets"))
+    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir(nil, @tmp), "fleets"))
     records.write!(Dev::Fleet::HostRecord.new(fleet: "d3mlabs/fleet", name: Dev::Fleet::HostName.new("jpd-mbp"), registration_id: 41, joined_at: Time.utc(2026, 12, 28)))
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 41, custom_labels: ["fleet", "host-jpd-mbp"], status: "online", name: "jpd-mbp-fleet") }
     status = build_status(ui: ui, home: home, registry: CannedRegistry.new(&responder), host: "Mac", host_records: records)
@@ -294,7 +303,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a host whose management slot is gone (unregistered) is said to have left the fleet, naming the rejoin" do
     Given "a record for d3mlabs/fleet and no management slot here"
     ui = RecordingUi.new
-    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets"))
+    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir(nil, @tmp), "fleets"))
     records.write!(Dev::Fleet::HostRecord.new(fleet: "d3mlabs/fleet", name: Dev::Fleet::HostName.new("jpd-mbp"), registration_id: 41, joined_at: Time.utc(2026, 12, 28)))
     status = build_status(ui: ui, host: "Mac", host_records: records)
 
@@ -312,7 +321,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "two fleets naming the host differently title it by each name in its fleet" do
     Given
     ui = RecordingUi.new
-    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets"))
+    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir(nil, @tmp), "fleets"))
     records.write!(Dev::Fleet::HostRecord.new(fleet: "d3mlabs/fleet", name: Dev::Fleet::HostName.new("jpd-mbp"), registration_id: 41, joined_at: Time.utc(2026, 12, 28)))
     records.write!(Dev::Fleet::HostRecord.new(fleet: "acme/fleet", name: Dev::Fleet::HostName.new("mac-1"), registration_id: 9, joined_at: Time.utc(2026, 12, 28)))
     status = build_status(ui: ui, host: "Mac", host_records: records)
@@ -329,7 +338,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     ui = RecordingUi.new
     identity = host_identity("runner")
     edge = Dev::OperatorEdge.new(operator: ME, runner_user: "runner", homes: ["/home/#{ME}", identity.home])
-    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets"))
+    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir(nil, @tmp), "fleets"))
     records.write!(Dev::Fleet::HostRecord.new(fleet: "d3mlabs/fleet", name: Dev::Fleet::HostName.new("box"), registration_id: 41, joined_at: Time.utc(2026, 12, 28)))
     executor = CannedStatusExecutor.new(capture_results: { ["sudo", "-n", "cat", Dev::OperatorEdge::PATH] => listing.call(edge) })
     status = build_status(ui: ui, host: "box", host_os: "linux", host_identity: identity, executor: executor, host_records: records, operator_edge: edge)
@@ -351,7 +360,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     Given "a Linux host that joined a fleet, the edge intercepted where the default factory builds it"
     identity = host_identity("runner")
     edge = typed_mock(Dev::OperatorEdge)
-    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets"))
+    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir(nil, @tmp), "fleets"))
     records.write!(Dev::Fleet::HostRecord.new(fleet: "d3mlabs/fleet", name: Dev::Fleet::HostName.new("box"), registration_id: 41, joined_at: Time.utc(2026, 12, 28)))
     status = build_status(ui: RecordingUi.new, host: "box", host_os: "linux", host_identity: identity, host_records: records)
 
@@ -367,7 +376,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "frames are subjects — the host, then one per role family in builtin order — and every slot fact folds into one line when the slots agree" do
     Given "an agent family of three and an orchestrator family of two at d3mlabs, every slot online, a build host at a repo"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     %w[box-agent box-agent-2 box-agent-3].each_with_index { |name, i| write_runner(home, "actions-runner-agent#{"-#{i + 1}" if i > 0}", scope: "d3mlabs", name: name) }
     write_runner(home, "actions-runner-orchestrator", scope: "d3mlabs", name: "box-orchestrator")
     write_runner(home, "actions-runner-orchestrator-2", scope: "d3mlabs", name: "box-orchestrator-2")
@@ -383,7 +392,7 @@ class Dev::RunnerStatusTest < Minitest::Test
       },
       repos: { 7 => ["d3mlabs/dev", "d3mlabs/plans"] }, &responder
     )
-    shared_root = Dir.mktmpdir
+    shared_root = Dir.mktmpdir(nil, @tmp)
     captures = cooperative_work_trees(home, "actions-runner-agent", "actions-runner-agent-2", "actions-runner-agent-3")
       .merge(["stat", "-f", "%Sg %Sp", shared_root] => "dev drwxrwsr-x\n")
     executor = CannedStatusExecutor.new(probe_results: ALL_GREEN_PROBES, capture_results: captures)
@@ -428,7 +437,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a slot whose record names the group it was registered into is filed under the group GitHub has it in now" do
     Given "an orchestrator slot whose record says ai-flow, sitting in ai-orchestrator on GitHub, beside an agent slot"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     write_runner(home, "actions-runner-orchestrator", scope: "d3mlabs", name: "box-orchestrator", pool: "ai-flow")
     ids = { "box-agent" => 1, "box-orchestrator" => 11 }
@@ -460,7 +469,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a deviating slot breaks out of the fold as its own ✗ line, its dir beside its name — #{what}" do
     Given "three orchestrator slots, their records naming their group (what keeps a slot GitHub has lost in its family), the second #{what}"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-orchestrator", scope: "d3mlabs", name: "box-orchestrator", pool: "ai-orchestrator")
     write_runner(home, "actions-runner-orchestrator-2", scope: "d3mlabs", name: "box-orchestrator-2", service: service, pool: "ai-orchestrator")
     write_runner(home, "actions-runner-orchestrator-3", scope: "d3mlabs", name: "box-orchestrator-3", pool: "ai-orchestrator")
@@ -490,7 +499,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "red slots that agree fold into one row naming each slot id's unregister; a family whose every slot is red adds its id's (dev#623)" do
     Given "two orchestrator slots, both offline on GitHub"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-orchestrator", scope: "d3mlabs", name: "box-orchestrator")
     write_runner(home, "actions-runner-orchestrator-2", scope: "d3mlabs", name: "box-orchestrator-2")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: ["ai-orchestrator"], status: "offline") }
@@ -511,7 +520,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a family whose slots GitHub could not be asked about is not red: no retire line" do
     Given "one slot, GitHub unreachable"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-orchestrator", scope: "d3mlabs", name: "box-orchestrator")
     responder = ->(_scope, _name) { raise Dev::RunnerRegistry::QueryError, "network is unreachable" }
     status = build_status(ui: ui, home: home, registry: CannedRegistry.new(&responder))
@@ -526,7 +535,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a run of consecutive slot suffixes collapses to its ends" do
     Given "four orchestrator slots"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-orchestrator", scope: "d3mlabs", name: "box-orchestrator")
     (2..4).each { |n| write_runner(home, "actions-runner-orchestrator-#{n}", scope: "d3mlabs", name: "box-orchestrator-#{n}") }
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: ["ai-orchestrator"], status: "online") }
@@ -543,7 +552,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "under the host rule a slot owned by anyone but the runner user is drift, named with register as the remedy" do
     Given "an enrollment in the operator's home (owned by this test's user) and a runner user named so it cannot be this test's own user"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 9, custom_labels: ["snappy"], status: "online") }
     status = build_status(ui: ui, home: home, registry: CannedRegistry.new(&responder), host_identity: host_identity("svc-runner"))
@@ -558,10 +567,10 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "an enrollment under the runner user's home, owned by it, is found there and reads ok" do
     Given "the enrollment where the rule puts it (this test's user plays the runner user)"
     ui = RecordingUi.new
-    runner_home = Dir.mktmpdir
+    runner_home = Dir.mktmpdir(nil, @tmp)
     write_runner(runner_home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 9, custom_labels: ["snappy"], status: "online") }
-    status = build_status(ui: ui, home: Dir.mktmpdir, registry: CannedRegistry.new(&responder), host_identity: host_identity(ME, home: runner_home))
+    status = build_status(ui: ui, home: Dir.mktmpdir(nil, @tmp), registry: CannedRegistry.new(&responder), host_identity: host_identity(ME, home: runner_home))
 
     When
     status.report
@@ -575,7 +584,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "an agent family without the pin: the via clause names what the role expects, and the group is the evidence under the ✗" do
     Given
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online") }
     registry = CannedRegistry.new(group: CannedRegistry.group(id: 7, name: "ai-flow", pinned: false), repos: ["d3mlabs/dev"], &responder)
@@ -602,7 +611,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a family of a role no declaration at hand names is known by its pool: the reach is a ? fact with the clauses as GitHub has them" do
     Given "a slot in a pinned group `ue-farm`, status run with no declaration of such a role"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-ue-farm", scope: "d3mlabs", name: "box-ue-farm", pool: "ue-farm")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: %w[ue gpu], status: "online") }
     group = Dev::RunnerRegistry::Group.new(id: 9, name: "ue-farm", visibility: "selected", allows_public_repositories: false,
@@ -629,7 +638,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "the same family from the declaring checkout is held against its declaration, pins at the project's series and all" do
     Given "the ue-farm role as cellbound-3d's dev.yml declares it, bound to the repo at v3"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-ue-farm", scope: "d3mlabs", name: "box-ue-farm", pool: "ue-farm")
     write_registration(dir, checkout: "/Users/me/src/cellbound-3d", repo: "d3mlabs/cellbound-3d", role: "ue-farm")
     declaration = Dev::RunnerRole::Declaration.new(
@@ -640,7 +649,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     group = Dev::RunnerRegistry::Group.new(id: 9, name: "ue-farm", visibility: "selected", allows_public_repositories: false,
       restricted_to_workflows: true, selected_workflows: ["d3mlabs/cellbound-3d/.github/workflows/build.yml@refs/tags/v3"])
     registry = CannedRegistry.new(group: group, repos: ["d3mlabs/cellbound-3d"], &responder)
-    shared_root = Dir.mktmpdir
+    shared_root = Dir.mktmpdir(nil, @tmp)
     executor = CannedStatusExecutor.new(
       probe_results: { ["id", "-u", "ai-agent"] => true, ["sudo", "-n", "-u", "ai-agent", "true"] => false },
       capture_results: cooperative_work_trees(home, "actions-runner-ue-farm"),
@@ -678,7 +687,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a repo-scoped lane of a role referenced here is reported under that role, held at repo scope, with its identity's facts" do
     Given "cellbound-3d's agent lane on this host, status run from the referencing checkout"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs/cellbound-3d", name: "box-agent")
     registry = CannedRegistry.new(repos: ["d3mlabs/cellbound-3d"]) { |_scope, _name| Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online") }
     executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "ai-agent"] => true }, capture_results: cooperative_work_trees(home, "actions-runner-agent"))
@@ -703,7 +712,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a lane whose labels drifted names the register by the role's address with --repo — the lane is that repo's, from any directory" do
     Given "the slot advertising one agent label short"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs/cellbound-3d", name: "box-agent")
     stale = AGENT_LABELS.take(AGENT_LABELS.length - 1)
     registry = CannedRegistry.new(repos: ["d3mlabs/cellbound-3d"]) { |_scope, _name| Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: stale, status: "online") }
@@ -724,7 +733,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "an org family of a role referenced here is held against the declaring project's contract, while the lane beside it is held at repo scope; a repo of another org gets no granted line" do
     Given "ai-flow's agent family at d3mlabs and snappy's agent lane at the repo, both on this host; status run from snappy, whose agent is a reference"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     write_runner(home, "actions-runner-snappy-agent", scope: "JPDuchesne/snappy", name: "box-agent")
     registry = CannedRegistry.new(group: CannedRegistry::AI_FLOW_GROUP, repos: ["d3mlabs/dev", "d3mlabs/ai-flow"]) do |_scope, _name|
@@ -758,7 +767,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "an org family whose role at hand is a lane's borrowed shape alone is unverified: the remedy is a register by the role's address" do
     Given "the agent family at d3mlabs, the role at hand as a reference binds it for a lane — no group, no address"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     registry = CannedRegistry.new(group: CannedRegistry::AI_FLOW_GROUP, repos: ["d3mlabs/dev"]) do |_scope, _name|
       Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online")
@@ -778,7 +787,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "the same org family from the declaring checkout is held against its declaration, and the checkout reads granted" do
     Given "the agent family at d3mlabs, status run where ai-flow declares the role"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     registry = CannedRegistry.new(group: CannedRegistry::AI_FLOW_GROUP, repos: ["d3mlabs/dev", "d3mlabs/ai-flow"]) do |_scope, _name|
       Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online")
@@ -804,7 +813,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "an org family's frame says whether this checkout is granted its pool — #{what}" do
     Given "a family at d3mlabs in a group selecting dev and plans, status run from #{repo}"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-slot", scope: "d3mlabs", name: "box", pool: group.name)
     registry = CannedRegistry.new(group: group, repos: ["d3mlabs/dev", "d3mlabs/plans"]) do |_scope, _name|
       Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: labels, status: "online")
@@ -892,7 +901,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a slot still carrying the retired job-started hook is a finding — the hook's keys in .env or its script — #{what}" do
     Given "two orchestrator slots, the second from dev 0.9.x"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-orchestrator", scope: "d3mlabs", name: "box-orchestrator")
     stale = write_runner(home, "actions-runner-orchestrator-2", scope: "d3mlabs", name: "box-orchestrator-2", env: env)
     File.write(File.join(stale, "dev-job-started.sh"), "#!/usr/bin/env bash\n") if script
@@ -916,7 +925,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a slot whose .env holds only the runner's own lines is not a hook finding" do
     Given
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-orchestrator", scope: "d3mlabs", name: "box-orchestrator", env: "LANG=C\nGH_TOKEN=x\n")
     registry = CannedRegistry.new(group: CannedRegistry::ORCHESTRATOR_GROUP) { |_scope, _name| Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: ["ai-orchestrator"], status: "online") }
     status = build_status(ui: ui, home: home, registry: registry)
@@ -933,7 +942,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "on the Mac rule a slot whose .env carries no GH_TOKEN is a finding: its jobs cannot read the keychain login — #{what}" do
     Given "two slots, the second without the jobs' credential"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-orchestrator", scope: "d3mlabs", name: "box-orchestrator")
     write_runner(home, "actions-runner-orchestrator-2", scope: "d3mlabs", name: "box-orchestrator-2", env: env)
     registry = CannedRegistry.new(group: CannedRegistry::ORCHESTRATOR_GROUP) { |_scope, _name| Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: ["ai-orchestrator"], status: "online") }
@@ -956,10 +965,10 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "on the Linux rule the runner user's login is the credential: a slot without GH_TOKEN in .env is not a finding" do
     Given "a Linux host whose runner user owns the slot, its .env the runner's own"
     ui = RecordingUi.new
-    runner_home = Dir.mktmpdir
+    runner_home = Dir.mktmpdir(nil, @tmp)
     write_runner(runner_home, "actions-runner-orchestrator", scope: "d3mlabs", name: "box-orchestrator", env: "LANG=C\n")
     registry = CannedRegistry.new(group: CannedRegistry::ORCHESTRATOR_GROUP) { |_scope, _name| Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: ["ai-orchestrator"], status: "online") }
-    status = build_status(ui: ui, home: Dir.mktmpdir, registry: registry, host_identity: host_identity(ME, home: runner_home), host_os: "linux")
+    status = build_status(ui: ui, home: Dir.mktmpdir(nil, @tmp), registry: registry, host_identity: host_identity(ME, home: runner_home), host_os: "linux")
 
     When
     status.report
@@ -971,7 +980,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "an agent family's group drifted to every repo: the from clause names the expected shape" do
     Given
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online") }
     registry = CannedRegistry.new(group: CannedRegistry.group(id: 7, name: "ai-flow", visibility: "all", pinned: true), &responder)
@@ -988,7 +997,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a build host found in an org group that pins workflows (dev#471): the via clause drifts and the group is named as the cause" do
     Given "an org pool of one custom label sitting in Default, which the console pinned"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-ue-engine", scope: "d3mlabs", name: "mac1")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: ["ue-engine"], status: "online") }
     registry = CannedRegistry.new(group: CannedRegistry.group(id: 1, name: "Default", pinned: true), repos: ["d3mlabs/cellbound-3d"], &responder)
@@ -1011,7 +1020,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a build host in a human's unpinned org group reaches its selection through any workflow: no drift, no mechanism named under the reach" do
     Given
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-ue-engine", scope: "d3mlabs", name: "mac1")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: ["ue-engine"], status: "online") }
     registry = CannedRegistry.new(group: CannedRegistry.group(id: 2, name: "ue-hosted"), repos: ["d3mlabs/cellbound-3d", "d3mlabs/unreal-engine"], &responder)
@@ -1030,7 +1039,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a build host for a public repo: the role refuses, and the ✗ says the repo is exposed" do
     Given
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-dev", scope: "d3mlabs/dev", name: "mac1")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: ["dev"], status: "online") }
     status = build_status(ui: ui, home: home, registry: CannedRegistry.new(public_repos: ["d3mlabs/dev"], &responder))
@@ -1055,7 +1064,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "an agent family registered at a private repo (cellbound-3d's Mac slot): its reach is that repo through any workflow, and that is the role's expectation at repo scope — ✓" do
     Given
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs/cellbound-3d", name: "mac-agent")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online") }
     registry = CannedRegistry.new(&responder)
@@ -1079,7 +1088,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "every family frame names its scope by kind — the argument `dev runner unregister` takes — and an org family its group, so two families of one role are told apart without reading the from clause (dev#623, dev#1060)" do
     Given "the Mac today: three org agent slots and cellbound-3d's repo-scoped agent slot"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     %w[mac-agent mac-agent-2 mac-agent-3].each_with_index { |name, i| write_runner(home, "actions-runner-agent#{"-#{i + 1}" if i > 0}", scope: "d3mlabs", name: name) }
     write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs/cellbound-3d", name: "mac")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online") }
@@ -1098,7 +1107,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "with the runner found but its group unqueryable, the reach is unknown — neither glyph — and the slot line still lands" do
     Given "a registry that lists the runner and then fails on the group lookup"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online") }
     registry = CannedRegistry.new(&responder)
@@ -1121,7 +1130,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "an org slot no group lists has no reach: a ✗ with register as the remedy" do
     Given
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-x", scope: "d3mlabs", name: "mac1")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: ["x"], status: "online") }
     status = build_status(ui: ui, home: home, registry: CannedRegistry.new(group: nil, &responder))
@@ -1139,7 +1148,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a pooled-role slot no org group lists has no reach: the remedy is a register by the address of the role in the pool" do
     Given "a slot recorded in pool `ue-farm`, no declaration at hand, GitHub listing it in no group"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-ue-farm", scope: "d3mlabs", name: "box-ue-farm", pool: "ue-farm")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: %w[ue gpu], status: "online") }
     status = build_status(ui: ui, home: home, registry: CannedRegistry.new(group: nil, &responder), roles: {})
@@ -1155,7 +1164,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a family GitHub has lost entirely: its role from the pool, no reach, each slot a stale enrollment" do
     Given
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     executor = CannedStatusExecutor.new(capture_results: cooperative_work_trees(home, "actions-runner-agent"))
     status = build_status(ui: ui, home: home, registry: CannedRegistry.new, executor: executor)
@@ -1195,7 +1204,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a slot that keeps its registration record names the register run on every remedy in the address form: the recorded address, from any directory for a pool" do
     Given "a family GitHub has lost, registered `--role agent` at the org from the plans checkout (the record says org: true and keeps the address; the remedy spells the address, no --org, and no checkout)"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     write_registration(dir)
     executor = CannedStatusExecutor.new(capture_results: cooperative_work_trees(home, "actions-runner-agent"))
@@ -1218,7 +1227,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a record another dev wrote says so on each red line, so a posture change in a release reads apart from a host that drifted on its own" do
     Given "a lost family whose record was written by dev 0.9.0"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     write_registration(dir, dev_version: "0.9.0")
     executor = CannedStatusExecutor.new(capture_results: cooperative_work_trees(home, "actions-runner-agent"))
@@ -1235,7 +1244,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a red host fact names `dev runner up`, never the slot's register run: the host is the operator's to converge" do
     Given "the runner user missing, and a slot that remembers being registered `--repo d3mlabs/cellbound-3d` from outside any checkout"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs/cellbound-3d", name: "box")
     write_registration(dir, checkout: nil, repo: "d3mlabs/cellbound-3d", org: false, role: nil, repo_given: true, confined_as: nil)
     runner_user = host_identity("svc-runner")
@@ -1252,7 +1261,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a red host fact under a record another dev wrote says so beside `dev runner up`" do
     Given "the runner user missing, and a slot whose record dev 0.9.0 wrote"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs/cellbound-3d", name: "box")
     write_registration(dir, checkout: nil, repo: "d3mlabs/cellbound-3d", org: false, role: nil, repo_given: true, confined_as: nil, dev_version: "0.9.0")
     runner_user = host_identity("svc-runner")
@@ -1269,7 +1278,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "--check reads a repo-scoped family's job identity from its record, no declaration at hand: the identity's facts land in the job's log" do
     Given "a repo-scoped agent slot whose record names ai-agent, the roles at hand empty, the edge missing"
     out = StringIO.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs/cellbound-3d", name: "mac-agent")
     write_registration(dir, checkout: "/Users/me/src/cellbound-3d", repo: "d3mlabs/cellbound-3d", org: false, role: "agent", confined_as: "ai-agent")
     executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "ai-agent"] => true, ["sudo", "-n", "-u", "ai-agent", "true"] => false })
@@ -1292,7 +1301,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a slot whose record names another confined identity is drift on its line; the host frame inspects ai-agent, not the recorded user" do
     Given "a confined agent family whose slot's record names builder; ai-agent on the host, builder too"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     write_registration(dir, confined_as: "builder")
     executor = CannedStatusExecutor.new(
@@ -1335,7 +1344,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "the roles a slot is held against come from its record, wherever status runs — GitHub read under report, not under --check" do
     Given "a slot in group ai-flow registered from the plans checkout; status run with no role at hand, the recorded checkout declaring agent"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     registration = write_registration(dir)
     agent = Dev::RunnerRole::Declaration.new(
@@ -1365,7 +1374,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a role's record without an address is drift naming the recorded register run; its checkout lends no role and the slot is known by its pool" do
     Given "an org slot in group ai-flow whose record names --role reviewer from the plans checkout and no address; a build host whose record names neither"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-reviewer", scope: "d3mlabs", name: "box-reviewer", pool: "ai-flow")
     write_registration(dir, role: "reviewer", addressed: false)
     build = write_runner(home, "actions-runner-cellbound", scope: "d3mlabs/cellbound-3d", name: "box")
@@ -1398,7 +1407,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "dev's agent family: known by its record whatever the checkout declares, printed as a builtin with GitHub's labels, confined; no address to lack" do
     Given "two agent slots in org group agents, their records the builtin's (one record, read once as a build host's is); no role at hand"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     one = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "agents")
     two = write_runner(home, "actions-runner-agent-2", scope: "d3mlabs", name: "box-agent-2", pool: "agents")
     [one, two].each { |dir| write_registration(dir, checkout: nil, repo: "d3mlabs/dev", role: "agent", addressed: false) }
@@ -1451,7 +1460,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a slot registered at 1.2.4 whose series tag now reads 1.2.6 with a label added: the from: line names both versions and the label, then the register" do
     Given "the slot's GitHub labels are 1.2.4's (no ai-learn); the declaration read at the address today is 1.2.6's"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     registration = write_addressed_registration(dir, version: "1.2.4")
     recorded = RecordedRolesFake.new("agent" => agent_at("1.2.6"))
@@ -1482,7 +1491,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a slot a fleet holds (its record stamped by `dev runner apply`) says so where from: would go: fleet: <owner/fleet>@<generation>" do
     Given "the record names d3mlabs/fleet at generation 1.4.0"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     write_registration(dir, checkout: nil, repo: "d3mlabs/ai-flow", role: "d3mlabs/ai-flow:agent", role_address: AGENT_ADDRESS, role_ref: "v1",
       role_version: "1.2.6", fleet: "d3mlabs/fleet", generation: "1.4.0")
@@ -1501,7 +1510,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a record naming the fleet but no generation (stamped by hand) reads the generation as unrecorded" do
     Given
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     write_registration(dir, checkout: nil, repo: "d3mlabs/ai-flow", role: "d3mlabs/ai-flow:agent", role_address: AGENT_ADDRESS, role_ref: "v1",
       role_version: "1.2.6", fleet: "d3mlabs/fleet")
@@ -1519,7 +1528,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "on a host a fleet deployed, a family whose record names no fleet is drift naming the fleet and `dev runner apply`" do
     Given "two families: the agent's record stamped by the fleet, a build host's record from a by-hand register"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     agent_dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     write_registration(agent_dir, checkout: nil, repo: "d3mlabs/ai-flow", role: "d3mlabs/ai-flow:agent", role_address: AGENT_ADDRESS, role_ref: "v1",
       role_version: "1.2.6", fleet: "d3mlabs/fleet", generation: "1.4.0")
@@ -1549,7 +1558,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "on a host d3mlabs's fleet deployed, another owner's family naming no fleet is no drift of it: no fleet of that owner deployed here" do
     Given "the agent's record stamped by d3mlabs/fleet; JPDuchesne/snappy's build host from a by-hand register"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     agent_dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     write_registration(agent_dir, checkout: nil, repo: "d3mlabs/ai-flow", role: "d3mlabs/ai-flow:agent", role_address: AGENT_ADDRESS, role_ref: "v1",
       role_version: "1.2.6", fleet: "d3mlabs/fleet", generation: "1.4.0")
@@ -1574,7 +1583,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "on a host both owners' fleets deployed, a family naming no fleet is drift of its own owner's fleet, named as such" do
     Given "the agent held by d3mlabs/fleet, snappy's build host by JPDuchesne/fleet; a by-hand build host of each owner beside them"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     agent_dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     write_registration(agent_dir, checkout: nil, repo: "d3mlabs/ai-flow", role: "d3mlabs/ai-flow:agent", role_address: AGENT_ADDRESS, role_ref: "v1",
       role_version: "1.2.6", fleet: "d3mlabs/fleet", generation: "1.4.0")
@@ -1610,7 +1619,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "the same slot once register has run — the record at 1.2.6, GitHub carrying the label — reads declaration unchanged" do
     Given
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     write_addressed_registration(dir, version: "1.2.6")
     recorded = RecordedRolesFake.new("agent" => agent_at("1.2.6"))
@@ -1629,7 +1638,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a slot registered at 1.2.4 against a declaration the 1.2.6 release left as it was: the from: line names both versions and says so, nothing red" do
     Given
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     write_addressed_registration(dir, version: "1.2.4")
     recorded = RecordedRolesFake.new("agent" => agent_at("1.2.6"))
@@ -1648,7 +1657,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a record without a role version — written by an earlier dev — reads as registered at an unrecorded version, and is not red for that alone" do
     Given "a record naming the address and the ref, no version (dev#1034's shape)"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     write_addressed_registration(dir, version: nil)
     recorded = RecordedRolesFake.new("agent" => agent_at("1.2.6"))
@@ -1667,7 +1676,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a build host's frame has no from: line and reads no declaration: its record names no address, nothing to hold it against" do
     Given "a build host slot whose record says `--repo d3mlabs/cellbound-3d`; a recorded-roles reader that answers nothing for it"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs/cellbound-3d", name: "box")
     registration = write_registration(dir, checkout: nil, repo: "d3mlabs/cellbound-3d", org: false, role: nil, repo_given: true, confined_as: nil)
     recorded = RecordedRolesFake.new({})
@@ -1688,7 +1697,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "--check reads the host alone: a slot registered by address asks GitHub nothing, under a record with or without a version" do
     Given "an addressed record at 1.2.4; a registry and a recorded-roles reader that would notice a remote read"
     out = StringIO.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     registration = write_addressed_registration(dir, version: "1.2.4")
     recorded = RecordedRolesFake.new({})
@@ -1707,7 +1716,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "with GitHub unreachable every GitHub-side fact is unknown — neither glyph — and the host's own facts still land" do
     Given "a registry that cannot be queried (offline)"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs/cellbound-3d", name: "mac-box")
     responder = ->(_scope, _name) { raise Dev::RunnerRegistry::QueryError, "network is unreachable" }
     status = build_status(ui: ui, home: home, registry: CannedRegistry.new(&responder))
@@ -1731,7 +1740,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "in a checkout, the invocation line names the families that repo's jobs reach, and the repo is bold in each from clause — #{what}" do
     Given "an agent family visible to dev and plans, an orchestrator family open to every repo, and a repo-scoped build host of snappy"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent")
     write_runner(home, "actions-runner-orchestrator", scope: "d3mlabs", name: "box-orchestrator")
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "box")
@@ -1763,7 +1772,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a checkout demanding no role that no family admits is a ✗ naming how its build host is enrolled, counted in the posture" do
     Given
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "box")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: ["snappy"], status: "online") }
     status = build_status(ui: ui, home: home, registry: CannedRegistry.new(&responder), roles: {}, repo: "d3mlabs/dev")
@@ -1781,7 +1790,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "outside a checkout there is no invocation line" do
     Given
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "box")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: ["snappy"], status: "online") }
     status = build_status(ui: ui, home: home, registry: CannedRegistry.new(&responder))
@@ -1798,7 +1807,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "through a pipe the same facts print plain: glyphs as characters, the reach clauses under their indent, no markup" do
     Given
     out = StringIO.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-orchestrator", scope: "d3mlabs", name: "box-orchestrator")
     write_runner(home, "actions-runner-orchestrator-2", scope: "d3mlabs", name: "box-orchestrator-2")
     responder = ->(_scope, name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: ["ai-orchestrator"], status: name == "box-orchestrator" ? "online" : "offline") }
@@ -1833,7 +1842,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a runner dir with binaries and no enrollment that no family names is an orphan: red, sized, with the dir to delete and the --dir that re-enrolls it; a further slot's dir mid-register is not" do
     Given "an agent slot enrolled, its slot 2 downloading (binaries, no .runner yet), and a leftover dir of an older naming generation on the Mac"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "mac1-agent")
     write_download(home, "actions-runner-agent-2")
     leftover = write_download(home, "actions-runner-mac1-ai-ask")
@@ -1856,7 +1865,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a leftover under the runner user's home is sized as the runner user and deleted as it — #{what}" do
     Given "a Linux host whose runner user (this test's user, who owns the dirs it writes) holds a leftover in its home; the operator someone else"
     ui = RecordingUi.new
-    runner_home = Dir.mktmpdir
+    runner_home = Dir.mktmpdir(nil, @tmp)
     leftover = write_download(runner_home, "actions-runner-JPSFF-ai-ask")
     executor = CannedStatusExecutor.new(
       probe_results: { ["id", "-u", ME] => true, as_runner("true", user: ME) => reachable, as_runner("gh", "auth", "status", user: ME) => true },
@@ -1884,7 +1893,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "an orphan holding a file of another owner is deleted as root: the remedy says so, find as the owner having printed a path" do
     Given "a leftover of the operator's with a root-owned file under it (a job's _work on Linux)"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     leftover = write_download(home, "actions-runner-old")
     captures = {
       ["du", "-sk", leftover] => "#{3 * 1024 * 1024}\t#{leftover}\n",
@@ -1905,7 +1914,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a family id selects its frame alone: no host frame, no other family, the posture of what was shown" do
     Given "an agent family and an orchestrator family, status asked for the orchestrator's id"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     write_runner(home, "actions-runner-orchestrator", scope: "d3mlabs", name: "box-orchestrator", pool: "ai-orchestrator")
     responder = ->(_scope, name) { Dev::RunnerRegistry::Runner.new(id: name == "box-agent" ? 1 : 11, custom_labels: name == "box-agent" ? AGENT_LABELS : ["ai-orchestrator"], status: "online") }
@@ -1924,7 +1933,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a slot id titles the frame with the slot's id and shows that slot alone" do
     Given "three agent slots, status asked for slot 2"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     write_runner(home, "actions-runner-agent-2", scope: "d3mlabs", name: "box-agent-2", pool: "ai-flow")
     write_runner(home, "actions-runner-agent-3", scope: "d3mlabs", name: "box-agent-3", pool: "ai-flow")
@@ -1945,7 +1954,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a group prefix shows the group's own frame — its selection — then every family in the group" do
     Given "an agent family in ai-flow, which selects dev and plans"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online") }
     registry = CannedRegistry.new(group: CannedRegistry::AI_FLOW_GROUP, repos: ["d3mlabs/dev", "d3mlabs/plans"], groups: { "ai-flow" => CannedRegistry::AI_FLOW_GROUP }, &responder)
@@ -1962,7 +1971,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a group prefix's frame says what the group is — #{what}" do
     Given "an agent family in ai-flow; the group asked for is #{what}"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online") }
     registry = CannedRegistry.new(group: CannedRegistry::AI_FLOW_GROUP, groups: groups, &responder)
@@ -1985,7 +1994,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a selector nothing on this host answers to says so, naming the families here" do
     Given "an agent family alone"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online") }
     status = build_status(ui: ui, home: home, registry: CannedRegistry.new(group: CannedRegistry::AI_FLOW_GROUP, &responder))
@@ -2000,7 +2009,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a slot GitHub holds in Default while its role declares ai-flow reads under Default, red: declared elsewhere, the register places it" do
     Given "an agent slot whose record and GitHub both put it in Default"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online") }
     status = build_status(ui: ui, home: home, registry: CannedRegistry.new(&responder))
@@ -2019,7 +2028,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "--check reports no orphan: a dir nothing is enrolled in is no job's posture" do
     Given "a leftover and nothing enrolled"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_download(home, "actions-runner-old")
     status = build_status(ui: ui, home: home)
 
@@ -2116,9 +2125,9 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "on the Linux rule the runner → identity edge and the identity's rules are probed as the runner user — #{what}" do
     Given "an org agent slot, the agent user, and a host whose edge probe as the runner user answers #{edge}"
     out = StringIO.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
-    data_root = Dir.mktmpdir
+    data_root = Dir.mktmpdir(nil, @tmp)
     executor = CannedStatusExecutor.new(
       probe_results: {
         ["id", "-u", "runner"] => true, ["id", "-u", "ai-agent"] => true, as_runner("true") => true,
@@ -2154,11 +2163,11 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "when the operator cannot run as the runner user without a prompt, the edge is unknown — not missing — and the identity's rules are not read" do
     Given "an org agent slot and a runner user sudo -n refuses the operator for"
     out = StringIO.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "runner"] => true, ["id", "-u", "ai-agent"] => true, as_runner("true") => false })
     identity = Dev::JobIdentity::Linux.new(
-      ui: RecordingUi.new, user: "ai-agent", runner_user: "runner", executor: executor, data_root: Dir.mktmpdir, tap: nil, brew_executable: nil,
+      ui: RecordingUi.new, user: "ai-agent", runner_user: "runner", executor: executor, data_root: Dir.mktmpdir(nil, @tmp), tap: nil, brew_executable: nil,
       owner_of: ->(_path) { "runner" },
     )
     status = build_status(out: out, home: home, registry: CannedRegistry.new { |_s, _n| nil }, executor: executor, identity: identity,
@@ -2338,7 +2347,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "ai-agent"] => true })
     runner_user = host_identity("svc-runner")
     role = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], confinement: Dev::RunnerRole::Confinement::CONFINED).bind(repo: "d3mlabs/cellbound-3d", version: nil)
-    built = darwin_identity("ai-agent", executor, shared_root: Dir.mktmpdir, brew: nil, runner_user: "svc-runner")
+    built = darwin_identity("ai-agent", executor, shared_root: Dir.mktmpdir(nil, @tmp), brew: nil, runner_user: "svc-runner")
     status = build_status(ui: ui, executor: executor, host_identity: runner_user, roles: { "ue-farm" => role }, identity_factory: :default)
 
     When
@@ -2357,7 +2366,7 @@ class Dev::RunnerStatusTest < Minitest::Test
     ui = RecordingUi.new
     executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "ai-agent"] => true })
     role = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], confinement: Dev::RunnerRole::Confinement::CONFINED).bind(repo: "d3mlabs/cellbound-3d", version: nil)
-    built = darwin_identity("ai-agent", executor, shared_root: Dir.mktmpdir, brew: nil, runner_user: ME)
+    built = darwin_identity("ai-agent", executor, shared_root: Dir.mktmpdir(nil, @tmp), brew: nil, runner_user: ME)
     status = build_status(ui: ui, executor: executor, roles: { "ue-farm" => role }, identity_factory: :default, container_required: true)
 
     When
@@ -2371,7 +2380,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "without a host identity (a Mac) the host frame has no runner-user facts, and a slot is expected to run as the operator" do
     Given
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs/cellbound-3d", name: "mac-box")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 42, custom_labels: ["cellbound-3d"], status: "online") }
     status = build_status(ui: ui, home: home, registry: CannedRegistry.new(&responder))
@@ -2525,9 +2534,9 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "an agent family puts the agent host's facts in the host frame, and each slot's _work tree in its own line" do
     Given "an agent enrollment over an all-green host"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     runner_dir = write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs", name: "mac-box")
-    shared_root = Dir.mktmpdir
+    shared_root = Dir.mktmpdir(nil, @tmp)
     executor = CannedStatusExecutor.new(
       probe_results: ALL_GREEN_PROBES,
       capture_results: {
@@ -2576,9 +2585,9 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "inspects a Linux agent host through the Linux adapter: the same facts, the runner user as the grantor, no engine" do
     Given "an agent enrollment on an all-green Linux host, for a repo that pins an image"
     out = StringIO.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     runner_dir = write_runner(home, "actions-runner-x", scope: "d3mlabs", name: "box")
-    data_root = Dir.mktmpdir
+    data_root = Dir.mktmpdir(nil, @tmp)
     executor = CannedStatusExecutor.new(
       probe_results: { ["id", "-u", "ai-agent"] => true, ["sudo", "-n", "-u", "ai-agent", "true"] => true },
       capture_results: {
@@ -2625,10 +2634,10 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "inspects a Linux in-container host: the runner user's membership, the data root and the in-container fact; no user, no edge, no brew locks" do
     Given "a repo-scoped agent slot recorded with its job identity, on a Linux host with no ai-agent user, for a repo that pins an image"
     out = StringIO.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     runner_dir = write_runner(home, "actions-runner-agent", scope: "JPDuchesne/snappy", name: "box-agent")
     write_registration(runner_dir, checkout: "/home/jp/src/snappy", repo: "JPDuchesne/snappy", org: false, role: "agent", confined_as: "ai-agent")
-    data_root = Dir.mktmpdir
+    data_root = Dir.mktmpdir(nil, @tmp)
     executor = CannedStatusExecutor.new(
       probe_results: { ["id", "-u", "ai-agent"] => false },
       capture_results: {
@@ -2665,7 +2674,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "the agent's own sudo rules decide the brew edge fact — #{what}" do
     Given "an agent enrollment on a host where the agent's rules list #{what}"
     out = StringIO.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-x", scope: "d3mlabs", name: "box")
     executor = CannedStatusExecutor.new(
       probe_results: { ["sudo", "-n", "-u", "ai-agent", "true"] => true },
@@ -2694,7 +2703,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a refused runner → agent probe is the finding: one red line, no prompt, and the agent's rules are not read" do
     Given "an agent enrollment on a host whose drop-in grants the operator nothing"
     out = StringIO.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-x", scope: "d3mlabs", name: "box")
     executor = CannedStatusExecutor.new(probe_results: { ["sudo", "-n", "-u", "ai-agent", "true"] => false })
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online") }
@@ -2712,7 +2721,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "a brewless host reads the same no-brew-edge fact: the posture does not depend on the prefix" do
     Given "an agent enrollment on a brewless host"
     out = StringIO.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-x", scope: "d3mlabs", name: "box")
     executor = CannedStatusExecutor.new(probe_results: { ["sudo", "-n", "-u", "ai-agent", "true"] => true })
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online") }
@@ -2729,12 +2738,12 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "flags every missing agent host fact, the slot's _work tree among the slot's own" do
     Given "an agent enrollment over a cold host"
     out = StringIO.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-x", scope: "d3mlabs", name: "box")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online") }
     status = build_status(
       out: out, home: home, registry: CannedRegistry.new(group: CannedRegistry::AI_FLOW_GROUP, repos: ["d3mlabs/dev"], &responder),
-      shared_root: File.join(Dir.mktmpdir, "absent"),
+      shared_root: File.join(Dir.mktmpdir(nil, @tmp), "absent"),
       container_required: true,
     )
 
@@ -2749,7 +2758,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "the engine line appears only when the served repo builds in a container" do
     Given "an agent enrollment without a container"
     out = StringIO.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-x", scope: "d3mlabs", name: "box")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: AGENT_LABELS, status: "online") }
     status = build_status(out: out, home: home, registry: CannedRegistry.new(&responder), container_required: false)
@@ -2764,7 +2773,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "no agent host facts without an agent family" do
     Given
     out = StringIO.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-orchestrator", scope: "d3mlabs", name: "box-orchestrator")
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: ["ai-orchestrator"], status: "online") }
     status = build_status(out: out, home: home, registry: CannedRegistry.new(group: CannedRegistry::ORCHESTRATOR_GROUP, &responder))
@@ -2780,7 +2789,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "the agent host's facts are inspected when the agent user is on the host, with no agent family enrolled" do
     Given "an orchestrator-only host whose agent user exists (register converged it; the agent slots were retired)"
     out = StringIO.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-orchestrator", scope: "d3mlabs", name: "box-orchestrator")
     executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "ai-agent"] => true })
     responder = ->(_scope, _name) { Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: ["ai-orchestrator"], status: "online") }
@@ -2803,11 +2812,11 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "--check renders the host frame and the posture alone — no family frame — and never asks GitHub when every fact holds" do
     Given "a green Linux agent host with an org agent family and the orchestrator pool, and a registry that must not be asked"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     write_runner(home, "actions-runner-orchestrator", scope: "d3mlabs", name: "box-orchestrator", pool: "ai-orchestrator")
     registry = CannedRegistry.new { |_scope, name| raise "GitHub was asked about #{name}" }
-    data_root = Dir.mktmpdir
+    data_root = Dir.mktmpdir(nil, @tmp)
     executor = CannedStatusExecutor.new(
       probe_results: { ["id", "-u", "ai-agent"] => true, ["sudo", "-n", "-u", "ai-agent", "true"] => true },
       capture_results: {
@@ -2843,10 +2852,10 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "--check raises PostureDriftError once the ledger is printed, when a fact is red — the message sums the drift and points at the lines" do
     Given "an org agent family on a cold host"
     ui = RecordingUi.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     registry = CannedRegistry.new { |_scope, name| raise "GitHub was asked about #{name}" }
-    status = build_status(ui: ui, home: home, registry: registry, shared_root: File.join(Dir.mktmpdir, "absent"))
+    status = build_status(ui: ui, home: home, registry: registry, shared_root: File.join(Dir.mktmpdir(nil, @tmp), "absent"))
 
     When
     error = assert_raises(Dev::RunnerStatus::PostureDriftError) { status.check }
@@ -2880,7 +2889,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "--check inspects the agent host through the agent user when the only agent family is repo-scoped (its record names no pool)" do
     Given "a repo-scoped agent slot and the agent user on the host, the edge missing"
     out = StringIO.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs/cellbound-3d", name: "mac-agent")
     executor = CannedStatusExecutor.new(probe_results: { ["id", "-u", "ai-agent"] => true, ["sudo", "-n", "-u", "ai-agent", "true"] => false })
     registry = CannedRegistry.new { |_scope, name| raise "GitHub was asked about #{name}" }
@@ -2898,7 +2907,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   test "--check skips a build-host-only machine's agent facts: no agent family, no agent user" do
     Given
     out = StringIO.new
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "box")
     status = build_status(out: out, home: home, registry: CannedRegistry.new { |_scope, name| raise "GitHub was asked about #{name}" })
 
@@ -2995,7 +3004,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   private
 
   def existing_file
-    path = File.join(Dir.mktmpdir, "present")
+    path = File.join(Dir.mktmpdir(nil, @tmp), "present")
     File.write(path, "x")
     path
   end
@@ -3065,7 +3074,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   end
 
   # The host rule's user as status sees it: a name and a home.
-  def host_identity(name, home: Dir.mktmpdir, brew: nil, owner_of: ->(_path) { name })
+  def host_identity(name, home: Dir.mktmpdir(nil, @tmp), brew: nil, owner_of: ->(_path) { name })
     Dev::RunnerUser.new(name: name, home_of: ->(_user) { home }, brew: brew, path: HOST_PATH, owner_of: owner_of, ui: RecordingUi.new)
   end
 
@@ -3106,7 +3115,7 @@ class Dev::RunnerStatusTest < Minitest::Test
   def darwin_identity(user, executor, shared_root:, brew:, runner_user:)
     Dev::JobIdentity::Darwin.new(
       ui: RecordingUi.new, user: user, runner_user: runner_user, executor: executor, data_root: shared_root,
-      home_dev: File.join(Dir.mktmpdir, "absent"), launch_agents_dir: Dir.mktmpdir,
+      home_dev: File.join(Dir.mktmpdir(nil, @tmp), "absent"), launch_agents_dir: Dir.mktmpdir(nil, @tmp),
       brew_executable: brew, owner_of: ->(_path) { runner_user }, tap: nil,
     )
   end
@@ -3116,14 +3125,14 @@ class Dev::RunnerStatusTest < Minitest::Test
   # `identity:` is one adapter for every user (a Linux host's), else the
   # Mac's per user. The operator is the runner user on a Mac: the same name
   # by default, since every slot is expected to run as it.
-  def build_status(out: StringIO.new, ui: Dev::NoUi.new(out: out), home: Dir.mktmpdir, registry: CannedRegistry.new,
-                   executor: CannedStatusExecutor.new, shared_root: Dir.mktmpdir, brew: nil, runner_user: ME, identity: nil,
+  def build_status(out: StringIO.new, ui: Dev::NoUi.new(out: out), home: Dir.mktmpdir(nil, @tmp), registry: CannedRegistry.new,
+                   executor: CannedStatusExecutor.new, shared_root: Dir.mktmpdir(nil, @tmp), brew: nil, runner_user: ME, identity: nil,
                    identity_factory: ->(user) { identity || darwin_identity(user, executor, shared_root: shared_root, brew: brew, runner_user: runner_user) },
                    roles: AI_FLOW_ROLES, brewfile_path: nil,
                    container_required: false, host_identity: nil, pins: [], repo: nil, reach: nil, reach_factory: ->(_identity) { reach },
                    wsl_runner_host: nil, host: "mac1", host_os: "darwin", operator: runner_user, steps: RecordingSteps.new,
                    recorded_roles: Dev::RunnerStatus::NO_RECORDED_ROLES,
-                   host_records: Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets")),
+                   host_records: Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir(nil, @tmp), "fleets")),
                    operator_edge: nil)
     # :default leaves RunnerStatus's own factory in place.
     reach_wiring = reach_factory == :default ? {} : { reach_factory: reach_factory }

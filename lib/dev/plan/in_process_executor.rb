@@ -4,6 +4,7 @@
 require "fileutils"
 require "pathname"
 require "set"
+require "dev/plan/child_processes"
 require_relative "../lifecycle/git"
 require_relative "../ui"
 require_relative "build_record"
@@ -81,6 +82,13 @@ module Dev
       # How often a driver waiting on another driver's lock looks again,
       # and the longest a pass's line waits in its log before it is shown.
       POLL_INTERVAL = 2.0
+      # What waits the poll interval out.
+      Sleeper = T.type_alias { T.proc.params(seconds: Numeric).void }
+      DEFAULT_SLEEPER = T.let(->(seconds) { Kernel.sleep(seconds) }, Sleeper)
+      # What tells the time a wait's deadline is measured on.
+      Clock = T.type_alias { T.proc.returns(Float) }
+      # Monotonic seconds, immune to the wall clock moving under a long wait.
+      MONOTONIC_CLOCK = T.let(-> { Process.clock_gettime(Process::CLOCK_MONOTONIC).to_f }, Clock)
       # The dev a child runs as: this one, as every plan verb spawns it.
       OWN_DEV = ChildDev::OWN_DEV
       # The run URL's scheme for a run on this machine: `local:<dispatch id>`.
@@ -227,14 +235,17 @@ module Dev
       # @param dev [Array<String>] the dev command a child runs as; this dev's own by default
       # @param locks [NodeLocks] the per-node locks; this machine's, under the state home, by default
       # @param poll_interval [Float] seconds between looks at the logs and at another driver's lock
+      # @param children [ChildProcesses] how the passes' children are started, interrupted and reaped
+      # @param sleeper [Proc] what waits the poll interval out; `Kernel.sleep` by default
+      # @param clock [Proc] what tells the time a deadline is measured on; the monotonic clock by default
       sig do
         params(
           checkouts: Checkouts, ui: Dev::Ui, record: BuildRecord, jobs: T.nilable(Integer), dev: T::Array[String], locks: NodeLocks,
-          poll_interval: Float,
+          poll_interval: Float, children: ChildProcesses, sleeper: Sleeper, clock: Clock,
         ).void
       end
       def initialize(checkouts:, ui:, record:, jobs: nil, dev: OWN_DEV, locks: NodeLocks.new(dir: NodeLocks.default_dir(env: ENV.to_h)),
-        poll_interval: POLL_INTERVAL)
+        poll_interval: POLL_INTERVAL, children: ChildProcesses.new, sleeper: DEFAULT_SLEEPER, clock: MONOTONIC_CLOCK)
         super()
         @checkouts = checkouts
         @ui = ui
@@ -243,6 +254,9 @@ module Dev
         @dev = dev
         @locks = locks
         @poll_interval = poll_interval
+        @children = children
+        @sleeper = sleeper
+        @clock = clock
         @own = T.let({}, T::Hash[IssueRef, Job])
         @foreign = T.let({}, T::Hash[IssueRef, Pathname])
         # Every build dir on the machine, this record's siblings: where
@@ -344,7 +358,7 @@ module Dev
       def interrupt(job)
         return if job.exit_status
 
-        Process.kill("INT", T.must(job.pid))
+        @children.interrupt(T.must(job.pid))
       end
 
       # Block until the child exits, keeping how.
@@ -355,8 +369,7 @@ module Dev
       def reap(job)
         return if job.exit_status
 
-        _pid, status = Process.wait2(T.must(job.pid))
-        job.exit_status = status
+        job.exit_status = @children.wait(T.must(job.pid))
       end
 
       # Start every queued job — or, under a cap, as many as the cap leaves room for.
@@ -398,8 +411,7 @@ module Dev
         # (`NodeLocks.keep_inherited`).
         env = environment_of(job.dispatch).merge(NodeLocks::FD_ENV => job.lock.fileno.to_s)
         File.open(path, File::WRONLY | File::CREAT | File::TRUNC, 0o644) do |log|
-          options = { chdir: cwd_of(job.dispatch).to_s, [:out, :err] => log, job.lock => job.lock }
-          job.pid = T.unsafe(Process).spawn(env, *argv, **options)
+          job.pid = @children.spawn(env: env, argv: argv, chdir: cwd_of(job.dispatch), out: log, lock: job.lock)
         end
         job.output = File.open(path, "rb")
         @record.write_run(job.run_record)
@@ -426,7 +438,7 @@ module Dev
           remaining = deadline - monotonic_now
           return if remaining <= 0
 
-          sleep([@poll_interval, remaining].min)
+          @sleeper.call([@poll_interval, remaining].min)
           return if release_foreign
         end
       end
@@ -467,13 +479,13 @@ module Dev
         return if running.map { |job| read_some(job) }.any?
 
         look = [[@poll_interval, deadline - monotonic_now].min, 0.0].max
-        sleep(look) if look.positive?
+        @sleeper.call(look) if look.positive?
       end
 
-      # @return [Float] monotonic seconds, immune to the wall clock moving under a long wait
+      # @return [Float] the clock's seconds, the deadline's measure
       sig { returns(Float) }
       def monotonic_now
-        Process.clock_gettime(Process::CLOCK_MONOTONIC).to_f
+        @clock.call
       end
 
       # Read what the child has written to its log since the last read,
@@ -545,7 +557,7 @@ module Dev
       def exited?(job)
         return true if job.exit_status
 
-        _pid, status = Process.wait2(T.must(job.pid), Process::WNOHANG)
+        status = @children.exit_status(T.must(job.pid))
         job.exit_status = status
         !status.nil?
       end
@@ -659,7 +671,9 @@ module Dev
         node = dispatch.node
         return nil if node.nil?
 
-        NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: cwd_of(dispatch))).worktree_path(node.number)
+        checkout = @checkouts.checkout(node.owner_repo) ||
+          raise(NoCheckoutError, "#{node.owner_repo} has no checkout on this machine — `dev clone #{node.owner_repo}` first")
+        checkout.worktree_path(node.number)
       end
 
       # @param ref [IssueRef]

@@ -6,6 +6,7 @@ require "dev/linux_engine_provisioner"
 require "stringio"
 require "tmpdir"
 require "fileutils"
+require "support/recorded_installs"
 
 # Records every invocation; systemctl, docker, id, dpkg, and sudo are true
 # boundaries. The machine it describes: whether dockerd is active, which
@@ -13,6 +14,8 @@ require "fileutils"
 # any) fails. Whether docker and its buildx plugin are installed is the
 # filesystem's to say (see `install`), never a docker spawn's.
 class RecordedLinuxExecutor
+  include RecordedInstalls
+
   attr_reader :runs
 
   def initialize(dockerd_active: true, groups: %w[jpduchesne docker], containers: [], arch: "amd64", failing: nil)
@@ -26,6 +29,7 @@ class RecordedLinuxExecutor
 
   def run(*cmd)
     @runs << cmd
+    record_install(cmd)
     @failing.nil? || !cmd.join(" ").include?(@failing)
   end
 
@@ -234,7 +238,7 @@ class Dev::LinuxEngineProvisionerTest < Minitest::Test
       %w[sudo usermod -aG docker jpduchesne],
     ]
     executor.sudo_runs[4].values_at(0, 1, 2, 3, 5) == %w[sudo install -m 0644 /etc/apt/sources.list.d/docker.list]
-    File.read(executor.sudo_runs[4][4]) ==
+    executor.installed.fetch("/etc/apt/sources.list.d/docker.list") ==
       "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu resolute stable\n"
     executor.sudo_runs.size == 9
     error.message.include?("docker group")
@@ -278,7 +282,7 @@ class Dev::LinuxEngineProvisionerTest < Minitest::Test
     executor.sudo_runs.size == 2
     executor.sudo_runs.first == %w[sudo -v]
     executor.sudo_runs.last.values_at(0, 1, 2, 3, 5) == ["sudo", "install", "-m", "0644", File.join(@dir, "wsl.conf")]
-    File.read(executor.sudo_runs.last[4]) == staged
+    executor.installed.fetch(File.join(@dir, "wsl.conf")) == staged
     error.message.include?("wsl --shutdown")
 
     Cleanup

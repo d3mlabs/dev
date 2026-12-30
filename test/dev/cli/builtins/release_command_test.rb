@@ -32,13 +32,14 @@ require "support/release_forge_gh"
 require "time"
 require "tmpdir"
 
-# The verb end to end through the LifecycleExecutor: a real checkout with
-# a bare origin (the cut pushes to it), a real build script, a real store
-# in a temp data root and dev's own packagers under a real PackageCommand,
-# run per build by a real ReleaseBuildCommand (the unit). The forge is the
-# one boundary scripted — a ReleaseForgeGh that keeps what each unit
-# uploads and lists it back, since the cut reads each build's fact from
-# the forge, not from the store.
+# The verb over its roles: the cut is a mock whose steps are each test's
+# interactions; the unit's runs go to a scripted executor that leaves on
+# the forge what a host's run would (the archive, its fact — or nothing,
+# or a stale fact); the forge is a ReleaseForgeGh that keeps what is
+# uploaded and lists it back. No checkout on disk: VERSION is a file the
+# verb reads. Two tests run the whole thing end to end — a real checkout
+# with a bare origin, the real cut, the real unit packaging with a real
+# build script into a real store.
 transform!(RSpock::AST::Transformation)
 class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
   include LifecycleFixtures
@@ -49,6 +50,12 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
   NOW = Time.utc(2026, 11, 6, 12, 30, 0)
   URL = "https://github.com/d3mlabs/cellbound-3d/releases/tag/v1.2.0"
   FACTS_PATH = "repos/{owner}/{repo}/releases/tags/v1.2.0"
+  # The checkout's HEAD, as the mocked cut reports it.
+  SHA = "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432"
+  SHORT = SHA[0, 12]
+  TAG = Dev::Lifecycle::ReleaseTag.new("1.2.0")
+  CLIENT = "cellbound-3d-linux64-release"
+  SERVER = "cellbound-3d-server-linux64"
 
   # The repo has no enrolled runner online.
   class NoneEnrolled < Dev::EnrolledRunnerLookup
@@ -57,16 +64,19 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     end
   end
 
-  # Stands in for the unit run elsewhere: instead of packaging, it leaves
-  # on the forge whatever the test says a host left — nothing, a stale
-  # fact — so the cut's read-back is exercised on its own.
+  # Stands in for the unit run elsewhere: each run is recorded, and
+  # leaves on the forge whatever the test says a host left.
   class LeavingExecutor < Dev::Cli::LifecycleExecutor
+    attr_reader :runs
+
     def initialize(&leave)
       super()
+      @runs = []
       @leave = leave
     end
 
     def execute(verb, args:, context:)
+      @runs << args.positionals
       @leave.call(args)
     end
   end
@@ -74,27 +84,12 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
   def setup
     @root = Pathname(Dir.mktmpdir("release-command-"))
     @project = @root / "project"
-    @origin = @root / "origin.git"
     @project.mkpath
-    (@project / "build.sh").write(<<~SH)
-      #!/bin/sh
-      set -eu
-      echo "$DEV_TARGET ${DEV_PLATFORM:-} ${DEV_CONFIG:-}" > "$DEV_STAGE/built.txt"
-      echo "$DEV_TARGET" >> "#{@root}/build-runs"
-    SH
     (@project / "VERSION").write("1.1.0\n")
-    Open3.capture2e("git", "init", "-q", "--bare", @origin.to_s)
-    git("init", "-q", "-b", "main")
-    # The cut's own bump commit runs through Dev::Lifecycle::Git, which carries no identity
-    # of its own — the repo must hold one, since CI runners have no global git identity.
-    git("config", "user.name", "t")
-    git("config", "user.email", "t@t")
-    git("add", ".")
-    commit("one")
-    git("remote", "add", "origin", @origin.to_s)
-    git("push", "-q", "-u", "origin", "main")
     @out = StringIO.new
     @gh = ReleaseForgeGh.new(root: @project)
+    @cut = typed_mock(Dev::Lifecycle::ReleaseCut)
+    @unit = releasing_unit
   end
 
   def teardown
@@ -102,32 +97,44 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     super
   end
 
-  def git(*args)
-    out, status = Open3.capture2e("git", "-C", @project.to_s, "-c", "user.name=t", "-c", "user.email=t@t", *args)
-    raise "git #{args.join(" ")} failed: #{out}" unless status.success?
+  # --- the cut's answers ---------------------------------------------------
 
-    out
+  def bump(from, to)
+    Dev::Lifecycle::ReleaseCut::VersionBump.new(from:, to:)
   end
 
-  def commit(message)
-    git("commit", "-q", "--allow-empty", "-m", message)
+  # A plan as the cut reads one: a fresh cut of the patch from main, in
+  # sync with origin, unless the test says otherwise.
+  def plan(tag: TAG, bump: bump("1.1.0", tag.version), resuming: false, previous: nil, commits: [], ahead: 0, behind: 0)
+    Dev::Lifecycle::ReleaseCut::Plan.new(
+      tag:, branch: "main", sha: SHA, resuming:, bump:, previous:, commits:,
+      drift: Dev::Lifecycle::ReleaseCut::Drift.new(upstream: "origin/main", ahead:, behind:),
+    )
   end
 
-  def head
-    git("rev-parse", "HEAD").strip
+  # --- the unit's runs -----------------------------------------------------
+
+  # A unit that releases: the archive uploaded, its fact recorded from a
+  # clean tree at the tag — as a host's run leaves the forge.
+  def releasing_unit
+    LeavingExecutor.new do |args|
+      version, name = args.positionals
+      leave_released(Dev::Lifecycle::ReleaseTag.new(version), name, build_id: "#{version}+#{SHORT}")
+    end
   end
 
-  def short_head
-    head[0, 12]
+  def leave_released(tag, name, build_id:)
+    asset = "#{name}-#{tag.version}.zip"
+    archive = @root / "left" / asset
+    archive.dirname.mkpath
+    archive.write("zip of #{name}")
+    releases.upload(tag, [archive])
+    facts.record(tag, Dev::Lifecycle::Manifest::Release::Archive.new(
+      target: build(name), name: asset, sha256: Digest::SHA256.hexdigest(archive.read), build_id: Dev::Lifecycle::BuildId.new(build_id),
+    ))
   end
 
-  def build_runs
-    (@root / "build-runs").file? ? (@root / "build-runs").readlines(chomp: true) : []
-  end
-
-  def origin_refs
-    Open3.capture2("git", "-C", @origin.to_s, "for-each-ref", "--format=%(refname)").first.lines(chomp: true).sort
-  end
+  # --- the targets, the roles ----------------------------------------------
 
   def client
     Dev::Lifecycle::TargetDeclaration.new(
@@ -152,7 +159,7 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
   end
 
   def release_builds
-    Dev::Lifecycle::ReleaseTargets.new(targets: [build("cellbound-3d-linux64-release"), build("cellbound-3d-server-linux64")])
+    Dev::Lifecycle::ReleaseTargets.new(targets: [build(CLIENT), build(SERVER)])
   end
 
   def store
@@ -216,10 +223,9 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     )
   end
 
-  def command(release: release_builds, designates_latest: true, executor: Dev::Cli::LifecycleExecutor.new)
+  def command(release: release_builds, designates_latest: true, executor: @unit, cut: @cut)
     Dev::Cli::Builtins::ReleaseCommand.new(
-      release:, cut: Dev::Lifecycle::ReleaseCut.new(git: Dev::Lifecycle::Git.new(root: @project)), unit: unit(release:),
-      releases:, facts:, listing:, designates_latest:, executor:,
+      release:, cut:, unit: unit(release:), releases:, facts:, listing:, designates_latest:, executor:,
     )
   end
 
@@ -232,6 +238,8 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     words = [*words, "--yes"] if confirm
     Dev::Cli::LifecycleExecutor.new.execute(verb, args: parsed_args(verb, words), context: context(ui:))
   end
+
+  # --- the forge -----------------------------------------------------------
 
   def forge_has_no_release
     @gh.refuses(["release", "view"], with: "release not found")
@@ -284,9 +292,10 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     end
   end
 
-  # One unit as it leaves the forge: the release found (the guard), no
-  # fact of its own yet, the archive uploaded, the fact recorded.
-  UNIT = ["find", "assets", "upload %s-1.2.0.zip", "upload %s-1.2.0.release.json"].freeze
+  # One unit as it leaves the forge: the archive uploaded, the fact
+  # recorded. The real unit's guard precedes these with its lookup of
+  # the release and of its own fact (`find`, `assets`).
+  UNIT = ["upload %s-1.2.0.zip", "upload %s-1.2.0.release.json"].freeze
   # The publish: the release's assets, each build's fact read back,
   # release.json composed and uploaded, the draft published, the facts read.
   PUBLISH = ["assets", "assets", "download", "assets", "download", "upload release.json", "publish", "facts"].freeze
@@ -314,15 +323,65 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     @gh.calls.find { |call| call.argv.first(2) == ["release", verb] }
   end
 
-  test "a fresh cut: bumps VERSION, tags, pushes, drafts the release, runs the unit per release target — packaged at the tag, uploaded from there — and publishes from their facts" do
-    Given
+  # --- the real checkout, for the two end-to-end tests ---------------------
+
+  # The project as a checkout with a bare origin and a build script: the
+  # cut's own bump commit runs through Dev::Lifecycle::Git, which carries
+  # no identity of its own, so the repo holds one (CI runners have no
+  # global git identity).
+  def real_checkout
+    @origin = @root / "origin.git"
+    (@project / "build.sh").write(<<~SH)
+      #!/bin/sh
+      set -eu
+      echo "$DEV_TARGET ${DEV_PLATFORM:-} ${DEV_CONFIG:-}" > "$DEV_STAGE/built.txt"
+      echo "$DEV_TARGET" >> "#{@root}/build-runs"
+    SH
+    Open3.capture2e("git", "init", "-q", "--bare", @origin.to_s)
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "t")
+    git("config", "user.email", "t@t")
+    git("add", ".")
+    git("commit", "-q", "-m", "one")
+    git("remote", "add", "origin", @origin.to_s)
+    git("push", "-q", "-u", "origin", "main")
+  end
+
+  # The verb over the real cut and the real unit.
+  def real_command
+    command(cut: Dev::Lifecycle::ReleaseCut.new(git: Dev::Lifecycle::Git.new(root: @project)), executor: Dev::Cli::LifecycleExecutor.new)
+  end
+
+  def git(*args)
+    out, status = Open3.capture2e("git", "-C", @project.to_s, "-c", "user.name=t", "-c", "user.email=t@t", *args)
+    raise "git #{args.join(" ")} failed: #{out}" unless status.success?
+
+    out
+  end
+
+  def head
+    git("rev-parse", "HEAD").strip
+  end
+
+  def build_runs
+    (@root / "build-runs").file? ? (@root / "build-runs").readlines(chomp: true) : []
+  end
+
+  def origin_refs
+    Open3.capture2("git", "-C", @origin.to_s, "for-each-ref", "--format=%(refname)").first.lines(chomp: true).sort
+  end
+
+  test "end to end, a fresh cut: bumps VERSION, tags, pushes, drafts the release, runs the unit per release target — packaged at the tag, uploaded from there — and publishes from their facts" do
+    Given "a checkout with its origin, and the forge of a fresh cut"
+    real_checkout
     forge_for_fresh_cut
     base = head
 
     When
-    execute(command, "1.2.0")
+    execute(real_command, "1.2.0")
 
     Then "the bump commit is HEAD, tagged, both on origin"
+    short_head = head[0, 12]
     (@project / "VERSION").read == "1.2.0\n"
     git("log", "-1", "--format=%s").strip == "Bump version to 1.2.0"
     git("rev-parse", "v1.2.0^{commit}").strip == head
@@ -330,14 +389,14 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
 
     # both builds ran and their artifacts are the tag's, stamped with the bumped version
     build_runs == ["cellbound-3d", "cellbound-3d-server"]
-    store.artifact(build("cellbound-3d-linux64-release")).manifest.build_id == Dev::Lifecycle::BuildId.new("1.2.0+#{short_head}")
-    store.artifact(build("cellbound-3d-server-linux64")).manifest.build_id == Dev::Lifecycle::BuildId.new("1.2.0+#{short_head}")
+    store.artifact(build(CLIENT)).manifest.build_id == Dev::Lifecycle::BuildId.new("1.2.0+#{short_head}")
+    store.artifact(build(SERVER)).manifest.build_id == Dev::Lifecycle::BuildId.new("1.2.0+#{short_head}")
 
     # the forge: asked for the release, given a draft with the notes; then each unit — the guard's lookup,
     # its fact looked for, the archive and the fact uploaded; then the publish, release.json composed from
     # the facts before the draft is published so the asset list a repository with immutable releases
     # freezes is the complete one (dev#679)
-    forge_log == ["find", "create", *unit_log("cellbound-3d-linux64-release"), *unit_log("cellbound-3d-server-linux64"), *PUBLISH]
+    forge_log == ["find", "create", "find", "assets", *unit_log(CLIENT), "find", "assets", *unit_log(SERVER), *PUBLISH]
     gh_call("create").argv.include?("--verify-tag")
     gh_call("create").argv.include?("--draft")
     gh_call("create").stdin == "Release v1.2.0."
@@ -346,26 +405,25 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
 
     # the release's assets are the store's bytes, each build's fact beside its archive; release.json names the
     # tag, its commit and each archive with its build id, as the facts said
-    @gh.attached("v1.2.0").keys.sort == ["cellbound-3d-linux64-release-1.2.0.release.json", "cellbound-3d-linux64-release-1.2.0.zip",
-                                         "cellbound-3d-server-linux64-1.2.0.release.json", "cellbound-3d-server-linux64-1.2.0.zip", "release.json"]
-    @gh.attached("v1.2.0").fetch("cellbound-3d-linux64-release-1.2.0.zip") == store.artifact(build("cellbound-3d-linux64-release")).archive.binread
+    @gh.attached("v1.2.0").keys.sort == ["#{CLIENT}-1.2.0.release.json", "#{CLIENT}-1.2.0.zip", "#{SERVER}-1.2.0.release.json", "#{SERVER}-1.2.0.zip", "release.json"]
+    @gh.attached("v1.2.0").fetch("#{CLIENT}-1.2.0.zip") == store.artifact(build(CLIENT)).archive.binread
     manifest = release_on_forge("v1.2.0")
-    fact_on_forge("v1.2.0", "cellbound-3d-linux64-release").archive.to_json_hash == manifest.archives.first.to_json_hash
-    fact_on_forge("v1.2.0", "cellbound-3d-server-linux64").tag == "v1.2.0"
+    fact_on_forge("v1.2.0", CLIENT).archive.to_json_hash == manifest.archives.first.to_json_hash
+    fact_on_forge("v1.2.0", SERVER).tag == "v1.2.0"
     # every build packaged here, so the store's .releases/v1.2.0/ holds the release as the forge does (dev#751): the
     # archives hard-linked to the slots' (one inode), the facts and the final release.json beside them
-    released = store.release_dir(Dev::Lifecycle::ReleaseTag.new("1.2.0"))
+    released = store.release_dir(TAG)
     released.children.map { |file| file.basename.to_s }.sort == @gh.attached("v1.2.0").keys.sort
-    (released / "cellbound-3d-linux64-release-1.2.0.zip").stat.ino == store.artifact(build("cellbound-3d-linux64-release")).archive.stat.ino
+    (released / "#{CLIENT}-1.2.0.zip").stat.ino == store.artifact(build(CLIENT)).archive.stat.ino
     Dev::Lifecycle::Manifest::Release.read(released, targets: targets) == manifest
     manifest.tag == "v1.2.0"
     manifest.sha == head
     manifest.archives.map(&:to_json_hash) == [
-      { "build" => "cellbound-3d-linux64-release", "name" => "cellbound-3d-linux64-release-1.2.0.zip",
-        "sha256" => Digest::SHA256.hexdigest(@gh.attached("v1.2.0").fetch("cellbound-3d-linux64-release-1.2.0.zip")), "build_id" => "1.2.0+#{short_head}",
+      { "build" => CLIENT, "name" => "#{CLIENT}-1.2.0.zip",
+        "sha256" => Digest::SHA256.hexdigest(@gh.attached("v1.2.0").fetch("#{CLIENT}-1.2.0.zip")), "build_id" => "1.2.0+#{short_head}",
         "exports" => [] },
-      { "build" => "cellbound-3d-server-linux64", "name" => "cellbound-3d-server-linux64-1.2.0.zip",
-        "sha256" => Digest::SHA256.hexdigest(@gh.attached("v1.2.0").fetch("cellbound-3d-server-linux64-1.2.0.zip")), "build_id" => "1.2.0+#{short_head}",
+      { "build" => SERVER, "name" => "#{SERVER}-1.2.0.zip",
+        "sha256" => Digest::SHA256.hexdigest(@gh.attached("v1.2.0").fetch("#{SERVER}-1.2.0.zip")), "build_id" => "1.2.0+#{short_head}",
         "exports" => [] },
     ]
 
@@ -380,90 +438,31 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
         2. Tag v1.2.0
         3. Push main + tag v1.2.0 to origin
         4. Create GitHub release v1.2.0 as a draft
-        5. Release cellbound-3d-linux64-release, cellbound-3d-server-linux64 at the tag, each from the host that packages it
+        5. Release #{CLIENT}, #{SERVER} at the tag, each from the host that packages it
         6. Publish GitHub release v1.2.0 with release.json
     OUT
     @out.string.include?("Cutting v1.2.0\n✓ Bumping VERSION 1.1.0 → 1.2.0\n✓ Tagging v1.2.0\n✓ Pushing main + tag v1.2.0 to origin\n" \
-      "✓ Creating GitHub release v1.2.0\nReleasing cellbound-3d-linux64-release onto v1.2.0\npackaged cellbound-3d-linux64-release → ")
-    @out.string.include?("released cellbound-3d-linux64-release-1.2.0.zip → v1.2.0's release (1.2.0+#{short_head})\n" \
-      "✓ Releasing cellbound-3d-linux64-release onto v1.2.0\nReleasing cellbound-3d-server-linux64 onto v1.2.0\n")
-    @out.string.include?("✓ Releasing cellbound-3d-server-linux64 onto v1.2.0\nPublishing v1.2.0\n" \
+      "✓ Creating GitHub release v1.2.0\nReleasing #{CLIENT} onto v1.2.0\npackaged #{CLIENT} → ")
+    @out.string.include?("released #{CLIENT}-1.2.0.zip → v1.2.0's release (1.2.0+#{short_head})\n" \
+      "✓ Releasing #{CLIENT} onto v1.2.0\nReleasing #{SERVER} onto v1.2.0\n")
+    @out.string.include?("✓ Releasing #{SERVER} onto v1.2.0\nPublishing v1.2.0\n" \
       "✓ Reading each build's fact from v1.2.0's release\n✓ Writing release.json\n✓ Publishing GitHub release v1.2.0\n")
     @out.string.lines.last(4).join == <<~OUT
       ✓ v1.2.0 released! (#{short_head}, from main) → #{URL}
-        cellbound-3d-linux64-release-1.2.0.zip (1.2.0+#{short_head})
-        cellbound-3d-server-linux64-1.2.0.zip (1.2.0+#{short_head})
+        #{CLIENT}-1.2.0.zip (1.2.0+#{short_head})
+        #{SERVER}-1.2.0.zip (1.2.0+#{short_head})
       Nothing deployed — ship it: dev deploy <channel> --release 1.2.0
     OUT
     !@out.string.include?("mutable")
   end
 
-  test "a project with a gh channel cuts its release as not latest — `deploy gh` designates it — and the plan says so (dev#655)" do
-    Given
-    forge_for_fresh_cut
-
-    When
-    execute(command(designates_latest: false), "1.2.0")
-
-    Then "the designation is withheld where the release is published — the draft's publish — not at its creation"
-    gh_call("edit").argv == ["release", "edit", "v1.2.0", "--draft=false", "--latest=false"]
-    @out.string.include?("  6. Publish GitHub release v1.2.0 with release.json (not latest: `deploy gh` designates it)\n")
-    @out.string.lines.last == "Nothing deployed — ship it: dev deploy <channel> --release 1.2.0\n"
-  end
-
-  test "a release the forge reports mutable is warned about, naming the repository setting, before the deploy hint: no head may point at it (dev#655)" do
-    Given
-    forge_for_fresh_cut(immutable: false)
-
-    When
-    execute(command, "1.2.0")
-
-    Then "released all the same; the warning is the epilogue's last line but the hint"
-    origin_refs == ["refs/heads/main", "refs/tags/v1.2.0"]
-    @out.string.lines.last(2).join == <<~OUT
-      #{CLI::UI::Glyph::WARNING.char} v1.2.0's release is mutable: its tag and assets can still change, so no head may point at it — enable immutable releases on the repository (#{Dev::Lifecycle::GithubReleases::IMMUTABLE_RELEASES_SETTING}) before the next release
-      Nothing deployed — ship it: dev deploy <channel> --release 1.2.0
-    OUT
-  end
-
-  test "a retry after the forge refused the draft resumes the cut: nothing re-cut, nothing was packaged before the draft, the release goes on from there" do
-    Given "a first run that cut and pushed, then lost the forge on the draft"
-    forge_has_no_release
-    @gh.refuses(["release", "create"], with: "HTTP 502")
-    begin
-      execute(command, "1.2.0")
-    rescue Dev::Lifecycle::GithubReleases::ApiError
-      nil
-    end
-    tagged = head
-    runs_before = build_runs
-    @out.truncate(0)
-    @out.rewind
-    @gh.calls.clear
-    forge_for_fresh_cut
-
-    When
-    execute(command, "1.2.0")
-
-    Then "HEAD is the one cut; the builds packaged at it now; the draft created, released onto, published"
-    runs_before.empty?
-    head == tagged
-    git("log", "--oneline").lines.size == 2
-    build_runs == ["cellbound-3d", "cellbound-3d-server"]
-    forge_log.first(2) == ["find", "create"]
-    forge_log.last(2) == ["publish", "facts"]
-    @out.string.lines.first(2).join == "Resuming v1.2.0\nBase: main @ #{tagged[0, 12]} — HEAD already tagged, nothing to cut (in sync with origin/main)\n"
-    @out.string.include?("  1. Push main + tag v1.2.0 to origin\n  2. Create GitHub release v1.2.0 as a draft\n")
-    !@out.string.include?("Bumping")
-    @out.string.include?("✓ v1.2.0 released! (#{tagged[0, 12]}, from main) → #{URL}\n")
-  end
-
-  test "a bare retry after the cut landed resumes that cut, never the next patch: VERSION already reads the cut and its tag is on HEAD — #{what} (dev#901)" do
+  test "end to end, a bare retry after the cut landed resumes that cut, never the next patch: VERSION already reads the cut and its tag is on HEAD — #{what} (dev#901)" do
     Given "a first run that cut and pushed 1.2.0, then lost the forge on the draft"
+    real_checkout
     forge_has_no_release
     @gh.refuses(["release", "create"], with: "HTTP 502")
     begin
-      execute(command, "1.2.0")
+      execute(real_command, "1.2.0")
     rescue Dev::Lifecycle::GithubReleases::ApiError
       nil
     end
@@ -474,7 +473,7 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     forge_for_fresh_cut
 
     When
-    execute(command, *words)
+    execute(real_command, *words)
 
     Then "the plan resumes v1.2.0; no 1.2.1 is cut; the release goes on from the draft"
     @out.string.lines.first == "Resuming v1.2.0\n"
@@ -490,89 +489,210 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     "patch"   | ["patch"]
   end
 
+  test "a fresh cut is the cut's three steps in order, the draft, one unit per release target, the publish from their facts" do
+    Given
+    forge_for_fresh_cut
+    fresh = plan
+
+    When
+    execute(command, "1.2.0")
+
+    Then "the cut: planned, bumped, tagged, pushed — each once"
+    1 * @cut.plan(TAG) >> fresh
+    1 * @cut.bump!(fresh)
+    1 * @cut.tag!(fresh)
+    1 * @cut.push!(fresh)
+    _ * @cut.sha(TAG) >> SHA
+
+    # the draft created with the notes; both units dispatched at the tag; the publish composed from their facts, then
+    # the draft published — last, so the asset list a repository with immutable releases freezes is complete (dev#679)
+    @unit.runs == [["1.2.0", CLIENT], ["1.2.0", SERVER]]
+    forge_log == ["find", "create", *unit_log(CLIENT), *unit_log(SERVER), *PUBLISH]
+    gh_call("create").argv.include?("--verify-tag")
+    gh_call("create").argv.include?("--draft")
+    gh_call("create").stdin == "Release v1.2.0."
+    gh_call("edit").argv == ["release", "edit", "v1.2.0", "--draft=false"]
+    manifest = release_on_forge("v1.2.0")
+    manifest.sha == SHA
+    manifest.archives.map(&:name) == ["#{CLIENT}-1.2.0.zip", "#{SERVER}-1.2.0.zip"]
+    manifest.archives.map(&:build_id).uniq == [Dev::Lifecycle::BuildId.new("1.2.0+#{SHORT}")]
+
+    # the UI (dev#514): the plan frame with the base line, then the cut's steps, the publish's, the epilogue
+    @out.string.lines.first(11).join == <<~OUT
+      Release: 1.1.0 → 1.2.0
+      Base: main @ #{SHORT} — first release, no previous tag (in sync with origin/main)
+      Notes:
+        Release v1.2.0.
+      Steps:
+        1. Bump VERSION 1.1.0 → 1.2.0
+        2. Tag v1.2.0
+        3. Push main + tag v1.2.0 to origin
+        4. Create GitHub release v1.2.0 as a draft
+        5. Release #{CLIENT}, #{SERVER} at the tag, each from the host that packages it
+        6. Publish GitHub release v1.2.0 with release.json
+    OUT
+    @out.string.include?("Cutting v1.2.0\n✓ Bumping VERSION 1.1.0 → 1.2.0\n✓ Tagging v1.2.0\n✓ Pushing main + tag v1.2.0 to origin\n" \
+      "✓ Creating GitHub release v1.2.0\nReleasing #{CLIENT} onto v1.2.0\n✓ Releasing #{CLIENT} onto v1.2.0\n" \
+      "Releasing #{SERVER} onto v1.2.0\n✓ Releasing #{SERVER} onto v1.2.0\nPublishing v1.2.0\n" \
+      "✓ Reading each build's fact from v1.2.0's release\n✓ Writing release.json\n✓ Publishing GitHub release v1.2.0\n")
+    @out.string.lines.last(4).join == <<~OUT
+      ✓ v1.2.0 released! (#{SHORT}, from main) → #{URL}
+        #{CLIENT}-1.2.0.zip (1.2.0+#{SHORT})
+        #{SERVER}-1.2.0.zip (1.2.0+#{SHORT})
+      Nothing deployed — ship it: dev deploy <channel> --release 1.2.0
+    OUT
+    !@out.string.include?("mutable")
+  end
+
+  test "a project with a gh channel cuts its release as not latest — `deploy gh` designates it — and the plan says so (dev#655)" do
+    Given
+    forge_for_fresh_cut
+    fresh = plan
+
+    When
+    execute(command(designates_latest: false), "1.2.0")
+
+    Then "the designation is withheld where the release is published — the draft's publish — not at its creation"
+    1 * @cut.plan(TAG) >> fresh
+    1 * @cut.bump!(fresh)
+    1 * @cut.tag!(fresh)
+    1 * @cut.push!(fresh)
+    _ * @cut.sha(TAG) >> SHA
+    gh_call("edit").argv == ["release", "edit", "v1.2.0", "--draft=false", "--latest=false"]
+    @out.string.include?("  6. Publish GitHub release v1.2.0 with release.json (not latest: `deploy gh` designates it)\n")
+    @out.string.lines.last == "Nothing deployed — ship it: dev deploy <channel> --release 1.2.0\n"
+  end
+
+  test "a release the forge reports mutable is warned about, naming the repository setting, before the deploy hint: no head may point at it (dev#655)" do
+    Given
+    forge_for_fresh_cut(immutable: false)
+    fresh = plan
+
+    When
+    execute(command, "1.2.0")
+
+    Then "released all the same; the warning is the epilogue's last line but the hint"
+    1 * @cut.plan(TAG) >> fresh
+    1 * @cut.bump!(fresh)
+    1 * @cut.tag!(fresh)
+    1 * @cut.push!(fresh)
+    _ * @cut.sha(TAG) >> SHA
+    gh_call("edit").argv == ["release", "edit", "v1.2.0", "--draft=false"]
+    @out.string.lines.last(2).join == <<~OUT
+      #{CLI::UI::Glyph::WARNING.char} v1.2.0's release is mutable: its tag and assets can still change, so no head may point at it — enable immutable releases on the repository (#{Dev::Lifecycle::GithubReleases::IMMUTABLE_RELEASES_SETTING}) before the next release
+      Nothing deployed — ship it: dev deploy <channel> --release 1.2.0
+    OUT
+  end
+
+  test "a retry after the forge refused the draft resumes the cut: nothing re-cut, nothing was packaged before the draft, the release goes on from there" do
+    Given "the cut landed and pushed; the forge holds no release"
+    forge_for_fresh_cut
+    landed = plan(resuming: true, bump: nil)
+
+    When
+    execute(command, "1.2.0")
+
+    Then "the push replayed, nothing bumped or tagged; the draft created, released onto, published"
+    1 * @cut.plan(TAG) >> landed
+    0 * @cut.bump!
+    0 * @cut.tag!
+    1 * @cut.push!(landed)
+    _ * @cut.sha(TAG) >> SHA
+    @unit.runs == [["1.2.0", CLIENT], ["1.2.0", SERVER]]
+    forge_log.first(2) == ["find", "create"]
+    forge_log.last(2) == ["publish", "facts"]
+    @out.string.lines.first(2).join == "Resuming v1.2.0\nBase: main @ #{SHORT} — HEAD already tagged, nothing to cut (in sync with origin/main)\n"
+    @out.string.include?("  1. Push main + tag v1.2.0 to origin\n  2. Create GitHub release v1.2.0 as a draft\n")
+    !@out.string.include?("Bumping")
+    @out.string.include?("✓ v1.2.0 released! (#{SHORT}, from main) → #{URL}\n")
+  end
+
+  test "a bare retry asks the cut whether the version in source is cut on HEAD: when it is, that cut is resumed, never the next patch — #{what} (dev#901)" do
+    Given "VERSION reads the cut, its tag on HEAD, the forge holding no release"
+    (@project / "VERSION").write("1.2.0\n")
+    forge_for_fresh_cut
+    landed = plan(resuming: true, bump: nil)
+
+    When
+    execute(command, *words)
+
+    Then
+    1 * @cut.cut_at_head?(TAG) >> true
+    1 * @cut.plan(TAG) >> landed
+    0 * @cut.bump!
+    0 * @cut.tag!
+    1 * @cut.push!(landed)
+    _ * @cut.sha(TAG) >> SHA
+    @out.string.lines.first == "Resuming v1.2.0\n"
+    gh_call("create").argv.first(3) == ["release", "create", "v1.2.0"]
+    @out.string.include?("✓ v1.2.0 released! (#{SHORT}, from main) → #{URL}\n")
+
+    Where
+    what      | words
+    "no word" | []
+    "patch"   | ["patch"]
+  end
+
   test "a retry that finds the draft a failed run left releases onto it — the build already on is read, not dispatched: not rebuilt, nothing uploaded again — and publishes it (dev#679)" do
-    Given "a first run that drafted and released the first build, then lost the forge before the second"
-    forge_has_no_release
-    forge_creates
-    forge_has_release(draft: true)
-    @gh.refuses(["release", "view"], with: "HTTP 502")
-    begin
-      execute(command, "1.2.0")
-    rescue Dev::Lifecycle::GithubReleases::ApiError
-      nil
-    end
-    runs_before = build_runs
-    on_before = @gh.attached("v1.2.0").keys.sort
-    @out.truncate(0)
-    @out.rewind
+    Given "the cut landed; the draft holds the first build's archive and fact from a clean tree at the tag"
+    leave_released(TAG, CLIENT, build_id: "1.2.0+#{SHORT}")
     @gh.calls.clear
     forge_has_release(draft: true, times: 2)
     forge_publishes
     forge_reports("v1.2.0")
+    landed = plan(resuming: true, bump: nil)
 
     When
     execute(command, "1.2.0")
 
     Then "found; the first build's fact read and its unit not dispatched, the second's unit releases; release.json composed, published"
-    runs_before == ["cellbound-3d"]
-    on_before == ["cellbound-3d-linux64-release-1.2.0.release.json", "cellbound-3d-linux64-release-1.2.0.zip"]
-    build_runs == ["cellbound-3d", "cellbound-3d-server"]
-    forge_log == [*FOUND_FIRST_ON, *unit_log("cellbound-3d-server-linux64"), *PUBLISH_SECOND_READ]
+    1 * @cut.plan(TAG) >> landed
+    1 * @cut.push!(landed)
+    _ * @cut.sha(TAG) >> SHA
+    @unit.runs == [["1.2.0", SERVER]]
+    forge_log == [*FOUND_FIRST_ON, *unit_log(SERVER), *PUBLISH_SECOND_READ]
     release_on_forge("v1.2.0").archives.map(&:target) == release_builds.targets
-    # not dispatched, so not packaged again: this host's .releases/v1.2.0/ link is still the bytes the
-    # forge holds, as release.json records them
-    released = store.release_dir(Dev::Lifecycle::ReleaseTag.new("1.2.0")) / "cellbound-3d-linux64-release-1.2.0.zip"
-    released.binread == @gh.attached("v1.2.0").fetch("cellbound-3d-linux64-release-1.2.0.zip")
-    Digest::SHA256.file(released.to_s).hexdigest == release_on_forge("v1.2.0").archives.first.sha256
+    release_on_forge("v1.2.0").archives.first.sha256 == Digest::SHA256.hexdigest(@gh.attached("v1.2.0").fetch("#{CLIENT}-1.2.0.zip"))
     @out.string.include?("✓ GitHub release v1.2.0 exists as a draft — releasing onto it and publishing\n")
-    @out.string.include?("✓ cellbound-3d-linux64-release already on v1.2.0 (1.2.0+#{short_head}) — not dispatched\n")
-    !@out.string.include?("Releasing cellbound-3d-linux64-release onto")
+    @out.string.include?("✓ #{CLIENT} already on v1.2.0 (1.2.0+#{SHORT}) — not dispatched\n")
+    !@out.string.include?("Releasing #{CLIENT} onto")
     @out.string.include?("✓ v1.2.0 released!")
   end
 
   test "a retry onto a release already published on a mutable repository releases onto it: nothing to publish" do
     Given "the cut landed, the release published without its assets"
-    forge_has_no_release
-    @gh.refuses(["release", "create"], with: "HTTP 502")
-    begin
-      execute(command, "1.2.0")
-    rescue Dev::Lifecycle::GithubReleases::ApiError
-      nil
-    end
-    @out.truncate(0)
-    @out.rewind
-    @gh.calls.clear
     forge_has_release(draft: false, times: 3)
     forge_reports("v1.2.0")
+    landed = plan(resuming: true, bump: nil)
 
     When
     execute(command, "1.2.0")
 
     Then "found, no fact on, every unit run: the publish's protocol minus the publish"
+    1 * @cut.plan(TAG) >> landed
+    1 * @cut.push!(landed)
+    _ * @cut.sha(TAG) >> SHA
+    @unit.runs == [["1.2.0", CLIENT], ["1.2.0", SERVER]]
     forge_log.first(4) == FOUND_NONE_ON
     forge_log.last(3) == ["download", "upload release.json", "facts"]
     gh_call("edit").nil?
     @out.string.include?("✓ GitHub release v1.2.0 exists — releasing onto it\n")
-    @out.string.include?("✓ v1.2.0 released! (#{short_head}, from main) → #{URL}\n")
+    @out.string.include?("✓ v1.2.0 released! (#{SHORT}, from main) → #{URL}\n")
   end
 
   test "a retry onto a release already published and frozen fails with the fact and the remedy: the assets cannot be completed (dev#679)" do
     Given "the release published before its assets were on — the v0.9.0 shape"
-    forge_has_no_release
-    @gh.refuses(["release", "create"], with: "HTTP 502")
-    begin
-      execute(command, "1.2.0")
-    rescue Dev::Lifecycle::GithubReleases::ApiError
-      nil
-    end
-    @gh.calls.clear
     forge_has_release(draft: false, times: 2)
     @gh.refuses(["release", "upload"], with: "HTTP 422: Cannot upload assets to an immutable release.")
+    landed = plan(resuming: true, bump: nil)
 
     When
     execute(command, "1.2.0")
 
     Then
+    1 * @cut.plan(TAG) >> landed
+    1 * @cut.push!(landed)
+    _ * @cut.sha(TAG) >> SHA
     error = raises(Dev::Lifecycle::GithubReleases::FrozenError)
     error.message.include?("v1.2.0 is published and immutable")
     error.message.include?("release the next version")
@@ -580,41 +700,43 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
 
   test "a project without a VERSION file is tagged as it is, no bump" do
     Given
-    git("rm", "-q", "VERSION")
-    commit("no version in source")
-    before = head
+    (@project / "VERSION").delete
+    tag = Dev::Lifecycle::ReleaseTag.new("0.1.0")
+    unversioned = plan(tag:, bump: nil)
     forge_for_fresh_cut("v0.1.0")
 
     When
     execute(command, "0.1.0")
 
     Then
-    head == before
-    git("rev-parse", "v0.1.0^{commit}").strip == before
+    1 * @cut.plan(tag) >> unversioned
+    0 * @cut.bump!
+    1 * @cut.tag!(unversioned)
+    1 * @cut.push!(unversioned)
+    _ * @cut.sha(tag) >> SHA
     @out.string.lines.first == "Release: v0.1.0\n"
     @out.string.include?("  1. Tag v0.1.0\n  2. Push main + tag v0.1.0 to origin\n")
     !@out.string.include?("Bump")
-    release_on_forge("v0.1.0").archives.map(&:build_id).uniq ==
-      [Dev::Lifecycle::BuildId.new("#{Dev::Lifecycle::BuildId::DEFAULT_SEMVER}+#{before[0, 12]}")]
+    @unit.runs == [["0.1.0", CLIENT], ["0.1.0", SERVER]]
   end
 
   test "the base line names the previous tag and the commits since, and the checkout's drift from origin as last fetched (dev#514)" do
-    Given "a tagged previous release, two commits since, one of them unpushed"
-    git("tag", "v1.1.0")
-    git("push", "-q", "origin", "refs/tags/v1.1.0")
-    commit("fix a")
-    git("push", "-q", "origin", "main")
-    commit("fix b")
+    Given "a plan read from a checkout two commits past the previous tag, one of them unpushed"
     forge_for_fresh_cut
-    base = head
+    since = plan(previous: "v1.1.0", commits: ["b2b2b2b fix b", "a1a1a1a fix a"], ahead: 1)
 
     When
     execute(command, "1.2.0")
 
-    Then
-    @out.string.lines[1] == "Base: main @ #{base[0, 12]} — 2 commits since v1.1.0 (1 ahead of origin/main, unpushed)\n"
-    @out.string.lines[2..4].join == "Notes:\n  #{base[0, 7]} fix b\n  #{git("rev-parse", "HEAD~2").strip[0, 7]} fix a\n"
-    gh_call("create").stdin == "#{base[0, 7]} fix b\n#{git("rev-parse", "HEAD~2").strip[0, 7]} fix a"
+    Then "the notes are the commits, and they are the draft's body"
+    1 * @cut.plan(TAG) >> since
+    1 * @cut.bump!(since)
+    1 * @cut.tag!(since)
+    1 * @cut.push!(since)
+    _ * @cut.sha(TAG) >> SHA
+    @out.string.lines[1] == "Base: main @ #{SHORT} — 2 commits since v1.1.0 (1 ahead of origin/main, unpushed)\n"
+    @out.string.lines[2..4].join == "Notes:\n  b2b2b2b fix b\n  a1a1a1a fix a\n"
+    gh_call("create").stdin == "b2b2b2b fix b\na1a1a1a fix a"
   end
 
   test "the confirm: without --yes the terminal is asked after the plan and a no cuts nothing; without a terminal the verb refuses and says how (dev#514): #{what}" do
@@ -625,11 +747,14 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     execute(command, "1.2.0", ui:, confirm: false)
 
     Then "nothing moved; the plan was shown first"
+    1 * @cut.plan(TAG) >> plan
+    0 * @cut.bump!
+    0 * @cut.tag!
+    0 * @cut.push!
     raises(error)
     ui.asked == ["Proceed?"]
-    origin_refs == ["refs/heads/main"]
-    (@project / "VERSION").read == "1.1.0\n"
-    build_runs.empty?
+    @unit.runs.empty?
+    @gh.calls.empty?
     @out.string.lines.first == "Release: 1.1.0 → 1.2.0\n"
 
     Where
@@ -642,29 +767,37 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     Given
     forge_for_fresh_cut
     ui = AnsweringUi.new(out: @out, answer: true)
+    fresh = plan
 
     When
     execute(command, "1.2.0", ui:, confirm: false)
 
     Then
+    1 * @cut.plan(TAG) >> fresh
+    1 * @cut.bump!(fresh)
+    1 * @cut.tag!(fresh)
+    1 * @cut.push!(fresh)
+    _ * @cut.sha(TAG) >> SHA
     ui.asked == ["Proceed?"]
-    origin_refs == ["refs/heads/main", "refs/tags/v1.2.0"]
+    gh_call("edit").argv == ["release", "edit", "v1.2.0", "--draft=false"]
   end
 
   test "a step that fails closes the frame as failed and the verb stops there, the failure its own: a refused push leaves the local cut for the retry" do
-    Given "an origin that refuses pushes"
-    (@origin / "hooks").mkpath
-    (@origin / "hooks" / "pre-receive").write("#!/bin/sh\necho no >&2\nexit 1\n")
-    (@origin / "hooks" / "pre-receive").chmod(0o755)
+    Given "an origin that refuses the push"
+    fresh = plan
+    refusal = Dev::Lifecycle::Git::CommandFailedError.new("git push -q origin main failed: no")
 
     When
     execute(command, "1.2.0")
 
-    Then
+    Then "bumped and tagged, the push the failure; no unit run, the forge not reached"
+    1 * @cut.plan(TAG) >> fresh
+    1 * @cut.bump!(fresh)
+    1 * @cut.tag!(fresh)
+    1 * @cut.push!(fresh) >> raises(refusal)
     raises(Dev::Lifecycle::Git::CommandFailedError)
     @out.string.include?("✓ Tagging v1.2.0\n✗ Pushing main + tag v1.2.0 to origin\n")
-    git("rev-parse", "v1.2.0^{commit}").strip == head
-    build_runs.empty?
+    @unit.runs.empty?
     @gh.calls.empty?
   end
 
@@ -673,24 +806,17 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     command.flags.map(&:name) == ["--yes", "--runner", "--container"]
   end
 
-  test "`dev release <version> <target>` is the unit, run as itself: the release found, the build packaged at the tag and put on it — nothing cut, nothing published" do
-    Given "the tag's release exists, as the cut left it"
-    git("tag", "v1.1.0")
-    git("push", "-q", "origin", "refs/tags/v1.1.0")
-    forge_has_release(draft: true)
-    before = head
-
+  test "`dev release <version> <target>` is the unit, run as itself: nothing planned, nothing cut, nothing published" do
     When
-    execute(command, "1.1.0", "cellbound-3d-server-linux64")
+    execute(command, "1.1.0", SERVER)
 
-    Then "the one build released, from this checkout as it is; no bump, no tag, no publish"
-    head == before
-    origin_refs == ["refs/heads/main", "refs/tags/v1.1.0"]
-    build_runs == ["cellbound-3d-server"]
-    forge_log == ["find", "assets", "upload cellbound-3d-server-linux64-1.1.0.zip", "upload cellbound-3d-server-linux64-1.1.0.release.json"]
-    fact_on_forge("v1.1.0", "cellbound-3d-server-linux64").archive.build_id == Dev::Lifecycle::BuildId.new("1.1.0+#{short_head}")
-    @out.string == "packaged cellbound-3d-server-linux64 → #{store.artifact(build("cellbound-3d-server-linux64")).archive} (1.1.0+#{short_head})\n" \
-      "released cellbound-3d-server-linux64-1.1.0.zip → v1.1.0's release (1.1.0+#{short_head})\n"
+    Then "the one unit run with the two words; the cut not asked, the forge not reached by the verb"
+    0 * @cut.plan
+    0 * @cut.push!
+    @unit.runs == [["1.1.0", SERVER]]
+    gh_call("create").nil?
+    gh_call("edit").nil?
+    !@out.string.include?("Release")
   end
 
   test "the dispatch flags on the cut are refused, naming the two-word form: the cut runs here, a build runs where it is placed" do
@@ -698,22 +824,28 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     execute(command, "1.2.0", "--container")
 
     Then
+    0 * @cut.plan
     error = raises(Dev::Cli::Builtins::ReleaseCommand::DispatchFlagError)
     error.message == "--container applies to one target — `dev release <version> <target> --container`; the cut runs here"
-    origin_refs == ["refs/heads/main"]
   end
 
   test "no version, or a bump word, releases the next version of the one in source — #{what}: 1.1.0 → #{expected} (dev#525)" do
     Given
     forge_for_fresh_cut("v#{expected}")
+    tag = Dev::Lifecycle::ReleaseTag.new(expected)
+    bumped = plan(tag:)
 
     When
     execute(command, *words)
 
     Then "the plan said which version the bump picked, before the confirm; the cut is that version"
+    1 * @cut.cut_at_head?(Dev::Lifecycle::ReleaseTag.new("1.1.0")) >> false
+    1 * @cut.plan(tag) >> bumped
+    1 * @cut.bump!(bumped)
+    1 * @cut.tag!(bumped)
+    1 * @cut.push!(bumped)
+    _ * @cut.sha(tag) >> SHA
     @out.string.lines.first == "Release: 1.1.0 → #{expected}\n"
-    (@project / "VERSION").read == "#{expected}\n"
-    origin_refs == ["refs/heads/main", "refs/tags/v#{expected}"]
     gh_call("create").argv.first(3) == ["release", "create", "v#{expected}"]
 
     Where
@@ -724,33 +856,48 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     "major"              | ["major"] | "2.0.0"
   end
 
+  test "an explicit version is cut as given: the cut is not asked whether the one in source is on HEAD" do
+    Given
+    forge_for_fresh_cut
+    fresh = plan
+
+    When
+    execute(command, "1.2.0")
+
+    Then
+    0 * @cut.cut_at_head?
+    1 * @cut.plan(TAG) >> fresh
+    1 * @cut.bump!(fresh)
+    1 * @cut.tag!(fresh)
+    1 * @cut.push!(fresh)
+    _ * @cut.sha(TAG) >> SHA
+    gh_call("create").argv.first(3) == ["release", "create", "v1.2.0"]
+  end
+
   test "a bump of a project that keeps no version in source is refused, naming the fix, before anything moves" do
     Given
-    git("rm", "-q", "VERSION")
-    commit("no version in source")
+    (@project / "VERSION").delete
 
     When
     execute(command, "minor")
 
     Then
+    0 * @cut.plan
     error = raises(Dev::Cli::Builtins::ReleaseCommand::VersionArgumentError)
     error.message == "release has no VERSION to bump from — give the version (`dev release 1.2.0`)"
-    origin_refs == ["refs/heads/main"]
-    build_runs.empty?
+    @unit.runs.empty?
   end
 
   test "a bump of a VERSION that is not major.minor.patch is the version's refusal, before anything moves" do
     Given
     (@project / "VERSION").write("3.0.0-rc.1\n")
-    git("add", "VERSION")
-    commit("rc")
 
     When
     execute(command)
 
     Then
+    0 * @cut.plan
     raises(Dev::Lifecycle::ProjectVersion::NotSemverError)
-    origin_refs == ["refs/heads/main"]
   end
 
   test "release takes one word — a version or a bump — or a version and a build: got three" do
@@ -758,21 +905,20 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     execute(command, "1.2.0", "1.3.0", "1.4.0")
 
     Then
+    0 * @cut.plan
     error = raises(Dev::Cli::Builtins::ReleaseCommand::VersionArgumentError)
     error.message == "release takes one version or bump (`dev release`, `dev release 1.2.0`, `dev release minor`), " \
       "or a version and one target (`dev release 1.2.0 <target>`), got \"1.2.0\", \"1.3.0\", \"1.4.0\""
-    build_runs.empty?
-    origin_refs == ["refs/heads/main"]
+    @unit.runs.empty?
   end
 
   test "two words whose second is no build are the build grammar's refusal, before anything moves" do
     When
-    execute(command, "1.2.0", "1.3.0")
+    execute(command(executor: Dev::Cli::LifecycleExecutor.new), "1.2.0", "1.3.0")
 
     Then
+    0 * @cut.plan
     raises(Dev::Lifecycle::TargetPattern::UnknownTargetError)
-    build_runs.empty?
-    origin_refs == ["refs/heads/main"]
     @gh.calls.empty?
   end
 
@@ -781,21 +927,22 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     execute(command, "1.2/0")
 
     Then
+    0 * @cut.plan
     raises(Dev::Lifecycle::ReleaseTag::InvalidVersionError)
-    origin_refs == ["refs/heads/main"]
   end
 
-  test "a dirty tree is refused before anything moves" do
+  test "a dirty tree is the cut's refusal of the plan, before anything moves" do
     Given
-    (@project / "wip.txt").write("x")
+    refusal = Dev::Lifecycle::ReleaseCut::DirtyTreeError.new("the tree is dirty")
 
     When
     execute(command, "1.2.0")
 
     Then
+    1 * @cut.plan(TAG) >> raises(refusal)
+    0 * @cut.bump!
     raises(Dev::Lifecycle::ReleaseCut::DirtyTreeError)
-    origin_refs == ["refs/heads/main"]
-    build_runs.empty?
+    @unit.runs.empty?
     @gh.calls.empty?
   end
 
@@ -803,56 +950,53 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     Given "a unit that ran elsewhere and left the draft as described"
     forge_has_no_release
     forge_creates
-    tag = Dev::Lifecycle::ReleaseTag.new("1.2.0")
+    fresh = plan
     left = LeavingExecutor.new do |args|
-      next unless records && args.positionals == ["1.2.0", "cellbound-3d-linux64-release"]
+      next unless records && args.positionals == ["1.2.0", CLIENT]
 
-      entry = Dev::Lifecycle::Manifest::Release::Archive.new(
-        target: build("cellbound-3d-linux64-release"), name: "cellbound-3d-linux64-release-1.2.0.zip", sha256: "x",
-        build_id: Dev::Lifecycle::BuildId.new("1.2.0+#{short_head}"),
-      )
-      facts.record(tag, entry)
+      facts.record(TAG, Dev::Lifecycle::Manifest::Release::Archive.new(
+        target: build(CLIENT), name: "#{CLIENT}-1.2.0.zip", sha256: "x", build_id: Dev::Lifecycle::BuildId.new("1.2.0+#{SHORT}"),
+      ))
     end
 
     When
     execute(command(executor: left), "1.2.0")
 
     Then
+    1 * @cut.plan(TAG) >> fresh
+    1 * @cut.bump!(fresh)
+    1 * @cut.tag!(fresh)
+    1 * @cut.push!(fresh)
+    _ * @cut.sha(TAG) >> SHA
     error = raises(Dev::Cli::Builtins::ReleaseCommand::NotReleasedError)
     error.message.include?(said)
     gh_call("edit").nil?
-    build_runs.empty?
+    left.runs == [["1.2.0", CLIENT], ["1.2.0", SERVER]]
 
     Where
     what                                        | records | said
     "a build with no fact on the release"       | false   | "it has no fact on the release"
-    "a fact whose asset is not on the release"  | true    | "its fact names cellbound-3d-linux64-release-1.2.0.zip, which is not among the release's assets"
+    "a fact whose asset is not on the release"  | true    | "its fact names #{CLIENT}-1.2.0.zip, which is not among the release's assets"
   end
 
   test "a fact from another tree than the tag's is refused before publishing: a release carries what was packaged at its tag (dev#744)" do
     Given "a host that released the build from a stale tree"
     forge_has_no_release
     forge_creates
-    tag = Dev::Lifecycle::ReleaseTag.new("1.2.0")
-    left = LeavingExecutor.new do |args|
-      name = "#{args.positionals.last}-1.2.0.zip"
-      Dir.mktmpdir do |dir|
-        archive = Pathname(dir) / name
-        archive.write("old")
-        releases.upload(tag, [archive])
-      end
-      entry = Dev::Lifecycle::Manifest::Release::Archive.new(
-        target: build(args.positionals.last), name:, sha256: "x", build_id: Dev::Lifecycle::BuildId.new("1.1.0+000000000000"),
-      )
-      facts.record(tag, entry)
-    end
+    fresh = plan
+    stale = LeavingExecutor.new { |args| leave_released(TAG, args.positionals.last, build_id: "1.1.0+000000000000") }
 
     When
-    execute(command(executor: left), "1.2.0")
+    execute(command(executor: stale), "1.2.0")
 
     Then
+    1 * @cut.plan(TAG) >> fresh
+    1 * @cut.bump!(fresh)
+    1 * @cut.tag!(fresh)
+    1 * @cut.push!(fresh)
+    _ * @cut.sha(TAG) >> SHA
     error = raises(Dev::Cli::Builtins::ReleaseCommand::ArtifactNotAtTagError)
-    error.message.include?("cellbound-3d-linux64-release released onto v1.2.0 as 1.1.0+000000000000, not from a clean tree at #{short_head}")
+    error.message.include?("#{CLIENT} released onto v1.2.0 as 1.1.0+000000000000, not from a clean tree at #{SHORT}")
     gh_call("edit").nil?
   end
 
@@ -862,7 +1006,7 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
 
     Then
     rendered.heading == "Release targets"
-    rendered.subjects.map(&:name) == ["cellbound-3d-linux64-release", "cellbound-3d-server-linux64"]
+    rendered.subjects.map(&:name) == [CLIENT, SERVER]
     rendered.subjects.map(&:placement).all?(Dev::Cli::Placement::Host)
   end
 end

@@ -71,9 +71,18 @@ end unless defined?(FakeCloneHookInstaller)
 
 transform!(RSpock::AST::Transformation)
 class Dev::Clone::AccessorTest < Minitest::Test
+  def setup
+    @tmp = Dir.mktmpdir("clone-accessor-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
+
   test "--path clones and prints exactly the destination's absolute path on stdout" do
     Given "an empty checkout root"
-    root = Dir.mktmpdir("clone-accessor-")
+    root = Dir.mktmpdir("clone-accessor-", @tmp)
     cloner = FakeGhCloner.new
     installer = FakeCloneHookInstaller.new
     accessor = build_accessor(root, cloner: cloner, hook_installer: installer)
@@ -96,7 +105,7 @@ class Dev::Clone::AccessorTest < Minitest::Test
 
   test "a bare repo name expands under the configured default org" do
     Given "an empty checkout root and default_org: d3mlabs in settings"
-    root = Dir.mktmpdir("clone-accessor-")
+    root = Dir.mktmpdir("clone-accessor-", @tmp)
     cloner = FakeGhCloner.new
     accessor = build_accessor(root, cloner: cloner)
 
@@ -112,7 +121,7 @@ class Dev::Clone::AccessorTest < Minitest::Test
 
   test "a bare repo name with no default org surfaces RepoSpec's typed error" do
     Given "settings without a default_org key (and no ENV override in play)"
-    root = Dir.mktmpdir("clone-accessor-")
+    root = Dir.mktmpdir("clone-accessor-", @tmp)
     cloner = FakeGhCloner.new
     accessor = build_accessor(root, cloner: cloner, default_org: nil)
     saved_env = ENV.delete("DEV_DEFAULT_ORG")
@@ -133,7 +142,7 @@ class Dev::Clone::AccessorTest < Minitest::Test
 
   test "a bare invocation still clones, keeps stdout empty, and explains the destination" do
     Given "an empty checkout root and an installed-but-inactive hook"
-    root = Dir.mktmpdir("clone-accessor-")
+    root = Dir.mktmpdir("clone-accessor-", @tmp)
     cloner = FakeGhCloner.new
     installer = FakeCloneHookInstaller.new(installed_before: true)
     accessor = build_accessor(root, cloner: cloner, hook_installer: installer)
@@ -156,7 +165,7 @@ class Dev::Clone::AccessorTest < Minitest::Test
 
   test "a bare invocation that just installed the hook gives the same activation hint, with the cd" do
     Given "a hook installer over an RC without the hook"
-    root = Dir.mktmpdir("clone-accessor-")
+    root = Dir.mktmpdir("clone-accessor-", @tmp)
     installer = FakeCloneHookInstaller.new(installed_before: false)
     accessor = build_accessor(root, hook_installer: installer)
     err = StringIO.new
@@ -176,7 +185,7 @@ class Dev::Clone::AccessorTest < Minitest::Test
 
   test "a bare invocation off a tty says no hook was installed and gives the cd" do
     Given "a hook installer whose ensure writes nothing (headless)"
-    root = Dir.mktmpdir("clone-accessor-")
+    root = Dir.mktmpdir("clone-accessor-", @tmp)
     accessor = build_accessor(root, hook_installer: FakeCloneHookInstaller.new(installed_before: false, interactive: false))
     err = StringIO.new
 
@@ -194,7 +203,7 @@ class Dev::Clone::AccessorTest < Minitest::Test
 
   test "a bare invocation on an unsupported shell names the supported set and gives the cd" do
     Given "a hook installer that refuses"
-    root = Dir.mktmpdir("clone-accessor-")
+    root = Dir.mktmpdir("clone-accessor-", @tmp)
     accessor = build_accessor(root, hook_installer: FakeCloneHookInstaller.new(shell_supported: false))
     err = StringIO.new
 
@@ -211,7 +220,7 @@ class Dev::Clone::AccessorTest < Minitest::Test
 
   test "an existing destination raises DestinationExistsError without cloning" do
     Given "the canonical path already checked out"
-    root = Dir.mktmpdir("clone-accessor-")
+    root = Dir.mktmpdir("clone-accessor-", @tmp)
     FileUtils.mkdir_p(File.join(root, "github.com", "d3mlabs", "dev"))
     cloner = FakeGhCloner.new
     accessor = build_accessor(root, cloner: cloner)
@@ -231,7 +240,7 @@ class Dev::Clone::AccessorTest < Minitest::Test
 
   test "an existing checkout at another casing of the org and repo is the destination, found before any lookup" do
     Given "the repo checked out under the owner's casing"
-    root = Dir.mktmpdir("clone-accessor-")
+    root = Dir.mktmpdir("clone-accessor-", @tmp)
     existing = File.join(root, "github.com", "JPDuchesne", "Unreal-Engine-CSS")
     FileUtils.mkdir_p(existing)
     cloner = FakeGhCloner.new
@@ -254,7 +263,7 @@ class Dev::Clone::AccessorTest < Minitest::Test
 
   test "the checkout lands at the repo's canonical name, not the typed one" do
     Given "an empty checkout root and GitHub spelling the owner JPDuchesne"
-    root = Dir.mktmpdir("clone-accessor-")
+    root = Dir.mktmpdir("clone-accessor-", @tmp)
     cloner = FakeGhCloner.new(canonical: { "jpduchesne/unreal-engine-css" => "JPDuchesne/unreal-engine-css" })
     accessor = build_accessor(root, cloner: cloner)
     out = StringIO.new
@@ -273,7 +282,7 @@ class Dev::Clone::AccessorTest < Minitest::Test
 
   test "a canonical name that differs beyond casing is checked for an existing checkout too" do
     Given "the repo renamed on GitHub and already checked out under its new name"
-    root = Dir.mktmpdir("clone-accessor-")
+    root = Dir.mktmpdir("clone-accessor-", @tmp)
     existing = File.join(root, "github.com", "acme", "widget")
     FileUtils.mkdir_p(existing)
     cloner = FakeGhCloner.new(canonical: { "acme/gadget" => "acme/widget" })
@@ -312,7 +321,7 @@ class Dev::Clone::AccessorTest < Minitest::Test
     default_org: "d3mlabs")
     # Both layers pinned under the tmpdir: the machine's real system file
     # (a deployment's config.yml) may well declare a default_org.
-    settings_dir = Dir.mktmpdir("clone-accessor-settings-")
+    settings_dir = Dir.mktmpdir("clone-accessor-settings-", @tmp)
     config_path = File.join(settings_dir, "config.yml")
     File.write(config_path, default_org ? "default_org: #{default_org}\n" : "")
     Dev::Clone::Accessor.new(

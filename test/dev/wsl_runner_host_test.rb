@@ -10,6 +10,7 @@ require "dev/wsl_provisioner"
 require "dev/wsl_runner_host"
 require "fileutils"
 require "json"
+require "support/recorded_installs"
 require "stringio"
 require "tmpdir"
 
@@ -20,6 +21,8 @@ require "tmpdir"
 # elevated wrapper carries its inner script encoded, so it is matched by its
 # own text, e.g. "RunAs").
 class RecordedRunnerHostExecutor
+  include RecordedInstalls
+
   attr_reader :runs
 
   def initialize(task: nil, failing: [])
@@ -30,6 +33,7 @@ class RecordedRunnerHostExecutor
 
   def run(*cmd)
     @runs << cmd
+    record_install(cmd)
     return true if cmd.first == "sudo"
 
     script = script_of(cmd)
@@ -329,7 +333,7 @@ class Dev::WslRunnerHostTest < Minitest::Test
     executor.sudo_runs.length == 2
     executor.sudo_runs.first == %w[sudo -v]
     executor.sudo_runs.last.values_at(0, 1, 2, 3, 5) == ["sudo", "install", "-m", "0644", @wsl_conf_path]
-    File.read(executor.sudo_runs.last[4]) == "[automount]\nenabled=true\n\n[boot]\nsystemd=true\n"
+    executor.installed.fetch(@wsl_conf_path) == "[automount]\nenabled=true\n\n[boot]\nsystemd=true\n"
     # The message says what to run, and that the keepalive brings the distro back.
     error.message.include?("systemd was enabled in #{@wsl_conf_path}")
     error.message.include?("wsl --shutdown")

@@ -38,8 +38,7 @@ module Dev
       sig { override.params(id: PackageAddress).returns(Package) }
       def find(id)
         url = T.cast(id.coordinate, Url).url
-        path = download_to_tempfile(url, id.name)
-        digest = "SHA256=#{Digest::SHA256.file(path).hexdigest}"
+        digest = "SHA256=#{digest_of(url, id.name)}"
 
         Package.new(
           id: id,
@@ -69,14 +68,15 @@ module Dev
 
       private
 
-      # Download a URL to a temp file via curl.
+      # The SHA256 of what the URL serves: downloaded to a temp file via
+      # curl, digested, and removed — the bytes are fetched again at install.
       #
       # @param url  [String] URL to download
       # @param name [String] dependency name (used in temp file naming)
-      # @return [String] path to the downloaded temp file
+      # @return [String] the hex digest
       # @raise [DownloadError] if curl exits non-zero
       sig { params(url: String, name: String).returns(String) }
-      def download_to_tempfile(url, name)
+      def digest_of(url, name)
         tmp = Tempfile.new(["dev_deps_#{name}", ".bin"])
         tmp.binmode
         tmp.close
@@ -84,7 +84,9 @@ module Dev
         _out, err, status = Open3.capture3("curl", "-fsSL", "-o", T.must(tmp.path), url)
         raise DownloadError, "Download failed for #{url}: #{err}" unless status.success?
 
-        T.must(tmp.path)
+        Digest::SHA256.file(T.must(tmp.path)).hexdigest
+      ensure
+        tmp&.close!
       end
     end
   end

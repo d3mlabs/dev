@@ -1,6 +1,7 @@
 # typed: false
 # frozen_string_literal: true
 
+require "fileutils"
 require "test_helper"
 require "dev/agent/catalogue"
 require "pathname"
@@ -9,6 +10,14 @@ require "yaml"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Agent::CatalogueTest < Minitest::Test
+  def setup
+    @tmp = Dir.mktmpdir("catalogue-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
   # Every shipped row, as `dev` reads it on a host with the deployment's
   # provider named.
   test "the shipped catalogue parses whole: every entry is a provider with a command, an install line, and an auth env or an explicit none" do
@@ -67,14 +76,14 @@ class Dev::Agent::CatalogueTest < Minitest::Test
 
   test "a missing or empty shipped file is an empty catalogue: the custom rows alone" do
     Expect
-    Dev::Agent::Catalogue.new(path: Pathname(Dir.mktmpdir) / "none.yml", custom: { "c" => {} }).names == ["c"]
+    Dev::Agent::Catalogue.new(path: Pathname(Dir.mktmpdir(nil, @tmp)) / "none.yml", custom: { "c" => {} }).names == ["c"]
     Dev::Agent::Catalogue.new(path: write_catalogue("")).names == []
   end
 
   private
 
   def write_catalogue(content)
-    path = Pathname(Dir.mktmpdir("agent-catalogue-")) / "agent-providers.yml"
+    path = Pathname(Dir.mktmpdir("agent-catalogue-", @tmp)) / "agent-providers.yml"
     path.write(content)
     path
   end

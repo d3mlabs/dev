@@ -10,12 +10,16 @@ require "fileutils"
 require "json"
 require "pathname"
 require "support/fake_gh"
+require "support/standing_tap_clone"
 require "time"
 require "tmpdir"
 
-# The brew publisher against a real tap (a bare origin in a temp dir, a
-# clone in the channel's scratch) and a scripted forge (FakeGh answers the
-# asset urls). The formulas are dev-core.rb's and dev.rb's shapes.
+# The brew publisher over its roles: the tap's clone is a StandingTapClone
+# (the tap's formulas as real files in the channel's scratch; the commit
+# and the push recorded), the forge a FakeGh answering the asset urls.
+# The formulas are dev-core.rb's and dev.rb's shapes. Two tests run over
+# a real tap — a bare origin in a temp dir, TapClone's own git — end to
+# end.
 transform!(RSpock::AST::Transformation)
 class Dev::Deps::BrewPublisherTest < Minitest::Test
   GIT = Dev::Lifecycle::Git
@@ -51,12 +55,11 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
 
   def setup
     @workspace = Pathname(Dir.mktmpdir("brew-publisher-"))
-    @origin = @workspace / "homebrew-d3mlabs.git"
     @scratch = @workspace / "store" / ".brew"
     @project = @workspace / "project"
     @project.mkpath
-    seed_tap
-    @tap = Dev::Deps::Tap.new(name: "d3mlabs/d3mlabs", url: "file://#{@origin}")
+    @tap = Dev::Deps::Tap.new(name: "d3mlabs/d3mlabs")
+    @on_tap = { "dev-core" => DEV_CORE_FORMULA, "dev" => DEV_FORMULA }
     @targets = [
       Dev::Lifecycle::TargetDeclaration.new(name: "dev-core", desc: "The org-blank tool"),
       Dev::Lifecycle::TargetDeclaration.new(name: "dev", desc: "The d3mlabs deployment"),
@@ -68,32 +71,28 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
     super
   end
 
-  # The tap on its origin, with both formulas at the source tarball.
-  def seed_tap
-    seed = @workspace / "seed"
-    GIT.new(root: @workspace).capture(["init", "-q", "--bare", "-b", "main", @origin.to_s])
-    (seed / "Formula").mkpath
-    (seed / "Formula" / "dev-core.rb").write(DEV_CORE_FORMULA)
-    (seed / "Formula" / "dev.rb").write(DEV_FORMULA)
-    git = GIT.new(root: seed)
-    git.capture(["init", "-q", "-b", "main"])
-    git.capture(["config", "user.name", "t"])
-    git.capture(["config", "user.email", "t@t"])
-    git.capture(["add", "."])
-    git.capture(["commit", "-q", "-m", "dev: 0.7.13"])
-    git.capture(["remote", "add", "origin", @origin.to_s])
-    git.capture(["push", "-q", "-u", "origin", "main"])
+  # The tap as the clone finds it: both formulas at the source tarball,
+  # unless a test puts another formula on it.
+  def on_tap(formulas)
+    @on_tap = @on_tap.merge(formulas)
   end
 
-  # The publisher's clone, made ahead so the commit has an identity — as
-  # the operator's clone would through their global git config.
-  def prepare_clone
-    dir = @scratch / "d3mlabs" / "homebrew-d3mlabs"
-    dir.parent.mkpath
-    GIT.new(root: dir.parent).capture(["clone", "-q", "file://#{@origin}", "homebrew-d3mlabs"])
-    GIT.new(root: dir).capture(["config", "user.name", "t"])
-    GIT.new(root: dir).capture(["config", "user.email", "t@t"])
-    dir
+  # The publisher over a standing clone of the tap; the clone it made is
+  # `@clone` once `publish` ran.
+  def publisher(gh, taps: [@tap])
+    clones = lambda do |tap, dir|
+      @clone = StandingTapClone.new(tap:, dir:, formulas: @on_tap)
+    end
+    Dev::Deps::BrewPublisher.new(project_root: @project, taps:, releases: Dev::Lifecycle::GithubReleases.new(gh:), clones:)
+  end
+
+  # A formula as it stands in the clone after a publish.
+  def clone_formula(name)
+    (@scratch / "d3mlabs" / "homebrew-d3mlabs" / "Formula" / "#{name}.rb").read
+  end
+
+  def commit(message, *formulas)
+    StandingTapClone::Commit.new(message:, formulas:)
   end
 
   def channel(options: {})
@@ -186,8 +185,42 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
     gh
   end
 
-  def publisher(gh, taps: [@tap])
-    Dev::Deps::BrewPublisher.new(project_root: @project, taps:, releases: Dev::Lifecycle::GithubReleases.new(gh:))
+  # --- against a real tap ---------------------------------------------------
+
+  # The tap on a bare origin, seeded with both formulas at the source
+  # tarball; the publisher clones it through TapClone's own git.
+  def real_tap
+    origin = @workspace / "homebrew-d3mlabs.git"
+    seed = @workspace / "seed"
+    GIT.new(root: @workspace).capture(["init", "-q", "--bare", "-b", "main", origin.to_s])
+    (seed / "Formula").mkpath
+    (seed / "Formula" / "dev-core.rb").write(DEV_CORE_FORMULA)
+    (seed / "Formula" / "dev.rb").write(DEV_FORMULA)
+    git = GIT.new(root: seed)
+    git.capture(["init", "-q", "-b", "main"])
+    git.capture(["config", "user.name", "t"])
+    git.capture(["config", "user.email", "t@t"])
+    git.capture(["add", "."])
+    git.capture(["commit", "-q", "-m", "dev: 0.7.13"])
+    git.capture(["remote", "add", "origin", origin.to_s])
+    git.capture(["push", "-q", "-u", "origin", "main"])
+    @origin = origin
+    Dev::Deps::Tap.new(name: "d3mlabs/d3mlabs", url: "file://#{origin}")
+  end
+
+  # The publisher's clone, made ahead so the commit has an identity — as
+  # the operator's clone would through their global git config.
+  def prepare_clone(tap)
+    dir = @scratch / "d3mlabs" / "homebrew-d3mlabs"
+    dir.parent.mkpath
+    GIT.new(root: dir.parent).capture(["clone", "-q", tap.url.to_s, "homebrew-d3mlabs"])
+    GIT.new(root: dir).capture(["config", "user.name", "t"])
+    GIT.new(root: dir).capture(["config", "user.email", "t@t"])
+    dir
+  end
+
+  def real_publisher(gh, tap)
+    Dev::Deps::BrewPublisher.new(project_root: @project, taps: [tap], releases: Dev::Lifecycle::GithubReleases.new(gh:))
   end
 
   def origin_git
@@ -199,8 +232,7 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
   end
 
   test "a release's archives point each formula of a build's name at that build's asset with release.json's digest, in one commit pushed to the tap" do
-    Given "the clone in the scratch, and the forge serving both assets"
-    prepare_clone
+    Given "the forge serving both assets"
     gh = forge
     core = release_shipment("dev-core")
     deployment = release_shipment("dev")
@@ -208,15 +240,19 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
     When
     receipt = publisher(gh).publish([core, deployment], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
 
-    Then "both formulas moved from the shared source tarball to their own asset, the resource untouched; the receipt is the tap's commit " \
-         "with the upgrade line as its hint (what bin/release.rb closed on, dev#514) — the deployment alone, since it depends on " \
-         "dev-core and brew upgrades a dependency with its dependent (dev#531); the urls the forge's answers"
-    origin_formula("dev-core") == DEV_CORE_FORMULA.sub(SOURCE_TARBALL, "#{DOWNLOADS}/dev-core-0.8.0.zip").sub(OLD_SHA, core.archive_sha256)
-    origin_formula("dev") == DEV_FORMULA.sub(SOURCE_TARBALL, "#{DOWNLOADS}/dev-0.8.0.zip").sub(OLD_SHA, deployment.archive_sha256)
-    origin_formula("dev-core").include?(RESOURCE_SHA)
-    origin_git.capture(["log", "--format=%s", "main"]).lines.map(&:strip) == ["dev-core, dev: 0.8.0", "dev: 0.7.13"]
+    Then "the clone synced first; both formulas moved from the shared source tarball to their own asset, the resource untouched; " \
+         "one commit naming both, pushed; the receipt is the tap's commit with the upgrade line as its hint (what " \
+         "bin/release.rb closed on, dev#514) — the deployment alone, since it depends on dev-core and brew upgrades a " \
+         "dependency with its dependent (dev#531); the urls the forge's answers"
+    @clone.syncs == 1
+    @clone.dir == @scratch / "d3mlabs" / "homebrew-d3mlabs"
+    clone_formula("dev-core") == DEV_CORE_FORMULA.sub(SOURCE_TARBALL, "#{DOWNLOADS}/dev-core-0.8.0.zip").sub(OLD_SHA, core.archive_sha256)
+    clone_formula("dev") == DEV_FORMULA.sub(SOURCE_TARBALL, "#{DOWNLOADS}/dev-0.8.0.zip").sub(OLD_SHA, deployment.archive_sha256)
+    clone_formula("dev-core").include?(RESOURCE_SHA)
+    @clone.commits == [commit("dev-core, dev: 0.8.0", "dev-core", "dev")]
+    @clone.pushes == 1
     receipt == Dev::Lifecycle::Receipt.new(
-      summary: "d3mlabs/d3mlabs@#{origin_git.capture(["rev-parse", "main"]).strip[0, 12]}: dev-core, dev → v0.8.0",
+      summary: "d3mlabs/d3mlabs@#{StandingTapClone::HEAD[0, 12]}: dev-core, dev → v0.8.0",
       hint: "To update locally: brew update && brew upgrade d3mlabs/d3mlabs/dev",
     )
     gh.calls.map(&:argv).uniq == [["release", "view", "v0.8.0", "--json", "assets", "--jq", ".assets"]]
@@ -224,19 +260,17 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
 
   test "a formula that opts its install region in gets it rendered from the archive: the tree whole into libexec/<target>, one symlink per bin/ executable; the author's lines around the markers stay (dev#914)" do
     Given "dev-core.rb with the markers around a hand-written install, and an archive whose bin/ holds dev and a helper"
-    dir = prepare_clone
-    (dir / "Formula" / "dev-core.rb").write(OPTED_IN_FORMULA)
-    GIT.new(root: dir).capture(["commit", "-q", "-am", "dev-core: opt in"])
-    GIT.new(root: dir).capture(["push", "-q", "origin", "main"])
+    on_tap("dev-core" => OPTED_IN_FORMULA)
     core = release_shipment("dev-core", bytes: zip_bytes("bin/dev" => "#!/bin/sh", "bin/dev-helper" => "#!/bin/sh", "lib/dev.rb" => "", "VERSION" => "0.8.0"))
 
     When
     receipt = publisher(forge(lookups: 1)).publish([core], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
 
     Then "the stable spec moved and the region holds the render; the symlink line names both executables, sorted"
-    origin_formula("dev-core") == OPTED_IN_FORMULA
+    clone_formula("dev-core") == OPTED_IN_FORMULA
       .sub(SOURCE_TARBALL, "#{DOWNLOADS}/dev-core-0.8.0.zip").sub(OLD_SHA, core.archive_sha256)
       .sub("    (libexec/\"dev\").install \"bin\", \"lib\"\n", RENDERED_REGION.sub("bin/dev\"\n", "bin/dev\", libexec/\"dev-core/bin/dev-helper\"\n"))
+    @clone.commits == [commit("dev-core: 0.8.0", "dev-core")]
     receipt.summary.end_with?(": dev-core → v0.8.0")
     # The archive was read in the channel's scratch, beside the tap's clone.
     (@scratch / "archives" / "dev-core-0.8.0" / "bin" / "dev").file?
@@ -255,15 +289,12 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
 
   test "a shipment carrying pins for the integrations gets them written beside the installed tree as the sidecar, the install region's one heredoc — what the installed dev builds its needs table from (dev#916)" do
     Given "dev-core.rb opted in, and dev-core's archive carrying the xcode integration's tooling"
-    dir = prepare_clone
-    (dir / "Formula" / "dev-core.rb").write(OPTED_IN_FORMULA)
-    GIT.new(root: dir).capture(["commit", "-q", "-am", "dev-core: opt in"])
-    GIT.new(root: dir).capture(["push", "-q", "origin", "main"])
+    on_tap("dev-core" => OPTED_IN_FORMULA)
     core = release_shipment("dev-core", bytes: zip_bytes("bin/dev" => "#!/bin/sh", "lib/dev.rb" => ""), carries: XCODES_CARRIED)
 
     When
     publisher(forge(lookups: 1)).publish([core], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
-    formula = origin_formula("dev-core")
+    formula = clone_formula("dev-core")
 
     Then "the sidecar is written after the tree, at the tree's root, as CarriedExports renders it; the symlinks follow"
     formula.include?(<<~RUBY.gsub(/^/, "    "))
@@ -282,79 +313,68 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
 
   test "an archive with no bin/ renders the tree line alone" do
     Given
-    dir = prepare_clone
-    (dir / "Formula" / "dev-core.rb").write(OPTED_IN_FORMULA)
-    GIT.new(root: dir).capture(["commit", "-q", "-am", "dev-core: opt in"])
-    GIT.new(root: dir).capture(["push", "-q", "origin", "main"])
+    on_tap("dev-core" => OPTED_IN_FORMULA)
     core = release_shipment("dev-core", bytes: zip_bytes("lib/dev.rb" => "", "VERSION" => "0.8.0"))
 
     When
     publisher(forge(lookups: 1)).publish([core], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
 
     Then
-    Dev::Deps::FormulaFile.new(path: @scratch / "d3mlabs" / "homebrew-d3mlabs" / "Formula" / "dev-core.rb").region(Dev::Deps::FormulaFile::Region::Install) == [
+    @clone.formula("dev-core").region(Dev::Deps::FormulaFile::Region::Install) == [
       "# rendered by `dev deploy brew` from the dev-core archive — hand edits are overwritten",
       '(libexec/"dev-core").install Dir["*"]',
     ]
   end
 
   test "a formula at the release whose region is stale is rewritten: the region is part of what `already points at` means" do
-    Given "a first deploy rendered the region, then a hand edit"
-    dir = prepare_clone
-    (dir / "Formula" / "dev-core.rb").write(OPTED_IN_FORMULA)
-    GIT.new(root: dir).capture(["commit", "-q", "-am", "dev-core: opt in"])
-    GIT.new(root: dir).capture(["push", "-q", "origin", "main"])
+    Given "a first deploy rendered the region, then a hand edit on the tap"
+    on_tap("dev-core" => OPTED_IN_FORMULA)
     core = release_shipment("dev-core", bytes: zip_bytes("bin/dev" => "#!/bin/sh", "lib/dev.rb" => ""))
     publisher(forge(lookups: 1)).publish([core], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
-    Dev::Deps::FormulaFile.new(path: dir / "Formula" / "dev-core.rb").write_region(Dev::Deps::FormulaFile::Region::Install, ["# by hand"])
-    GIT.new(root: dir).capture(["commit", "-q", "-am", "dev-core: by hand"])
-    GIT.new(root: dir).capture(["push", "-q", "origin", "main"])
+    @clone.formula("dev-core").write_region(Dev::Deps::FormulaFile::Region::Install, ["# by hand"])
 
     When
     receipt = publisher(forge(lookups: 1)).publish([core], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
 
     Then
     receipt.summary.end_with?(": dev-core → v0.8.0")
-    origin_formula("dev-core").include?(RENDERED_REGION)
-    origin_git.capture(["log", "--format=%s", "main"]).lines.first.strip == "dev-core: 0.8.0"
+    clone_formula("dev-core").include?(RENDERED_REGION)
+    @clone.commits == [commit("dev-core: 0.8.0", "dev-core")]
+    @clone.pushes == 1
   end
 
   test "a formula already at the release with its region current is left alone: a second deploy commits nothing" do
     Given
-    dir = prepare_clone
-    (dir / "Formula" / "dev-core.rb").write(OPTED_IN_FORMULA)
-    GIT.new(root: dir).capture(["commit", "-q", "-am", "dev-core: opt in"])
-    GIT.new(root: dir).capture(["push", "-q", "origin", "main"])
+    on_tap("dev-core" => OPTED_IN_FORMULA)
     core = release_shipment("dev-core", bytes: zip_bytes("bin/dev" => "#!/bin/sh", "lib/dev.rb" => ""))
     publisher(forge(lookups: 1)).publish([core], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
-    published = origin_git.capture(["rev-parse", "main"]).strip
+    published = clone_formula("dev-core")
 
     When
     receipt = publisher(forge(lookups: 1)).publish([core], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
 
     Then
     receipt.summary == "d3mlabs/d3mlabs already points at v0.8.0: dev-core"
-    origin_git.capture(["rev-parse", "main"]).strip == published
+    clone_formula("dev-core") == published
+    @clone.commits.empty?
+    @clone.pushes.zero?
   end
 
   test "a formula without the markers is rewritten as before: its `def install` is the author's, and the archive is not opened" do
     Given
-    prepare_clone
     core = release_shipment("dev-core")
 
     When
     publisher(forge(lookups: 1)).publish([core], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
 
     Then
-    origin_formula("dev-core") == DEV_CORE_FORMULA.sub(SOURCE_TARBALL, "#{DOWNLOADS}/dev-core-0.8.0.zip").sub(OLD_SHA, core.archive_sha256)
+    clone_formula("dev-core") == DEV_CORE_FORMULA.sub(SOURCE_TARBALL, "#{DOWNLOADS}/dev-core-0.8.0.zip").sub(OLD_SHA, core.archive_sha256)
     !(@scratch / "archives").exist?
   end
 
   test "a formula already at the release is left alone: a second deploy commits nothing and says so" do
     Given "a first deploy done"
-    prepare_clone
     publisher(forge).publish([release_shipment("dev-core"), release_shipment("dev")], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
-    published = origin_git.capture(["rev-parse", "main"]).strip
 
     When
     receipt = publisher(forge).publish([release_shipment("dev-core"), release_shipment("dev")], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
@@ -364,15 +384,13 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
       summary: "d3mlabs/d3mlabs already points at v0.8.0: dev-core, dev",
       hint: "To update locally: brew update && brew upgrade d3mlabs/d3mlabs/dev",
     )
-    origin_git.capture(["rev-parse", "main"]).strip == published
+    @clone.commits.empty?
+    @clone.pushes.zero?
   end
 
   test "two formulas with no depends_on between them are both in the upgrade line: brew upgrades neither for the other" do
     Given "a tap whose dev.rb does not depend on dev-core"
-    dir = prepare_clone
-    (dir / "Formula" / "dev.rb").write(DEV_FORMULA.sub("  depends_on \"d3mlabs/d3mlabs/dev-core\"\n", ""))
-    GIT.new(root: dir).capture(["commit", "-q", "-am", "dev: no edge"])
-    GIT.new(root: dir).capture(["push", "-q", "origin", "main"])
+    on_tap("dev" => DEV_FORMULA.sub("  depends_on \"d3mlabs/d3mlabs/dev-core\"\n", ""))
 
     When
     receipt = publisher(forge).publish([release_shipment("dev-core"), release_shipment("dev")], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
@@ -383,7 +401,6 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
 
   test "only the formulas that moved are committed: one already at the release, the other not" do
     Given "dev-core already published, dev not"
-    prepare_clone
     publisher(forge(lookups: 1)).publish([release_shipment("dev-core")], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
 
     When
@@ -391,11 +408,11 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
 
     Then
     receipt.summary.end_with?(": dev → v0.8.0")
-    origin_git.capture(["log", "-1", "--format=%s", "main"]).strip == "dev: 0.8.0"
+    @clone.commits == [commit("dev: 0.8.0", "dev")]
   end
 
-  test "the clone is made in the scratch when absent, under brew's own layout, before any formula is read" do
-    Given "no clone yet, and a build the release has no asset for — so the run ends right after the clone"
+  test "the clone is synced in the scratch, under brew's own layout, before any formula is read" do
+    Given "a build the release has no asset for — so the run ends right after the sync"
     @targets << Dev::Lifecycle::TargetDeclaration.new(name: "dev-extra", desc: "No asset")
 
     When
@@ -403,14 +420,14 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
 
     Then
     raises(Dev::Lifecycle::GithubReleases::AssetMissingError)
-    (@scratch / "d3mlabs" / "homebrew-d3mlabs" / ".git").directory?
-    (@scratch / "d3mlabs" / "homebrew-d3mlabs" / "Formula" / "dev.rb").file?
+    @clone.syncs == 1
+    @clone.dir == @scratch / "d3mlabs" / "homebrew-d3mlabs"
+    @clone.commits.empty?
   end
 
   test "a formula whose deps and resources regions opt in gets them rendered from the release entry: what the build installs, as depends_on edges and vendored gems (dev#917)" do
     Given "dev-core.rb with the three regions, and a release entry recording dev's runtime"
-    dir = prepare_clone
-    (dir / "Formula" / "dev-core.rb").write(<<~RUBY)
+    on_tap("dev-core" => <<~RUBY)
       class DevCore < Formula
         desc "Find repo with dev.yml and run declared commands"
         url "#{SOURCE_TARBALL}"
@@ -428,8 +445,6 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
         end
       end
     RUBY
-    GIT.new(root: dir).capture(["commit", "-q", "-am", "dev-core: regions"])
-    GIT.new(root: dir).capture(["push", "-q", "origin", "main"])
     deps = [
       export(:brew, "gh"),
       export(:brew, "colima", metadata: { "environments" => { "host" => ["darwin"] } }),
@@ -439,7 +454,7 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
 
     When "a deploy, then a second"
     publisher(forge(lookups: 1)).publish([core], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
-    formula = origin_formula("dev-core")
+    formula = clone_formula("dev-core")
     receipt = publisher(forge(lookups: 1)).publish([core], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
 
     Then "each region at its markers' indent; the install vendors the gems into libexec; the second deploy finds every region current"
@@ -473,14 +488,13 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
 
   test "a build the tap has no formula for gets one authored whole: class, desc from the target, homepage, the stable spec and the three regions — and the next deploy rewrites its regions (dev#917)" do
     Given "a third target the tap has no formula for, with a runtime"
-    prepare_clone
     @targets << Dev::Lifecycle::TargetDeclaration.new(name: "dev-extra", desc: "The extra tool")
     gh = forge(lookups: 0).answers(["release", "view", "v0.8.0"], with: [{ "name" => "dev-extra-0.8.0.zip", "url" => "#{DOWNLOADS}/dev-extra-0.8.0.zip" }])
     extra = release_shipment("dev-extra", bytes: zip_bytes("bin/extra" => "#!/bin/sh"), deps: [export(:brew, "jq")])
 
     When
     receipt = publisher(gh).publish([extra], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
-    formula = origin_formula("dev-extra")
+    formula = clone_formula("dev-extra")
 
     Then
     receipt.summary.end_with?(": dev-extra → v0.8.0")
@@ -513,21 +527,18 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
         end
       end
     RUBY
-    origin_git.capture(["log", "-1", "--format=%s", "main"]).strip == "dev-extra: 0.8.0"
+    @clone.commits == [commit("dev-extra: 0.8.0", "dev-extra")]
   end
 
   test "a working artifact from the store is refused: a formula points at a release asset, never at a store file" do
-    Given
-    prepare_clone
-
     When
     publisher(forge(lookups: 0)).publish([store_shipment("dev-core")], channel:, track: Dev::Lifecycle::Track::Testing, scratch: @scratch)
 
-    Then
+    Then "refused before the tap is reached"
     error = raises(Dev::Deps::BrewPublisher::WorkingArtifactError)
     error.message.include?("from the store (the testing track)")
     error.message.include?("dev deploy brew --release <version>")
-    origin_git.capture(["log", "--format=%s", "main"]).lines.length == 1
+    @clone.nil?
   end
 
   test "a lock pinning from #{what} and no `tap:` option has no destination; the refusal names the option (dev#919)" do
@@ -541,6 +552,7 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
     e = raises(error)
     names.all? { |name| e.message.include?(name) }
     e.message.include?("brew: { tap: owner/repo }")
+    @clone.nil?
 
     Where
     what           | names                                | error
@@ -549,9 +561,9 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
   end
 
   test "the channel's `tap:` option is the destination: a lock pinning from two taps publishes to the named one, with the lock's url for it (dev#919)" do
-    Given "the lock pins from the test tap (a file:// url) and from another; the channel names the test tap"
-    prepare_clone
-    taps = [Dev::Deps::Tap.new(name: "acme/tools"), @tap]
+    Given "the lock pins from the tap with a declared url and from another; the channel names the first"
+    declared = Dev::Deps::Tap.new(name: "d3mlabs/d3mlabs", url: "https://example.test/homebrew-d3mlabs.git")
+    taps = [Dev::Deps::Tap.new(name: "acme/tools"), declared]
     core = release_shipment("dev-core")
 
     When
@@ -559,19 +571,22 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
 
     Then
     receipt.summary.end_with?(": dev-core → v0.8.0")
-    origin_formula("dev-core").include?(core.archive_sha256)
+    @clone.tap == declared
+    @clone.remote_url == "https://example.test/homebrew-d3mlabs.git"
+    clone_formula("dev-core").include?(core.archive_sha256)
   end
 
   test "a `tap:` the lock pins nothing from is still the destination — publishing to a tap is not pinning from it (dev#919)" do
-    Given "a lock with no tap pins at all; the channel names the test tap by name, whose clone is already in the scratch"
-    prepare_clone
+    Given "a lock with no tap pins at all; the channel names a tap by name"
     core = release_shipment("dev-core")
 
     When
     receipt = publisher(forge(lookups: 1), taps: []).publish([core], channel: channel(options: { "tap" => "d3mlabs/d3mlabs" }), track: Dev::Lifecycle::Track::Live, scratch: @scratch)
 
-    Then
+    Then "the tap is the named one, under brew's naming"
     receipt.summary.end_with?(": dev-core → v0.8.0")
+    @clone.tap == Dev::Deps::Tap.new(name: "d3mlabs/d3mlabs")
+    @clone.remote_url == "https://github.com/d3mlabs/homebrew-d3mlabs.git"
   end
 
   test "a `tap:` option that is not an owner/repo string is refused: #{raw.inspect}" do
@@ -581,6 +596,7 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
     Then
     e = raises(Dev::Deps::BrewPublisher::InvalidTapOptionError)
     e.message.include?("brew: { tap:")
+    @clone.nil?
 
     Where
     raw
@@ -591,10 +607,7 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
 
   test "a gem the release entry holds without a checksum is refused before anything is committed" do
     Given
-    dir = prepare_clone
-    (dir / "Formula" / "dev-core.rb").write(DEV_CORE_FORMULA.sub(/  resource .*?  end\n/m, "  # dev:resources\n  # dev:end\n"))
-    GIT.new(root: dir).capture(["commit", "-q", "-am", "dev-core: resources region"])
-    GIT.new(root: dir).capture(["push", "-q", "origin", "main"])
+    on_tap("dev-core" => DEV_CORE_FORMULA.sub(/  resource .*?  end\n/m, "  # dev:resources\n  # dev:end\n"))
     core = release_shipment("dev-core", deps: [export(:bundler, "cli-ui", version: "2.7.0")])
 
     When
@@ -602,7 +615,8 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
 
     Then
     raises(Dev::Deps::FormulaRender::MissingGemDigestError)
-    origin_git.capture(["log", "-1", "--format=%s", "main"]).strip == "dev-core: resources region"
+    @clone.commits.empty?
+    @clone.pushes.zero?
   end
 
   test "to_s is the channel's name, as dev help renders a protocol; the head is pointed, the formula's stable spec being the pointer" do
@@ -610,5 +624,38 @@ class Dev::Deps::BrewPublisherTest < Minitest::Test
     publisher(forge(lookups: 0)).to_s == "brew"
     publisher(forge(lookups: 0)).head_strategy == Dev::Lifecycle::HeadStrategy::Pointed
     publisher(forge(lookups: 0)).takes == [Dev::Lifecycle::ArtifactKind::Archive]
+  end
+
+  test "against a real tap: a release's archives point each formula at its asset, in one commit pushed to the tap" do
+    Given "the tap on a bare origin, the clone in the scratch, and the forge serving both assets"
+    tap = real_tap
+    prepare_clone(tap)
+    gh = forge
+    core = release_shipment("dev-core")
+    deployment = release_shipment("dev")
+
+    When
+    receipt = real_publisher(gh, tap).publish([core, deployment], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
+
+    Then "both formulas on the tap's main, in one commit whose sha the receipt names"
+    origin_formula("dev-core") == DEV_CORE_FORMULA.sub(SOURCE_TARBALL, "#{DOWNLOADS}/dev-core-0.8.0.zip").sub(OLD_SHA, core.archive_sha256)
+    origin_formula("dev") == DEV_FORMULA.sub(SOURCE_TARBALL, "#{DOWNLOADS}/dev-0.8.0.zip").sub(OLD_SHA, deployment.archive_sha256)
+    origin_git.capture(["log", "--format=%s", "main"]).lines.map(&:strip) == ["dev-core, dev: 0.8.0", "dev: 0.7.13"]
+    receipt.summary == "d3mlabs/d3mlabs@#{origin_git.capture(["rev-parse", "main"]).strip[0, 12]}: dev-core, dev → v0.8.0"
+  end
+
+  test "against a real tap: the clone is made in the scratch when absent, under brew's own layout, before any formula is read" do
+    Given "no clone yet, and a build the release has no asset for — so the run ends right after the clone"
+    tap = real_tap
+    @targets << Dev::Lifecycle::TargetDeclaration.new(name: "dev-extra", desc: "No asset")
+
+    When
+    real_publisher(forge(lookups: 1), tap).publish([release_shipment("dev-extra")], channel:, track: Dev::Lifecycle::Track::Live, scratch: @scratch)
+
+    Then
+    raises(Dev::Lifecycle::GithubReleases::AssetMissingError)
+    (@scratch / "d3mlabs" / "homebrew-d3mlabs" / ".git").directory?
+    (@scratch / "d3mlabs" / "homebrew-d3mlabs" / "Formula" / "dev.rb").file?
+    origin_git.capture(["log", "--format=%s", "main"]).lines.length == 1
   end
 end

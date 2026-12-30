@@ -11,6 +11,15 @@ require "tmpdir"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Agent::InstallationTest < Minitest::Test
+  def setup
+    @tmp = Dir.mktmpdir("installation-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
+
   # The host rule's user, as the Where table names it (a Linux host).
   class FakeRunnerUser < Dev::RunnerUser
     def initialize
@@ -20,11 +29,11 @@ class Dev::Agent::InstallationTest < Minitest::Test
 
   test "present? looks the provider's executable up on the PATH it was given: an executable file there is present, a non-executable or absent one is not" do
     Given "a bin dir holding an executable and a plain file"
-    bin = Dir.mktmpdir("agent-bin-")
+    bin = Dir.mktmpdir("agent-bin-", @tmp)
     FileUtils.touch(File.join(bin, "acme-agent"))
     FileUtils.chmod(0o755, File.join(bin, "acme-agent"))
     FileUtils.touch(File.join(bin, "plain"))
-    installation = Dev::Agent::Installation.new(path: "#{Dir.mktmpdir}:#{bin}")
+    installation = Dev::Agent::Installation.new(path: "#{Dir.mktmpdir(nil, @tmp)}:#{bin}")
 
     Expect
     installation.present?(provider("acme-agent"))
@@ -38,7 +47,7 @@ class Dev::Agent::InstallationTest < Minitest::Test
     Given
     executor = RecordingExecutor.new(success: true)
     ui = RecordingUi.new
-    installation = Dev::Agent::Installation.new(path: Dir.mktmpdir, executor: executor)
+    installation = Dev::Agent::Installation.new(path: Dir.mktmpdir(nil, @tmp), executor: executor)
 
     When
     installation.converge!(provider("acme-agent"), ui: ui, runner_user: runner_user)
@@ -55,7 +64,7 @@ class Dev::Agent::InstallationTest < Minitest::Test
 
   test "a command already present is a note, and nothing runs" do
     Given
-    bin = Dir.mktmpdir("agent-bin-")
+    bin = Dir.mktmpdir("agent-bin-", @tmp)
     FileUtils.touch(File.join(bin, "acme-agent"))
     FileUtils.chmod(0o755, File.join(bin, "acme-agent"))
     executor = RecordingExecutor.new(success: true)
@@ -71,7 +80,7 @@ class Dev::Agent::InstallationTest < Minitest::Test
 
   test "an install line exiting nonzero is the install's failure, naming the line" do
     Given
-    installation = Dev::Agent::Installation.new(path: Dir.mktmpdir, executor: RecordingExecutor.new(success: false))
+    installation = Dev::Agent::Installation.new(path: Dir.mktmpdir(nil, @tmp), executor: RecordingExecutor.new(success: false))
 
     When
     installation.converge!(provider("acme-agent"), ui: RecordingUi.new)

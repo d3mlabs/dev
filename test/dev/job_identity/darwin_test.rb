@@ -11,6 +11,14 @@ require "tmpdir"
 
 transform!(RSpock::AST::Transformation)
 class Dev::JobIdentity::DarwinTest < Minitest::Test
+  def setup
+    @tmp = Dir.mktmpdir("darwin-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
   # `colima list -j` answer for a running VM already at the agent's hint
   # (12 cpus / 24 GiB), so the provisioner has nothing to do.
   RUNNING_AGENT_VM_JSON = '{"name":"default","status":"Running","arch":"aarch64","cpus":12,' \
@@ -34,8 +42,8 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
   # recorder: pass one to read what the bootstrap said.
   def bootstrap(executor, **kwargs)
     defaults = {
-      data_root: provisioned_root(executor), home_dev: File.join(Dir.mktmpdir, "absent-home-dev"),
-      launch_agents_dir: Dir.mktmpdir, brew_executable: nil, owner_of: HUMAN_OWNS_EVERYTHING, tap: nil,
+      data_root: provisioned_root(executor), home_dev: File.join(Dir.mktmpdir(nil, @tmp), "absent-home-dev"),
+      launch_agents_dir: Dir.mktmpdir(nil, @tmp), brew_executable: nil, owner_of: HUMAN_OWNS_EVERYTHING, tap: nil,
     }
     Dev::JobIdentity::Darwin.new(user: "ai-agent", runner_user: "human", executor: executor, ui: RecordingUi.new, **defaults.merge(kwargs))
   end
@@ -44,7 +52,7 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
   # and its stat answering cooperative through the executor (made after
   # the executor, so the canned answer is added to it).
   def provisioned_root(executor)
-    Dir.mktmpdir.tap do |root|
+    Dir.mktmpdir(nil, @tmp).tap do |root|
       FileUtils.mkdir_p(File.join(root, "ddc"))
       cooperative_root(root).each { |argv, answer| executor.answer_capture(argv, answer) }
     end
@@ -140,7 +148,7 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
   # it is rewritten without it on the next register.
   test "converge! rewrites a drop-in still carrying the retired brew edge to the operator" do
     Given "a converged host whose drop-in grants the agent the operator's brew"
-    brew = brew_in(Dir.mktmpdir)
+    brew = brew_in(Dir.mktmpdir(nil, @tmp))
     stale = "#{sudoers_content(brew_executable: brew)}ai-agent ALL=(human) NOPASSWD:SETENV: #{brew}\n"
     executor = converged_identity_executor(brew_executable: brew, capture_results: { SUDOERS_PROBE => stale }.merge(cooperative_locks(brew)))
     ui = RecordingUi.new
@@ -169,7 +177,7 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
   test "converge! provisions a fresh shared root with cooperative modes" do
     Given "converged identities but no shared root"
     executor = converged_identity_executor
-    shared_root = File.join(Dir.mktmpdir, "dev")
+    shared_root = File.join(Dir.mktmpdir(nil, @tmp), "dev")
 
     ui = RecordingUi.new
 
@@ -195,7 +203,7 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
 
   test "converge! provisions the DDC dir under an existing shared root" do
     Given "a cooperative shared root provisioned before the DDC dir existed"
-    shared_root = Dir.mktmpdir
+    shared_root = Dir.mktmpdir(nil, @tmp)
     executor = converged_identity_executor(capture_results: cooperative_root(shared_root))
 
     When "converging"
@@ -218,7 +226,7 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
   # re-grouped, never followed.
   test "converge! grants a shared root that is not the cooperative space status inspects — #{what}" do
     Given "a converged host whose shared root stats as #{stat.strip.inspect}"
-    shared_root = Dir.mktmpdir
+    shared_root = Dir.mktmpdir(nil, @tmp)
     FileUtils.mkdir_p(File.join(shared_root, "ddc"))
     executor = converged_identity_executor(capture_results: { ["stat", "-f", "%Sg %Sp", shared_root] => stat })
     ui = RecordingUi.new
@@ -243,7 +251,7 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
 
   test "converge! runs no chmod on a shared root already 2775 in group dev" do
     Given "a converged host whose shared root stats cooperative"
-    shared_root = Dir.mktmpdir
+    shared_root = Dir.mktmpdir(nil, @tmp)
     FileUtils.mkdir_p(File.join(shared_root, "ddc"))
     executor = converged_identity_executor(capture_results: cooperative_root(shared_root))
 
@@ -257,11 +265,11 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
   test "converge! migrates ~/.dev artifacts into the shared root, leaving per-user state" do
     Given "a home data dir carrying artifacts and mutable state"
     executor = converged_identity_executor
-    home_dev = Dir.mktmpdir
+    home_dev = Dir.mktmpdir(nil, @tmp)
     FileUtils.mkdir_p(File.join(home_dev, "engines", "ue5"))
     FileUtils.mkdir_p(File.join(home_dev, "cache"))
     FileUtils.mkdir_p(File.join(home_dev, "state"))
-    shared_root = File.join(Dir.mktmpdir, "dev")
+    shared_root = File.join(Dir.mktmpdir(nil, @tmp), "dev")
 
     When "converging"
     bootstrap(executor, data_root: shared_root, home_dev: home_dev).converge!
@@ -276,9 +284,9 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
 
   test "migration skips entries the shared root already holds" do
     Given "a cooperative shared root that already carries an engines tree"
-    home_dev = Dir.mktmpdir
+    home_dev = Dir.mktmpdir(nil, @tmp)
     FileUtils.mkdir_p(File.join(home_dev, "engines", "stale"))
-    shared_root = Dir.mktmpdir
+    shared_root = Dir.mktmpdir(nil, @tmp)
     FileUtils.mkdir_p(File.join(shared_root, "engines", "current"))
     executor = converged_identity_executor(capture_results: cooperative_root(shared_root))
 
@@ -308,7 +316,7 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
   # ran `brew trust` itself to get on.
   test "converge! has the agent user trust the deployment's tap — as the agent, through sudo, the brew dev found" do
     Given "a converged host with brew (its lock dir cooperative) and the org tap"
-    brew = brew_in(Dir.mktmpdir)
+    brew = brew_in(Dir.mktmpdir(nil, @tmp))
     executor = converged_identity_executor(brew_executable: brew, capture_results: cooperative_locks(brew))
     ui = RecordingUi.new
 
@@ -326,7 +334,7 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
   # first brew is the tap trust, so the lock dir is granted before it.
   test "converge! grants the group brew's lock dir — and the locks in it — before the agent's first brew, the tap trust" do
     Given "a converged host whose brew lock dir is the prefix owner's alone"
-    prefix = Dir.mktmpdir
+    prefix = Dir.mktmpdir(nil, @tmp)
     brew = brew_in(prefix)
     executor = converged_identity_executor(brew_executable: brew)
     ui = RecordingUi.new
@@ -356,7 +364,7 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
   # at creation, so a cooperative dir without it is re-granted once.
   test "a cooperative lock dir whose locks do not inherit the grant is re-granted: the inheriting ACE lands" do
     Given "a converged host whose lock dir is in the group and setgid, carrying no inheriting entry"
-    prefix = Dir.mktmpdir
+    prefix = Dir.mktmpdir(nil, @tmp)
     brew = brew_in(prefix)
     locks = File.join(prefix, "var", "homebrew", "locks")
     executor = converged_identity_executor(
@@ -373,7 +381,7 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
 
   test "no lock dir step when the agent owns the prefix — it takes its own locks" do
     Given "a converged host whose brew prefix the agent owns"
-    brew = brew_in(Dir.mktmpdir)
+    brew = brew_in(Dir.mktmpdir(nil, @tmp))
     executor = converged_identity_executor(brew_executable: brew, owner_of: ->(_prefix) { "ai-agent" })
 
     When "converging"
@@ -386,7 +394,7 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
 
   test "brew_locks_cooperative? reads the dir's group and setgid and that locks inherit the group's write — #{what}" do
     Given
-    prefix = Dir.mktmpdir
+    prefix = Dir.mktmpdir(nil, @tmp)
     brew = brew_in(prefix)
     locks = File.join(prefix, "var", "homebrew", "locks")
     executor = RecordedBootstrapExecutor.new(capture_results: {
@@ -419,7 +427,7 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
   # in every status and re-granted the lock dir on every register.
   test "a converged lock dir — its ACE printed in the directory dialect — gets no second grant: converge! runs no chmod" do
     Given "a converged host whose lock dir reads back as `ls -le` prints it on a Mac"
-    brew = brew_in(Dir.mktmpdir)
+    brew = brew_in(Dir.mktmpdir(nil, @tmp))
     executor = converged_identity_executor(brew_executable: brew, capture_results: cooperative_locks(brew))
 
     When "converging again"
@@ -442,7 +450,7 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
 
   test "a brew without `trust` (nonzero exit) is a warning naming the by-hand command, not StepFailedError" do
     Given "a converged host whose brew predates `brew trust`"
-    brew = brew_in(Dir.mktmpdir)
+    brew = brew_in(Dir.mktmpdir(nil, @tmp))
     executor = converged_identity_executor(fail_matching: "trust", brew_executable: brew)
     ui = RecordingUi.new
 
@@ -615,9 +623,9 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
   test "after_enroll! grants the _work tree cooperatively and wires the service" do
     Given "a freshly enrolled runner dir"
     executor = RecordedBootstrapExecutor.new
-    runner_dir = Dir.mktmpdir
+    runner_dir = Dir.mktmpdir(nil, @tmp)
     File.write(File.join(runner_dir, ".service"), "actions.runner.d3mlabs-x.mac\n")
-    agents_dir = Dir.mktmpdir
+    agents_dir = Dir.mktmpdir(nil, @tmp)
     plist = File.join(agents_dir, "actions.runner.d3mlabs-x.mac.plist")
     work = File.join(runner_dir, "_work")
 
@@ -645,9 +653,9 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
   test "after_enroll! writes the slot number into that slot's service env" do
     Given "slot 3's freshly enrolled runner dir"
     executor = RecordedBootstrapExecutor.new
-    runner_dir = Dir.mktmpdir
+    runner_dir = Dir.mktmpdir(nil, @tmp)
     File.write(File.join(runner_dir, ".service"), "actions.runner.d3mlabs-x.mac-3\n")
-    agents_dir = Dir.mktmpdir
+    agents_dir = Dir.mktmpdir(nil, @tmp)
     plist = File.join(agents_dir, "actions.runner.d3mlabs-x.mac-3.plist")
 
     When "converging the post-enrollment steps for slot 3"
@@ -664,8 +672,8 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
   test "after_enroll! uses the .service record verbatim when it is a plist path (macOS svc.sh shape)" do
     Given "a runner dir whose .service records the full plist path, as macOS svc.sh writes it"
     executor = RecordedBootstrapExecutor.new
-    runner_dir = Dir.mktmpdir
-    agents_dir = Dir.mktmpdir
+    runner_dir = Dir.mktmpdir(nil, @tmp)
+    agents_dir = Dir.mktmpdir(nil, @tmp)
     plist = File.join(agents_dir, "actions.runner.d3mlabs.mac.plist")
     File.write(File.join(runner_dir, ".service"), "#{plist}\n")
 
@@ -680,9 +688,9 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
   test "after_enroll! adds plist keys when Set finds none" do
     Given "PlistBuddy Set failing (fresh plist without the keys)"
     executor = RecordedBootstrapExecutor.new(fail_matching: "Set :")
-    runner_dir = Dir.mktmpdir
+    runner_dir = Dir.mktmpdir(nil, @tmp)
     File.write(File.join(runner_dir, ".service"), "actions.runner.d3mlabs-x.mac\n")
-    agents_dir = Dir.mktmpdir
+    agents_dir = Dir.mktmpdir(nil, @tmp)
     plist = File.join(agents_dir, "actions.runner.d3mlabs-x.mac.plist")
 
     When "converging the post-enrollment steps"
@@ -698,7 +706,7 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
   test "after_enroll! raises when the runner dir carries no service record" do
     Given "a runner dir the ceremony never installed a service into"
     executor = RecordedBootstrapExecutor.new
-    runner_dir = Dir.mktmpdir
+    runner_dir = Dir.mktmpdir(nil, @tmp)
 
     When "converging the post-enrollment steps"
     bootstrap(executor).after_enroll!(runner_dir: runner_dir, slot: 1)
@@ -710,7 +718,7 @@ class Dev::JobIdentity::DarwinTest < Minitest::Test
   test "after_enroll! is the grant and the service, nothing about an agent CLI — what the identity needs beyond is the declaring project's" do
     Given "a brewless host"
     executor = RecordedBootstrapExecutor.new
-    runner_dir = Dir.mktmpdir
+    runner_dir = Dir.mktmpdir(nil, @tmp)
     File.write(File.join(runner_dir, ".service"), "actions.runner.d3mlabs-x.mac\n")
     ui = RecordingUi.new
 

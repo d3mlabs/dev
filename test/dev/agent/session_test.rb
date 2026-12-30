@@ -1,6 +1,7 @@
 # typed: false
 # frozen_string_literal: true
 
+require "fileutils"
 require "test_helper"
 require "dev/agent/model_selection"
 require "dev/agent/permission_policy"
@@ -15,6 +16,15 @@ transform!(RSpock::AST::Transformation)
 class Dev::Agent::SessionTest < Minitest::Test
   include FixtureAcpAgent
 
+  def setup
+    @tmp = Dir.mktmpdir("session-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
+
   Source = Dev::Agent::ModelSelection::Source
 
   test "the handshake, the session, the model, the turn: initialize, authenticate when advertised, session/new with the MCP allowlist, set_model, prompt — and the final text" do
@@ -26,7 +36,7 @@ class Dev::Agent::SessionTest < Minitest::Test
     }
     agent = fixture_agent(scenario)
     stream = RecordingStream.new
-    cwd = Dir.mktmpdir
+    cwd = Dir.mktmpdir(nil, @tmp)
     mcp = [{ "name" => "gh", "command" => "gh-mcp", "args" => [], "env" => [] }]
 
     When
@@ -52,7 +62,7 @@ class Dev::Agent::SessionTest < Minitest::Test
     agent = fixture_agent({ "turns" => [{ "chunks" => ["ok"], "usage" => updates }] })
 
     When
-    result = session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+    result = session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir(nil, @tmp), model: model(nil, Source::Provider))
 
     Then
     result.usage&.to_s == label
@@ -71,7 +81,7 @@ class Dev::Agent::SessionTest < Minitest::Test
     agent = fixture_agent({ "turns" => [{ "chunks" => ["ok"] }] })
 
     When
-    result = session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+    result = session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir(nil, @tmp), model: model(nil, Source::Provider))
 
     Then
     agent.methods_called == %w[initialize session/new session/prompt]
@@ -87,8 +97,8 @@ class Dev::Agent::SessionTest < Minitest::Test
     by_flag = fixture_agent(scenario)
 
     When
-    unnamed = session(by_default, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
-    named = session(by_flag, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model("Acme Large", Source::Flag))
+    unnamed = session(by_default, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir(nil, @tmp), model: model(nil, Source::Provider))
+    named = session(by_flag, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir(nil, @tmp), model: model("Acme Large", Source::Flag))
 
     Then
     unnamed.model == current
@@ -107,7 +117,7 @@ class Dev::Agent::SessionTest < Minitest::Test
     stream = RecordingStream.new
 
     When
-    session(agent, stream, force: force).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+    session(agent, stream, force: force).run(prompt: "p", cwd: Dir.mktmpdir(nil, @tmp), model: model(nil, Source::Provider))
 
     Then "the answer the agent received, and the decision event before the tool's update"
     agent.messages.find { |message| message["id"] == 101 }["result"] == { "outcome" => { "outcome" => "selected", "optionId" => option } }
@@ -126,7 +136,7 @@ class Dev::Agent::SessionTest < Minitest::Test
     agent = fixture_agent({ "turns" => [{ "permission" => { "kind" => kind, "title" => "Tool", "options" => options }, "chunks" => ["done"] }] })
 
     When
-    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir(nil, @tmp), model: model(nil, Source::Provider))
 
     Then
     agent.messages.find { |message| message["id"] == 101 }["result"] == { "outcome" => { "outcome" => "selected", "optionId" => option } }
@@ -143,7 +153,7 @@ class Dev::Agent::SessionTest < Minitest::Test
     agent = fixture_agent({ "turns" => [{ "permission" => { "kind" => "read", "title" => "Tool", "options" => options } }] })
 
     When
-    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir(nil, @tmp), model: model(nil, Source::Provider))
 
     Then
     error = raises Dev::Agent::Session::TransportError
@@ -155,7 +165,7 @@ class Dev::Agent::SessionTest < Minitest::Test
     agent = fixture_agent({ "turns" => [{ "request" => "fs/read_text_file", "chunks" => ["done"] }] })
 
     When
-    result = session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+    result = session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir(nil, @tmp), model: model(nil, Source::Provider))
 
     Then
     agent.messages.find { |message| message["id"] == 101 }["error"] == { "code" => -32_601, "message" => "method not supported: fs/read_text_file" }
@@ -174,7 +184,7 @@ class Dev::Agent::SessionTest < Minitest::Test
     slept = []
 
     When
-    result = session(agent, stream, sleeper: ->(seconds) { slept << seconds }).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+    result = session(agent, stream, sleeper: ->(seconds) { slept << seconds }).run(prompt: "p", cwd: Dir.mktmpdir(nil, @tmp), model: model(nil, Source::Provider))
 
     Then "three prompts on one session, two waits, the resume prompt naming the error, the text as paragraphs"
     agent.requests("session/prompt").size == 3
@@ -204,7 +214,7 @@ class Dev::Agent::SessionTest < Minitest::Test
     slept = []
 
     When
-    result = session(agent, stream, sleeper: ->(seconds) { slept << seconds }).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+    result = session(agent, stream, sleeper: ->(seconds) { slept << seconds }).run(prompt: "p", cwd: Dir.mktmpdir(nil, @tmp), model: model(nil, Source::Provider))
 
     Then "two prompts on one session, one wait, the resume prompt naming the error, the turn recorded as a resume"
     agent.requests("session/prompt").size == 2
@@ -224,7 +234,7 @@ class Dev::Agent::SessionTest < Minitest::Test
     slept = []
 
     When
-    session(agent, RecordingStream.new, sleeper: ->(seconds) { slept << seconds }).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+    session(agent, RecordingStream.new, sleeper: ->(seconds) { slept << seconds }).run(prompt: "p", cwd: Dir.mktmpdir(nil, @tmp), model: model(nil, Source::Provider))
 
     Then "the retriable line and three internal errors were resumed, the fourth raises"
     error = raises Dev::Agent::Session::TransportError
@@ -240,7 +250,7 @@ class Dev::Agent::SessionTest < Minitest::Test
     slept = []
 
     When
-    session(agent, RecordingStream.new, sleeper: ->(seconds) { slept << seconds }).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+    session(agent, RecordingStream.new, sleeper: ->(seconds) { slept << seconds }).run(prompt: "p", cwd: Dir.mktmpdir(nil, @tmp), model: model(nil, Source::Provider))
 
     Then
     error = raises Dev::Agent::Session::TransportError
@@ -255,7 +265,7 @@ class Dev::Agent::SessionTest < Minitest::Test
     stream = RecordingStream.new
 
     When
-    session(agent, stream).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+    session(agent, stream).run(prompt: "p", cwd: Dir.mktmpdir(nil, @tmp), model: model(nil, Source::Provider))
 
     Then
     error = raises Dev::Agent::Session::RunFailedError
@@ -268,7 +278,7 @@ class Dev::Agent::SessionTest < Minitest::Test
     agent = fixture_agent({ "turns" => [{ "chunks" => ["partial"], "stop" => "max_tokens" }] })
 
     When
-    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir(nil, @tmp), model: model(nil, Source::Provider))
 
     Then
     error = raises Dev::Agent::Session::RunFailedError
@@ -281,7 +291,7 @@ class Dev::Agent::SessionTest < Minitest::Test
     agent = fixture_agent({ "stderr" => "segfault-ish", "turns" => [{ "drop" => true }] })
 
     When
-    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir(nil, @tmp), model: model(nil, Source::Provider))
 
     Then
     error = raises Dev::Agent::Session::TransportError
@@ -295,7 +305,7 @@ class Dev::Agent::SessionTest < Minitest::Test
     agent = fixture_agent({ "exit_at_start" => 2, "stderr" => "no API key" })
 
     When
-    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir(nil, @tmp), model: model(nil, Source::Provider))
 
     Then
     error = raises Dev::Agent::Session::TransportError
@@ -309,7 +319,7 @@ class Dev::Agent::SessionTest < Minitest::Test
     agent = fixture_agent({ "noise" => noise, "turns" => [{ "chunks" => ["ok"] }] })
 
     When
-    result = session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+    result = session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir(nil, @tmp), model: model(nil, Source::Provider))
 
     Then
     result.text == "ok"
@@ -325,7 +335,7 @@ class Dev::Agent::SessionTest < Minitest::Test
     agent = fixture_agent({ "noise" => noise, "turns" => [{ "drop" => true }] })
 
     When
-    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir(nil, @tmp), model: model(nil, Source::Provider))
 
     Then
     error = raises Dev::Agent::Session::TransportError
@@ -343,7 +353,7 @@ class Dev::Agent::SessionTest < Minitest::Test
     stream = RecordingStream.new
 
     When
-    result = session(agent, stream).run(prompt: "go on", cwd: Dir.mktmpdir, model: model(nil, Source::Provider), resume: "sess-old")
+    result = session(agent, stream).run(prompt: "go on", cwd: Dir.mktmpdir(nil, @tmp), model: model(nil, Source::Provider), resume: "sess-old")
 
     Then
     agent.methods_called == %w[initialize session/load session/prompt]
@@ -359,7 +369,7 @@ class Dev::Agent::SessionTest < Minitest::Test
     stream = RecordingStream.new
 
     When
-    result = session(agent, stream).run(prompt: "go on", cwd: Dir.mktmpdir, model: model(nil, Source::Provider), resume: "sess-old")
+    result = session(agent, stream).run(prompt: "go on", cwd: Dir.mktmpdir(nil, @tmp), model: model(nil, Source::Provider), resume: "sess-old")
 
     Then
     agent.methods_called == %w[initialize session/new session/prompt]
@@ -375,7 +385,7 @@ class Dev::Agent::SessionTest < Minitest::Test
     agent = fixture_agent({ "models" => [{ "modelId" => "a-1", "name" => "Acme One" }, { "modelId" => "a-2", "name" => "Acme Two" }] })
 
     When
-    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model(asked, Source::Flag))
+    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir(nil, @tmp), model: model(asked, Source::Flag))
 
     Then
     error = raises Dev::Agent::Client::UnknownModelError
@@ -395,8 +405,8 @@ class Dev::Agent::SessionTest < Minitest::Test
     listless = fixture_agent({})
 
     When
-    by_prefix = session(listing, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model("Bet", Source::Flag))
-    as_typed = session(listless, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model("whatever", Source::Flag))
+    by_prefix = session(listing, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir(nil, @tmp), model: model("Bet", Source::Flag))
+    as_typed = session(listless, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir(nil, @tmp), model: model("whatever", Source::Flag))
 
     Then
     by_prefix.model == "b-1"
@@ -408,7 +418,7 @@ class Dev::Agent::SessionTest < Minitest::Test
     agent = fixture_agent({}, extensions: {})
 
     When
-    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir, model: model("m", Source::Flag))
+    session(agent, RecordingStream.new).run(prompt: "p", cwd: Dir.mktmpdir(nil, @tmp), model: model("m", Source::Flag))
 
     Then
     raises Dev::Agent::Client::ModelSelectionUnsupportedError
@@ -421,7 +431,7 @@ class Dev::Agent::SessionTest < Minitest::Test
 
     When
     Dev::Agent::Session.new(provider: provider, stream: RecordingStream.new, permission_policy: Dev::Agent::PermissionPolicy.new(force: false))
-      .run(prompt: "p", cwd: Dir.mktmpdir, model: model(nil, Source::Provider))
+      .run(prompt: "p", cwd: Dir.mktmpdir(nil, @tmp), model: model(nil, Source::Provider))
 
     Then
     error = raises Dev::Agent::Session::ProviderMissingError

@@ -115,7 +115,7 @@ class ShadowenvUnrealTest < Minitest::Test
   test "setup! writes lisp file and returns true" do
     Given "a project root and a valid UE root"
     tmpdir = Dir.mktmpdir("shadowenv-unreal-setup-")
-    ue_root = create_fake_ue_root(Dir.mktmpdir("fake-ue-"))
+    ue_root = create_fake_ue_root(Dir.mktmpdir("fake-ue-", tmpdir))
 
     When "calling setup!"
     result = Dev::ShadowenvUnreal.setup!(project_root: tmpdir, ue_root: ue_root)
@@ -133,22 +133,28 @@ class ShadowenvUnrealTest < Minitest::Test
   end
 
   test "setup! returns false when no UE root is available, and says nothing on the process's streams: the answer is the caller's to report (dev#828)" do
+    Given "a project root"
+    tmpdir = Dir.mktmpdir("shadowenv-unreal-none-")
+
     When "calling setup! without a root"
     result = nil
     out, err = capture_io do
-      result = Dev::ShadowenvUnreal.setup!(project_root: Dir.mktmpdir("shadowenv-unreal-none-"), ue_root: nil)
+      result = Dev::ShadowenvUnreal.setup!(project_root: tmpdir, ue_root: nil)
     end
 
     Then
     _ * Dev::ShadowenvUnreal.method(:detect_ue_root) >> nil
     result == false
     out.empty? && err.empty?
+
+    Cleanup
+    FileUtils.rm_rf(tmpdir)
   end
 
   test "setup! includes UE_PROJECT in lisp when specified" do
     Given "a project root and both UE root and project"
     tmpdir = Dir.mktmpdir("shadowenv-unreal-setup-")
-    ue_root = create_fake_ue_root(Dir.mktmpdir("fake-ue-"))
+    ue_root = create_fake_ue_root(Dir.mktmpdir("fake-ue-", tmpdir))
 
     When "calling setup! with ue_project"
     Dev::ShadowenvUnreal.setup!(

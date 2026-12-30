@@ -26,6 +26,15 @@ transform!(RSpock::AST::Transformation)
 class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
   include SorbetHelper
 
+  def setup
+    @tmp = Dir.mktmpdir("runner-grant-command-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
+
   # The GitHub boundary as grant reads and writes it: the org's groups by
   # name, each group's selected repos, the repos themselves (private, with
   # a derived id, unless named), the scopes the login is refused at — and
@@ -147,8 +156,8 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
 
   test "tab completes the group positional offline from this host's enrollments: each org and each org group, the runner user's home scanned too; nothing once an id is typed" do
     Given "an agent slot in ai-flow under the operator's home, a human pool's slot in builders under the runner user's, a repo-scoped slot beside them"
-    home = Dir.mktmpdir
-    runner_home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
+    runner_home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     write_runner(runner_home, "actions-runner-builders", scope: "d3mlabs", name: "box-builders", pool: "builders")
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "box")
@@ -163,7 +172,7 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
 
   test "the default host rule is RunnerUser.for_host, asked for this host's runner user when the completions are read" do
     Given "discovery over an empty home, the host rule intercepted at its platform seam"
-    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir)
+    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir(nil, @tmp))
 
     When "grant is built with every default and its completions read (built here, not in Given: the Then interactions arm before When, and the discovery default is taken at construction — built earlier it scans this machine's home)"
     command = Dev::Cli::Builtins::RunnerGrantCommand.new
@@ -217,7 +226,7 @@ class Dev::Cli::Builtins::RunnerGrantCommandTest < Minitest::Test
 
   test "--role <name> from the declaring checkout binds the declaration from the tree: the group at the checkout's org, nothing read through gh for it" do
     Given "ai-flow's own checkout at 2.4.1, granting homebrew-d3mlabs"
-    root = Dir.mktmpdir("grant-ai-flow")
+    root = Dir.mktmpdir("grant-ai-flow", @tmp)
     File.write(File.join(root, Dev::Lifecycle::ProjectVersion::FILE_NAME), "2.4.1\n")
     registry = GroupRegistry.new(groups: { ["d3mlabs", "ai-flow"] => self.class.ai_flow_group })
     harness = build_harness(registry: registry, repo: "d3mlabs/ai-flow")

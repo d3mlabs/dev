@@ -17,7 +17,8 @@
 #   scenario/hold                  when present, after the events: wait for
 #                                  SIGINT, or for `scenario/release`, before the tally
 #   scenario/status                the exit status, 0 when absent
-#   scenario/pause                 seconds between events, 0.05 when absent
+#   scenario/pause                 seconds between events, 0.05 when absent; a
+#                                  hold is looked at every hundredth regardless
 #
 # One line per event goes to stdout as the log and one line to stderr
 # first, so a watcher's tail of `driver.log` has both to compare. It
@@ -64,7 +65,7 @@ lines.each do |line|
   puts event.values_at("event", "ref", "state").compact.join(" ")
   sleep(pause)
 end
-sleep(pause) until interrupted || scenario.join("release").file? if scenario.join("hold").file?
+sleep(0.01) until interrupted || scenario.join("release").file? if scenario.join("hold").file?
 if interrupted
   append.call(stopped.read)
   puts "stopped"

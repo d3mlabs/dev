@@ -14,17 +14,26 @@ require "tmpdir"
 # through and nothing that would name a user on the host.
 transform!(RSpock::AST::Transformation)
 class Dev::JobIdentity::InContainerTest < Minitest::Test
+  def setup
+    @tmp = Dir.mktmpdir("in-container-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
+
   # The in-container adapter over a recorded executor for the `ai-agent`
   # identity: a tmp data root (its stat is canned by the executor), a tmp
   # systemd dir. No brew and no tap are taken: the identity has neither.
-  def bootstrap(executor, data_root: Dir.mktmpdir, **kwargs)
-    defaults = { user: "ai-agent", data_root: data_root, systemd_dir: Dir.mktmpdir }
+  def bootstrap(executor, data_root: Dir.mktmpdir(nil, @tmp), **kwargs)
+    defaults = { user: "ai-agent", data_root: data_root, systemd_dir: Dir.mktmpdir(nil, @tmp) }
     Dev::JobIdentity::InContainer.new(executor: executor, ui: RecordingUi.new, **defaults.merge(kwargs))
   end
 
   test "converge! is a no-op when the runner user is in the group and the data root is shared" do
     Given "a host where the runner user is in the group and the root is cooperative"
-    data_root = Dir.mktmpdir
+    data_root = Dir.mktmpdir(nil, @tmp)
     executor = converged_executor(data_root)
 
     When "converging"
@@ -40,7 +49,7 @@ class Dev::JobIdentity::InContainerTest < Minitest::Test
   # root's group, through which the container's writes land.
   test "converge! enrolls the runner user alone in the group — no useradd, no sudoers drop-in, no brew locks, no tap trust" do
     Given "a host with the group but nobody in it"
-    data_root = Dir.mktmpdir
+    data_root = Dir.mktmpdir(nil, @tmp)
     executor = converged_executor(data_root, except_captures: [["id", "-nG", "runner"]])
     ui = RecordingUi.new
 
@@ -54,7 +63,7 @@ class Dev::JobIdentity::InContainerTest < Minitest::Test
 
   test "converge! creates the group when missing, then enrolls the runner user" do
     Given "a host without the group"
-    data_root = Dir.mktmpdir
+    data_root = Dir.mktmpdir(nil, @tmp)
     executor = converged_executor(data_root, except_probes: [["getent", "group", "dev"]], except_captures: [["id", "-nG", "runner"]])
 
     When "converging"
@@ -66,7 +75,7 @@ class Dev::JobIdentity::InContainerTest < Minitest::Test
 
   test "converge! asserts the data root shared, never provisions it" do
     Given "a data root in another group"
-    data_root = Dir.mktmpdir
+    data_root = Dir.mktmpdir(nil, @tmp)
     executor = RecordedBootstrapExecutor.new(
       probe_results: converged_probes,
       capture_results: converged_captures(data_root).merge(["stat", "-c", "%G %A", data_root] => "root drwxrwsr-x\n"),
@@ -145,9 +154,9 @@ class Dev::JobIdentity::InContainerTest < Minitest::Test
   test "after_enroll! grants the _work tree and installs the spawn drop-in around a stop / daemon-reload / start" do
     Given "a freshly enrolled runner dir and an empty systemd dir"
     executor = RecordedBootstrapExecutor.new
-    runner_dir = Dir.mktmpdir
+    runner_dir = Dir.mktmpdir(nil, @tmp)
     File.write(File.join(runner_dir, ".service"), "actions.runner.JPDuchesne-snappy.JPSFF-agent.service\n")
-    systemd_dir = Dir.mktmpdir
+    systemd_dir = Dir.mktmpdir(nil, @tmp)
     work = File.join(runner_dir, "_work")
     drop_in = File.join(systemd_dir, "actions.runner.JPDuchesne-snappy.JPSFF-agent.service.d", "ai-flow-agent.conf")
     ui = RecordingUi.new
@@ -179,9 +188,9 @@ class Dev::JobIdentity::InContainerTest < Minitest::Test
   test "after_enroll! rewrites a drop-in a host-user register wrote for the slot" do
     Given "a drop-in naming AI_FLOW_AGENT_USER for this slot"
     executor = RecordedBootstrapExecutor.new
-    runner_dir = Dir.mktmpdir
+    runner_dir = Dir.mktmpdir(nil, @tmp)
     File.write(File.join(runner_dir, ".service"), "actions.runner.JPDuchesne-snappy.JPSFF-agent.service\n")
-    systemd_dir = Dir.mktmpdir
+    systemd_dir = Dir.mktmpdir(nil, @tmp)
     drop_in_dir = File.join(systemd_dir, "actions.runner.JPDuchesne-snappy.JPSFF-agent.service.d")
     FileUtils.mkdir_p(drop_in_dir)
     host_user = Dev::JobIdentity::Linux.new(user: "ai-agent", executor: executor, ui: RecordingUi.new, brew_executable: nil, tap: nil)
@@ -197,9 +206,9 @@ class Dev::JobIdentity::InContainerTest < Minitest::Test
   test "after_enroll! leaves a drop-in already naming the spawn alone — the service is not bounced" do
     Given "a drop-in matching the desired content"
     executor = RecordedBootstrapExecutor.new
-    runner_dir = Dir.mktmpdir
+    runner_dir = Dir.mktmpdir(nil, @tmp)
     File.write(File.join(runner_dir, ".service"), "actions.runner.JPDuchesne-snappy.JPSFF-agent.service\n")
-    systemd_dir = Dir.mktmpdir
+    systemd_dir = Dir.mktmpdir(nil, @tmp)
     bs = bootstrap(executor, systemd_dir: systemd_dir)
     drop_in_dir = File.join(systemd_dir, "actions.runner.JPDuchesne-snappy.JPSFF-agent.service.d")
     FileUtils.mkdir_p(drop_in_dir)

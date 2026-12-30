@@ -45,6 +45,9 @@ module Dev
 
       BUMP_MESSAGE = "Bump version to %<version>s"
       REMOTE = "origin"
+      # Succeeds in a checkout with a commit; fails outside one, or before
+      # the first commit.
+      HEAD_EXISTS = T.let(["rev-parse", "--verify", "--quiet", "HEAD"].freeze, Git::Argv)
 
       # The bump of the version the project keeps in source.
       class VersionBump < T::Struct
@@ -251,18 +254,19 @@ module Dev
         @git.succeeds?(["rev-parse", "--verify", "--quiet", "refs/tags/#{tag.name}"])
       end
 
+      # A checkout with a commit, and nothing in its status.
+      #
       # @return [void]
       # @raise [NotACheckoutError]
       # @raise [DirtyTreeError]
       sig { void }
       def assert_clean!
-        state = GitState.read(@git.root)
-        raise NotACheckoutError, "#{@git.root} is not a git checkout with a commit — a release is cut from one" if state.sha.nil?
-        return unless state.dirty
+        raise NotACheckoutError, "#{@git.root} is not a git checkout with a commit — a release is cut from one" unless @git.succeeds?(HEAD_EXISTS)
 
-        raise DirtyTreeError,
-          "the working tree is not clean — commit or stash first; a release is cut from what is committed:\n" \
-            "#{@git.capture(["status", "--porcelain"]).strip}"
+        status = @git.capture(["status", "--porcelain"]).strip
+        return if status.empty?
+
+        raise DirtyTreeError, "the working tree is not clean — commit or stash first; a release is cut from what is committed:\n#{status}"
       end
 
       # @param tag [ReleaseTag]

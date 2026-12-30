@@ -14,6 +14,15 @@ require "tmpdir"
 
 transform!(RSpock::AST::Transformation)
 class Dev::RunnerTeardownTest < Minitest::Test
+  def setup
+    @tmp = Dir.mktmpdir("runner-teardown-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
+
   # Records every CLI invocation (system and capture alike, in order) and
   # answers captures from a responder, so a teardown runs end to end
   # against real tempdir runner dirs without svc.sh, config.sh or gh.
@@ -51,7 +60,7 @@ class Dev::RunnerTeardownTest < Minitest::Test
 
   test "teardown! stops + uninstalls the service, deregisters at the enrollment's own scope, clears the four files" do
     Given "an enrollment with an installed service"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner", scope: "JPDuchesne/snappy", name: "JPSFF")
     %w[.credentials .credentials_rsaparams].each { |f| File.write(File.join(dir, f), "secret") }
     File.write(File.join(dir, ".service"), "actions.runner.JPDuchesne-snappy.JPSFF.service\n")
@@ -85,7 +94,7 @@ class Dev::RunnerTeardownTest < Minitest::Test
 
   test "teardown! of another user's enrollment deregisters and clears the files as that user, through sudo (dev#310)" do
     Given "an enrollment whose dir belongs to the runner user — the teardown runs as the operator"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     File.write(File.join(dir, ".service"), "actions.runner.JPDuchesne-snappy.JPSFF.service\n")
     exec = RecordingExecutor.new(&minting_responder)
@@ -112,7 +121,7 @@ class Dev::RunnerTeardownTest < Minitest::Test
 
   test "teardown! skips the service steps when no service is installed, and says so" do
     Given "an enrollment without a .service marker"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     exec = RecordingExecutor.new(&minting_responder)
     ui = RecordingUi.new
@@ -130,7 +139,7 @@ class Dev::RunnerTeardownTest < Minitest::Test
 
   test "teardown! mints the remove token at an org scope's orgs/ endpoint" do
     Given "an org enrollment"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-ai", scope: "d3mlabs", name: "mac-box")
     exec = RecordingExecutor.new(&minting_responder)
     teardown = build_teardown(executor: exec)
@@ -144,7 +153,7 @@ class Dev::RunnerTeardownTest < Minitest::Test
 
   test "teardown! on macOS drives svc.sh without sudo (a per-user LaunchAgent)" do
     Given "an enrollment with a service, on a Mac"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-ai", scope: "d3mlabs", name: "mac-box")
     File.write(File.join(dir, ".service"), "actions.runner.d3mlabs.mac-box.plist\n")
     exec = RecordingExecutor.new(&minting_responder)
@@ -159,7 +168,7 @@ class Dev::RunnerTeardownTest < Minitest::Test
 
   test "a registration the server no longer has counts as done: config.sh's 404 is reported, files still cleared" do
     Given "a config.sh remove that fails because the runner is gone server-side (superseded by --replace)"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner", scope: "JPDuchesne/snappy", name: "JPSFF")
     File.write(File.join(dir, ".credentials"), "secret")
     responder = lambda do |argv|
@@ -182,7 +191,7 @@ class Dev::RunnerTeardownTest < Minitest::Test
 
   test "any other config.sh remove failure is a TeardownFailedError carrying config.sh's output, files untouched" do
     Given "a config.sh remove that fails for a reason that is not a missing runner"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     responder = lambda do |argv|
       next ["RMTOKEN\n", "", true] if argv.any? { |arg| arg.include?("remove-token") }
@@ -203,7 +212,7 @@ class Dev::RunnerTeardownTest < Minitest::Test
 
   test "a service that will not stop or uninstall is a TeardownFailedError before anything is deregistered" do
     Given "an svc.sh whose uninstall fails"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner", scope: "JPDuchesne/snappy", name: "JPSFF")
     File.write(File.join(dir, ".service"), "unit\n")
     exec = RecordingExecutor.new(&minting_responder)
@@ -225,7 +234,7 @@ class Dev::RunnerTeardownTest < Minitest::Test
 
   test "a remove token that cannot be minted is a TeardownFailedError" do
     Given "a gh that cannot mint"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     responder = ->(_argv) { ["", "HTTP 404: Not Found (repo deleted)", false] }
     teardown = build_teardown(executor: RecordingExecutor.new(&responder))
@@ -242,7 +251,7 @@ class Dev::RunnerTeardownTest < Minitest::Test
 
   test "teardown! removes the slot's _work tree with the enrollment, saying what it drops and its size first — #{family}" do
     Given "an enrollment whose runner has run jobs (a _work tree), with its registration record"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-x", scope: "JPDuchesne/snappy", name: "JPSFF")
     File.write(File.join(dir, "config.sh"), "#!/bin/sh\n")
     write_registration(dir, role: role) if role != :none
@@ -272,7 +281,7 @@ class Dev::RunnerTeardownTest < Minitest::Test
 
   test "a slot from before the record in a runner group is another role's: its _work is scratch" do
     Given "a .runner naming a pool and no registration record"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     write_work_tree(dir)
     ui = RecordingUi.new
@@ -287,7 +296,7 @@ class Dev::RunnerTeardownTest < Minitest::Test
 
   test "a _work tree du cannot size is still removed, its size told as unknown" do
     Given "a du that fails"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     work = write_work_tree(dir)
     responder = lambda do |argv|
@@ -310,7 +319,7 @@ class Dev::RunnerTeardownTest < Minitest::Test
 
   test "another user's _work tree is sized and removed as that user, through sudo" do
     Given "an enrollment owned by the runner user, with a _work tree; the operator's sudo rm is what removes it"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     work = write_work_tree(dir)
     exec = removing_executor
@@ -328,7 +337,7 @@ class Dev::RunnerTeardownTest < Minitest::Test
 
   test "the tree's ownership is read per file, as the owner: find reports nothing foreign, so the owner's rm removes it" do
     Given "another user's _work tree whose files are all the owner's"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     work = write_work_tree(dir)
     exec = removing_executor
@@ -345,7 +354,7 @@ class Dev::RunnerTeardownTest < Minitest::Test
 
   test "a _work tree holding a file of another owner is removed as root, and the spin says so — #{why}" do
     Given "a _work tree under which find #{why}"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     work = write_work_tree(dir)
     exec = removing_executor do |argv|
@@ -369,13 +378,13 @@ class Dev::RunnerTeardownTest < Minitest::Test
 
     Where
     why                                               | find_answer
-    "prints a file written by a container's uid"      | ["#{Dir.mktmpdir}/_work/snappy/Intermediate/state.bin\n", "", true]
+    "prints a file written by a container's uid"      | ["/home/runner/actions-runner-snappy/_work/snappy/Intermediate/state.bin\n", "", true]
     "cannot walk a subtree the owner cannot read"     | ["", "find: Permission denied", false]
   end
 
   test "the operator's own _work tree with a foreign file in it is removed as root too" do
     Given "the operator's enrollment; find prints a foreign path"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     work = write_work_tree(dir)
     exec = removing_executor do |argv|
@@ -397,7 +406,7 @@ class Dev::RunnerTeardownTest < Minitest::Test
 
   test "a _work tree that is still there after the removal is a TeardownFailedError naming it — the enrollment itself is gone" do
     Given "another user's enrollment whose sudo rm does nothing"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     work = write_work_tree(dir)
     teardown = Dev::RunnerTeardown.new(executor: RecordingExecutor.new(&minting_responder), host_platform: "linux-x64", current_user: "jpduchesne")

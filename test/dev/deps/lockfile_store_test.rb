@@ -146,7 +146,7 @@ class Dev::Deps::LockfileStoreTest < Minitest::Test
     Then
     !@service.exists?
     @service.read == Dev::Deps::Lockfile::EMPTY
-    Dev::Deps::LockfileStore.new(dir: Dir.mktmpdir("empty-")).read == Dev::Deps::Lockfile::EMPTY
+    Dev::Deps::LockfileStore.new(dir: Dir.mktmpdir("empty-", @dir)).read == Dev::Deps::Lockfile::EMPTY
   end
 
   test "exists? is whether the directory carries a deps.lock" do

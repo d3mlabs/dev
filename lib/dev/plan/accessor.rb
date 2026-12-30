@@ -192,8 +192,12 @@ module Dev
 
       # How `watch`'s listing prints a time: local, to the minute.
       LISTING_TIME_FORMAT = "%Y-%m-%d %H:%M"
-      # How often `stop` looks for the stopped driver's tally, in seconds.
-      STOP_POLL_INTERVAL = 0.2
+      # How often a watcher, a board or a stop looks at a driver's record, in seconds.
+      POLL_INTERVAL = DriverWatcher::POLL_INTERVAL
+      # Holding still for seconds: between looks, and through a driver's tick.
+      Sleeper = T.type_alias { T.proc.params(seconds: Numeric).void }
+      # The process's own sleep; a test hands its own.
+      DEFAULT_SLEEPER = T.let(->(seconds) { Kernel.sleep(seconds) }, Sleeper)
       # How long a finished or abandoned build record is kept after its
       # last write before a starting driver removes it (dev#1196): the
       # one TTL across dev, what `dev cache gc` keeps an unused tree for.
@@ -300,6 +304,12 @@ module Dev
       #   its driver as; this dev's own `bin/dev` by default
       # @param clock [Proc] the instant now — what `pull` records as the
       #   header's `read_at`; the wall clock by default, a test's own otherwise
+      # @param poll_interval [Float] seconds between a watcher's, a board's or a
+      #   stop's looks at a driver's record
+      # @param sleeper [Proc] how a look's wait and a driver's tick hold still;
+      #   the process's sleep by default, a test's own otherwise
+      # @param drivers [Class] what starts a driver as a process of its own and
+      #   stops one by pid: `DriverProcess`, or a test's stand-in
       sig do
         params(
           project_root: Pathname,
@@ -323,12 +333,16 @@ module Dev
           screen_factory: T.nilable(ScreenFactory),
           dev: T::Array[String],
           clock: Orchestrator::Clock,
+          poll_interval: Float,
+          sleeper: Sleeper,
+          drivers: BoardSession::Drivers,
         ).void
       end
       def initialize(project_root:, ui:, command_line: CommandLine.new, workspace: nil, issues: nil,
                      settings: nil, merge_base: nil, host_service: nil, store: nil, pull_requests: nil, agent: nil,
                      node_pass: nil, executor_factory: nil, runs: nil, workflow_runs: nil, build_records: nil, node_locks: nil,
-                     checkouts: nil, screen_factory: nil, dev: ChildDev::OWN_DEV, clock: Orchestrator::DEFAULT_CLOCK)
+                     checkouts: nil, screen_factory: nil, dev: ChildDev::OWN_DEV, clock: Orchestrator::DEFAULT_CLOCK,
+                     poll_interval: POLL_INTERVAL, sleeper: DEFAULT_SLEEPER, drivers: DriverProcess)
         @project_root = project_root
         @ui = ui
         @build_records = build_records
@@ -336,6 +350,9 @@ module Dev
         @checkouts = checkouts
         @dev = dev
         @clock = clock
+        @poll_interval = poll_interval
+        @sleeper = sleeper
+        @drivers = drivers
         @screen_factory = T.let(
           screen_factory || lambda do
             HostProbeGuard.probe("the terminal (Screen.attached)", inject: "screen_factory:") do
@@ -1183,7 +1200,7 @@ module Dev
             graph_reader: @graph_reader, executor: executor, listener: listener,
             requester: driver.requester || ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
             runner: runner, driver_runner: driver_runner, watch_tick: watch_tick, reach: reach, model: model, dry: dry,
-            driver_run: driver.run_url, meter: @meter,
+            driver_run: driver.run_url, meter: @meter, sleeper: @sleeper,
           )
           note_departures(orchestrator, issue, ui) if reach
           orchestrator.run(issue, watch: !dry && watch)
@@ -1307,7 +1324,7 @@ module Dev
             requester: driver.requester || @ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
             runner: runner, driver_runner: driver_runner, watch_tick: watch_tick, reach: reach, model: model,
             dry: dry, driver_run: driver.run_url, paused: -> { written.paused? }, attended: attended, meter: @meter,
-            refresh: pass_refresh(dry),
+            refresh: pass_refresh(dry), sleeper: @sleeper,
           )
           note_departures(orchestrator, issue, @ui) if reach
           orchestrator.run(issue, watch: !dry)
@@ -1338,7 +1355,7 @@ module Dev
         end
 
         @ui.frame("Stopping #{record.driver.ref}") do
-          DriverProcess.interrupt(record.driver.pid)
+          @drivers.interrupt(record.driver.pid)
           tally = @ui.spin("Stopping driver #{record.driver.pid} (#{record.id}) and waiting for its tally") { await_tally(record) }
           if tally.nil?
             raise DriverNotRunningError,
@@ -1377,7 +1394,7 @@ module Dev
         screen = @screen_factory.call
         raise NoTerminalError, "`dev plan watch #{ref}` draws a board: it needs a terminal" if screen.nil?
 
-        BoardSession.new(screen: screen, records: build_records, record: record, issues: @issues, ui: @ui).run
+        BoardSession.new(screen: screen, records: build_records, record: record, issues: @issues, ui: @ui, poll_interval: @poll_interval, drivers: @drivers).run
       end
 
       # `dev plan open <ref> [--reach] [--local]` — the plan on the
@@ -1419,7 +1436,7 @@ module Dev
 
         running = build_records.newest(issue)
         if running && running.status == BuildRecord::Status::Running
-          BoardSession.new(screen: screen, records: build_records, record: running, issues: @issues, ui: @ui).run
+          BoardSession.new(screen: screen, records: build_records, record: running, issues: @issues, ui: @ui, poll_interval: @poll_interval, drivers: @drivers).run
           return
         end
 
@@ -1613,10 +1630,8 @@ module Dev
       # @raise [NoCheckoutError]
       sig { params(owner_repo: String).returns(NodeCheckout) }
       def checkout_of(owner_repo)
-        path = checkouts.locate(owner_repo)
-        raise NoCheckoutError, "this machine has no checkout of #{owner_repo} — `dev clone #{owner_repo}` first" if path.nil?
-
-        NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: path))
+        checkouts.checkout(owner_repo) ||
+          raise(NoCheckoutError, "this machine has no checkout of #{owner_repo} — `dev clone #{owner_repo}` first")
       end
 
       # `workflows-patch` off the PR, judged by the labels read back; a PR
@@ -1904,13 +1919,14 @@ module Dev
       end
       def watch_driver(issue, local:, reach:, dry:, jobs:, watch:, model:, json:, out:, err:, environment:, screen:, paused: false)
         id = DriverJob.from_environment(environment).dispatch_id || Dispatch.mint_id
-        driver = DriverProcess.spawn(
+        driver = @drivers.spawn(
           argv: driver_argv(issue, id, dispatched: !local, reach:, dry:, jobs:, watch:, model:, paused:, attended: local && !screen.nil?),
           env: ChildDev::SCRUBBED_ENV.merge(BuildRecords::DIR_ENV => build_records.root.to_s),
           dir: build_records.dir(id), chdir: @project_root,
         )
         status = DriverWatcher.new(
           driver: driver, records: build_records, id: id, issues: @issues, ui: @ui, out: out, err: err, screen: screen, json: json,
+          poll_interval: @poll_interval, sleeper: @sleeper, drivers: @drivers,
         ).run
         return if status.nil? || status.success?
 
@@ -2002,7 +2018,7 @@ module Dev
           return tally if tally
           return nil unless alive
 
-          sleep(STOP_POLL_INTERVAL)
+          @sleeper.call(@poll_interval)
         end
       end
 

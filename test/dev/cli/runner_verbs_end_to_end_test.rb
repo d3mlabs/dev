@@ -53,6 +53,15 @@ transform!(RSpock::AST::Transformation)
 class RunnerVerbsEndToEndTest < Minitest::Test
   include SorbetHelper
 
+  def setup
+    @tmp = Dir.mktmpdir("runner-verbs-end-to-end-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
+
   # The user this test runs as owns every slot dir it enrolls, so it plays
   # the Mac's operator every slot is expected to run as.
   ME = Etc.getpwuid(Process.uid).name
@@ -484,7 +493,7 @@ class RunnerVerbsEndToEndTest < Minitest::Test
   # A box whose identity double is this test's (typed_mock is Mocha's,
   # and lives in the test).
   def build_box
-    Box.new(identity_double: method(:identity_double).to_proc)
+    Box.new(identity_double: method(:identity_double).to_proc, tmp: @tmp)
   end
 
   # A job identity recording its admin steps into `events` and making the
@@ -502,16 +511,17 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     identity
   end
 
-  # One host against one GitHub: a tmp home for the slot dirs, the fake
-  # API, the loader, and the four verbs wired over the same seams — a Mac
-  # (no runner user), nothing at hand pinning an image.
+  # One host against one GitHub: a home for the slot dirs under the test's
+  # scratch dir, the fake API, the loader, and the four verbs wired over the
+  # same seams — a Mac (no runner user), nothing at hand pinning an image.
   class Box
     attr_reader :github, :loader, :ui, :identities, :identity_events, :home
 
-    def initialize(identity_double:)
+    def initialize(identity_double:, tmp:)
       @identity_double = identity_double
-      @home = Dir.mktmpdir("runner-verbs-home")
-      @shared_root = Dir.mktmpdir("runner-verbs-data-root")
+      @tmp = tmp
+      @home = Dir.mktmpdir("runner-verbs-home", @tmp)
+      @shared_root = Dir.mktmpdir("runner-verbs-data-root", @tmp)
       @github = FakeGitHub.new
       @loader = AiFlowLoader.new
       @ui = RecordingUi.new
@@ -585,7 +595,7 @@ class RunnerVerbsEndToEndTest < Minitest::Test
             reach_factory: ->(_identity) { raise "no runner user to read the lock as" },
             identity_factory: ->(user) { darwin_identity(user, executor) },
             # This host joined no fleet (dev#1208): its records are an empty dir, never this machine's.
-            host_records: Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets")),
+            host_records: Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir(nil, @tmp), "fleets")),
           )
         },
       )
@@ -598,7 +608,7 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     # a VERSION of its own. Its dev.yml's `runner_roles: agent: { from:
     # d3mlabs/ai-flow }` is the context's (adopter_context).
     def adopter_checkout
-      root = Pathname.new(Dir.mktmpdir("runner-verbs-adopter"))
+      root = Pathname.new(Dir.mktmpdir("runner-verbs-adopter", @tmp))
       root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME).write("0.3.0\n")
       Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new([AI_FLOW_PIN]))
       root
@@ -654,7 +664,7 @@ class RunnerVerbsEndToEndTest < Minitest::Test
         discovery: @discovery,
         pins_reader: ->(_root) { [] },
         reach_factory: ->(_identity) { raise "no runner user to read the lock as" },
-        host_records: Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets")),
+        host_records: Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir(nil, @tmp), "fleets")),
       )
     end
 
@@ -663,7 +673,7 @@ class RunnerVerbsEndToEndTest < Minitest::Test
     def darwin_identity(user, executor)
       Dev::JobIdentity::Darwin.new(
         ui: RecordingUi.new, user: user, runner_user: ME, executor: executor, data_root: @shared_root,
-        home_dev: File.join(Dir.mktmpdir, "absent"), launch_agents_dir: Dir.mktmpdir,
+        home_dev: File.join(Dir.mktmpdir(nil, @tmp), "absent"), launch_agents_dir: Dir.mktmpdir(nil, @tmp),
         brew_executable: nil, owner_of: ->(_path) { ME }, tap: nil,
       )
     end

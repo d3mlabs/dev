@@ -34,6 +34,14 @@ end
 
 transform!(RSpock::AST::Transformation)
 class Dev::JobGhTokenTest < Minitest::Test
+  def setup
+    @tmp = Dir.mktmpdir("job-gh-token-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
   test "a slot without the token gets it: asked once, checked through gh's env, written 0600 beside the runner's own lines, the service bounced in the OS's svc.sh dialect: #{platform}" do
     Given "an enrolled slot with its service and no credential for its jobs"
     dir = runner_dir(env: "LANG=C\n", service: true)
@@ -179,7 +187,7 @@ class Dev::JobGhTokenTest < Minitest::Test
   private
 
   def runner_dir(env:, service:)
-    dir = Dir.mktmpdir("dev-job-token-")
+    dir = Dir.mktmpdir("dev-job-token-", @tmp)
     File.write(File.join(dir, ".env"), env) if env
     File.write(File.join(dir, ".service"), "actions.runner.d3mlabs.mac-agent\n") if service
     dir

@@ -2,6 +2,8 @@
 # frozen_string_literal: true
 
 require "pathname"
+require "dev/lifecycle/git"
+require_relative "node_checkout"
 
 module Dev
   module Plan
@@ -56,6 +58,14 @@ module Dev
         owner_dir = child_named(@search_root / HOST, owner)
         checkout = owner_dir && child_named(owner_dir, name)
         checkout if checkout && (checkout / ".git").exist?
+      end
+
+      # @param owner_repo [String] "owner/repo"
+      # @return [NodeCheckout, nil] the checkout as a node's passes use it, nil when this machine has none
+      sig { params(owner_repo: String).returns(T.nilable(NodeCheckout)) }
+      def checkout(owner_repo)
+        path = locate(owner_repo)
+        NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: path)) if path
       end
 
       private

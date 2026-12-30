@@ -147,7 +147,7 @@ class Dev::SlotRegistrationTest < Minitest::Test
     File.file?(File.join(dir, Dev::SlotRegistration::FILE))
     format("%o", File.stat(File.join(dir, Dev::SlotRegistration::FILE)).mode & 0o777) == "644"
     Dev::SlotRegistration.read(dir) == registration
-    Dev::SlotRegistration.read(Dir.mktmpdir).nil?
+    Dev::SlotRegistration.read(Dir.mktmpdir(nil, dir)).nil?
 
     Cleanup
     FileUtils.rm_rf(dir)

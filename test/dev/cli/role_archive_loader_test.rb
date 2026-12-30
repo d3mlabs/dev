@@ -1,6 +1,7 @@
 # typed: false
 # frozen_string_literal: true
 
+require "fileutils"
 require "test_helper"
 require "pathname"
 require "tmpdir"
@@ -11,6 +12,17 @@ require "dev/runner_role"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
+  # @return [String] the test's scratch dir — what a Where row builds its tree under
+  attr_reader :tmp
+
+  def setup
+    @tmp = Dir.mktmpdir("role-archive-loader-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
   REVIEWER_LABELS = %w[ai-ask ai-edit ai-split ai-build ai-learn].freeze
   REVIEWER = Dev::RunnerRole::Address.parse("ai-flow:reviewer")
   ORCHESTRATOR = Dev::RunnerRole::Address.parse("ai-flow:orchestrator")
@@ -30,21 +42,17 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
     def gh_pin(name = "ai-flow", version: "v1.3.0", repo: "d3mlabs/ai-flow", integration: :gh)
       Dev::Deps::Dependency.new(name: name, integration: integration, group: :app, version: version, hash: nil, metadata: { "repo" => repo })
     end
-
-    # The archive as the gh integration unpacks it: one file per role at the root.
-    def unpacked(files)
-      tree = Pathname.new(Dir.mktmpdir("roles-archive-"))
-      files.each { |name, text| tree.join(name).write(text) }
-      tree
-    end
   end
 
   def gh_pin(...)
     self.class.gh_pin(...)
   end
 
+  # The archive as the gh integration unpacks it: one file per role at the root.
   def unpacked(files)
-    self.class.unpacked(files)
+    tree = Pathname.new(Dir.mktmpdir("roles-archive-", @tmp))
+    files.each { |name, text| tree.join(name).write(text) }
+    tree
   end
 
   test "a role is read from <tree>/<name>.yml, addressed by the pin at its version and bound to the pin's repo — the role a dev.yml read gives" do
@@ -109,6 +117,9 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
   end
 
   test "a tree that is #{what} is refused as publishing no role, asking whether it is the unpacked archive" do
+    Given
+    tree = tree_of.call(self)
+
     When
     build_loader.read(REVIEWER, tree: tree, pin: gh_pin)
 
@@ -118,10 +129,10 @@ class Dev::Cli::RoleArchiveLoaderTest < Minitest::Test
     error.message.include?("no role (is #{tree} the unpacked archive?)")
 
     Where
-    what            | tree
-    "empty"         | unpacked({})
-    "not there"     | Pathname.new(Dir.mktmpdir).join("gone")
-    "a file's"      | unpacked("ai-flow-roles-1.3.0.zip" => "PK").join("ai-flow-roles-1.3.0.zip")
+    what            | tree_of
+    "empty"         | ->(test) { test.unpacked({}) }
+    "not there"     | ->(test) { Pathname.new(test.tmp).join("gone") }
+    "a file's"      | ->(test) { test.unpacked("ai-flow-roles-1.3.0.zip" => "PK").join("ai-flow-roles-1.3.0.zip") }
   end
 
   test "a role file that is #{what} is refused as not a declaration" do
