@@ -143,7 +143,6 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:graph]  | :graph    | ["--org"] | [nil] | { reach: false, json: false, check: false, deep: false, org: true }
     LEAVES[:split]  | :split    | ["104"] | ["104"] | { apply: false, model: nil }
     LEAVES[:split]  | :split    | ["plans#104", "--apply", "--model", "acme-mini"] | ["plans#104"] | { apply: true, model: "acme-mini" }
-    LEAVES[:split]  | :split    | ["plans#104", "--dry"] | ["plans#104"] | { apply: false, model: nil }
     LEAVES[:build_node] | :build_node | ["104", "1075"] | ["104", "1075"] | { model: nil, local: false }
     LEAVES[:build_node] | :build_node | ["plans#104", "1075", "--model", "acme-mini", "--local"] | ["plans#104", "1075"] | { model: "acme-mini", local: true }
     LEAVES[:build] | :build | ["104"] | ["104"] | { reach: false, dry: false, local: false, jobs: nil, watch: false, model: nil, json: false }
@@ -189,7 +188,6 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:graph] | ["1", "2"]          | "one ref only"
     LEAVES[:split] | []                   | "a ref is required"
     LEAVES[:split] | ["1", "2"]           | "one ref only"
-    LEAVES[:split] | ["1", "--dry", "--apply"] | "--dry is the bare verb; with --apply it contradicts itself"
     LEAVES[:build_node] | ["104"] | "a plan and a node"
     LEAVES[:build_node] | ["1", "2", "3"] | "exactly two refs"
     LEAVES[:build] | []                    | "a ref is required"
@@ -214,7 +212,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:stop] | ["1", "2"]  | "one ref or id only"
   end
 
-  test "#{klass} refuses the retired #{flag} before the accessor is touched, the message naming --reach (dev#1163)" do
+  test "#{klass} refuses the retired #{flag} before the accessor is touched, the message naming #{replacement} (dev#1163, dev#1262)" do
     Given "the leaf, and the vocabulary parsing its argv as the CLI does"
     command = klass.new(accessor_factory: ->(_ui) { typed_mock(Dev::Plan::Accessor) })
 
@@ -222,15 +220,17 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     error = assert_raises(Dev::Cli::FlagVocabulary::RetiredFlagError) { parsed_args(command, ["104", flag]) }
 
     Then "unknown, and the replacement named; neither the live vocabulary nor completion offers the old spelling"
+    error.is_a?(Dev::Cli::FlagVocabulary::UnknownFlagError)
     error.message == message
-    command.flags.map(&:name).include?("--reach")
+    command.flags.map(&:name).include?(replacement)
     !command.flags.map(&:name).include?(flag)
 
     Where
-    klass           | flag        | message
-    LEAVES[:build]  | "--subtree" | "unknown flag '--subtree' (retired: a bare `build` builds the ref's subtree; --reach follows its blockers into other plans) for 'dev'"
-    LEAVES[:build]  | "--yes"     | "unknown flag '--yes' (retired: nothing is asked; --reach builds into other plans without a question) for 'dev'"
-    LEAVES[:graph]  | "--subtree" | "unknown flag '--subtree' (retired: a bare `graph` shows the ref's subtree; --reach shows its reach across plans) for 'dev'"
+    klass           | flag        | replacement | message
+    LEAVES[:build]  | "--subtree" | "--reach"   | "unknown flag '--subtree' (retired: a bare `build` builds the ref's subtree; --reach follows its blockers into other plans) for 'dev'"
+    LEAVES[:build]  | "--yes"     | "--reach"   | "unknown flag '--yes' (retired: nothing is asked; --reach builds into other plans without a question) for 'dev'"
+    LEAVES[:graph]  | "--subtree" | "--reach"   | "unknown flag '--subtree' (retired: a bare `graph` shows the ref's subtree; --reach shows its reach across plans) for 'dev'"
+    LEAVES[:split]  | "--dry"     | "--apply"   | "unknown flag '--dry' (retired: a bare `split` stages the proposal in the plan's ## Subtasks; --apply applies it) for 'dev'"
   end
 
   test "open refuses #{flag} as an unknown flag: no flag of open makes it print or dispatch differently than b does — that is build's (dev#1227 tripwire)" do

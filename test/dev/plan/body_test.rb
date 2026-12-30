@@ -53,10 +53,8 @@ class Dev::Plan::BodyTest < Minitest::Test
     1. Merge. 2. A human *(human)* flips the label.
 
     ## Subtasks
-
-    ```yaml
-    - title: one
-    ```
+    <!-- dev-plan:subtasks staged -->
+    - one: One — repo d3mlabs/dev
   MARKDOWN
 
   def parse(text)
@@ -144,7 +142,7 @@ class Dev::Plan::BodyTest < Minitest::Test
     label                        | section                                                          | state     | staged
     "with the staged marker"     | "<!-- dev-plan:subtasks staged -->\n- a: A — repo d3mlabs/dev\n" | "staged"  | true
     "with the applied marker"    | "<!-- dev-plan:subtasks applied -->\n- a: d3mlabs/dev#2 — A\n"   | "applied" | false
-    "with the July yaml spec"    | "\n```yaml\n- a\n```\n"                                          | nil       | true
+    "with a fenced yaml block"   | "\n```yaml\n- a\n```\n"                                          | nil       | false
     "already applied, no marker" | "\n- [x] one\n"                                                  | nil       | false
   end
 

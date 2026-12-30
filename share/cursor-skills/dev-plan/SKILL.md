@@ -32,7 +32,8 @@ conflict guard so local content can never clobber newer remote edits.
 | "install / update the dev plan workflow stub" | `dev plan init` — writes `.github/workflows/dev-plan.yml`; review with `git diff`, then commit |
 | "is this plan in sync?" | `dev plan status` |
 | "build this plan" / "run the plan" / "build everything it waits on" | `dev plan build <ref>` — every node of the ref's subtree run as its blockers finish, a blocker outside it waiting in place; a leaf whose blocker has no PR — or a PR that conflicts or is red, no base to stack on; the built node's PR is a row under it, ⏳/❌/✋ by its checks and mergeability — is refused naming it. `--reach` follows the blockers into other plans (the subtree plus what it waits on), each plan entered printed as a notice — nothing is ever asked; `--dry` shows what would run, `--json` streams events. A new plan is held at creation: `build <ref>` lifts the hold — and the `failed` a pass left — on that ref alone. `--local` on a terminal is attended: the driver stays driving through a lull (nothing in flight, nothing ready — PRs to merge, a failure, a hold; the footer counts them) until a hand readies a node or every node is done, and ends on `q`, `stop` or the plan's end; off a terminal, under `--json` or dispatched, it ends at the lull with its tally |
-| "open the plan" / "show me the plan on the board" / "let me look at it before anything runs" | `dev plan open <ref>` — for a human at a terminal: a driver of the ref started paused and the board over it, every node and check finding drawn (a failure is a `✗` row, not a refusal), nothing dispatched until `b`, the hold kept (`r` on a node lifts its own marks, `dev plan resume <ref>` the plan's); the driver dispatches to the pools as `build` does, or runs the nodes on this machine under `--local`; `--reach` opens what `build --reach` would drive. `q` with nothing in flight ends the driver and prints its tally; after `b` started a pass, `q` detaches as on any build. A ref whose driver already runs here re-attaches to its board. It needs a terminal and refuses off one — an agent does not run it: `dev plan graph <ref>` prints the same plan, and is what an agent reads |
+| "split this plan into nodes" / "decompose the plan" / "apply the split" | `dev plan split <ref>` — the agent proposes the nodes and the proposal is staged in the plan's `## Subtasks` (one line per node under `<!-- dev-plan:subtasks staged -->`) with a draft plan file per new node beside the pulled plan; read and edit the drafts, run it again to re-stage from them, then `dev plan split <ref> --apply` creates the nodes as sub-issues with their edges and rewrites the section as the slug → issue map, holding an unheld plan first so the nodes wait for `build <ref>` (`plan.split_hold`). See *Remote lifecycle* below |
+| "open the plan" / "show me the plan on the board" / "let me look at it before anything runs" | `dev plan open <ref>` — for a human at a terminal: a driver of the ref started paused and the board over it, every node and check finding drawn (a failure is a `✗` row, not a refusal), nothing dispatched until `b`, the hold kept (`r` on a node lifts its own marks, `dev plan resume <ref>` the plan's); the driver dispatches to the pools as `build` does, or runs the nodes on this machine under `--local`; `--reach` opens what `build --reach` would drive. Before its first pass the driver pulls every node it reached into `.cursor/plans/` as pulled plan files and refreshes their `store:` blocks after every pass, so the plan is in the editor too. `q` with nothing in flight ends the driver and prints its tally; after `b` started a pass, `q` detaches as on any build. A ref whose driver already runs here re-attaches to its board. It needs a terminal and refuses off one — an agent does not run it: `dev plan graph <ref>` prints the same plan, and is what an agent reads |
 | "pause this plan" / "don't build this yet" / "let it run again" / "retry that failed node" | `dev plan hold <ref>` / `dev plan resume <ref>` — the `held` label; a held plan holds every node under it and a build that reaches into it never lifts it. A pass that fails labels its node `failed` beside its ❌ comment; `resume` clears that too and says which it lifted (`resumed dev#1207 — cleared failed`) — the one exit from a hold and from a failure; `build <ref> --local` on the node is the retry that also starts it |
 | "what's building on this machine?" / "get back to that build" / "stop that build" | `dev plan watch` — this machine's builds (`build --local`'s and `build --watch`'s) newest first, running / finished / abandoned, each with its age and *next build removes it* on a finished or abandoned one older than the cache TTL (a starting local driver sweeps those, and the node locks nobody holds); `dev plan watch <ref>` (or a dispatch id from the listing) re-attaches the board of a `build --local`, `build --watch` or `open` whose watcher was left with `q` — the driver is its own process and builds on; `q` leaves the board again (with nothing in flight it ends the driver instead, as `stop` would, and prints its tally), and `dev plan stop <ref>` (or the id) ends the driver as Ctrl-C at its watcher would and prints its tally (a dispatched driver's naming the runs it leaves to GitHub under `continuing`); the driver's stream, its log and each pass's log and run record (`<n>.json` — what became of the pass, read by every driver and `graph` on the machine, so a failed pass still reads ❌ after a restart) sit under `$XDG_STATE_HOME/dev/plan-builds/<dispatch id>/` |
 | "the PR row reads 🧩" / "push the workflow change the pass left" / "why is this built node still blocking?" | `dev plan apply-workflows <pr>` — a dispatched pass cannot push `.github/workflows/**` as the App, so it lands the rest and leaves that diff as a patch in its comment under the `workflows-patch` label; the PR is no base for dependents until an operator pushes the patch with their own credentials (`--dry` prints it first); a PR merged with the label still on reads `merged with its workflow patch unapplied` and the workflow change needs a PR of its own |
@@ -112,16 +113,32 @@ plan's own repo.
 ## Remote lifecycle (the GitHub-side commands)
 
 Once canonical, the plan is driven from GitHub comments — `/ask` and `/edit`
-refine the body — and from dev's verbs. `dev plan split <ref> --dry`
-proposes the decomposition with the agent and stages one templated draft
-plan file per node under `.cursor/plans/split/gh-<n>/` (review/edit them,
-then bare `dev plan split <ref>` applies the stage as sub-issues with
-their `blocked_by` edges; bare `split` with nothing staged does both). A
-re-run reconciles by title and rewrites only a node resting on an anchor
-the plan lost; a kept node whose proposal adds a Consumes entry gains the
-entry and its edge, its prose untouched. A node never edits a plan body: a decomposition needing one
-names the `### Amends` entry the author makes first, and the split
-refuses until it carries *(done <date>)*. `/build` builds a PR (or
+refine the body — and from dev's verbs. Bare `dev plan split <ref>`
+proposes the decomposition with the agent and stages it in the plan's
+own `## Subtasks` section, pushed like any edit of the body: a
+`<!-- dev-plan:subtasks staged -->` marker and one line per node —
+`- <slug>: <title> — repo <owner/repo>`, its facts after dashes
+(`manual`, `consumes <slugs and refs>`, `rewrites <ref> @ <updated_at>`);
+`- <slug>: <ref> — <title>` for a node as it stands — with a draft plan
+file per new node beside the pulled plan
+(`.cursor/plans/split-gh-<n>-<slug>.plan.md`, an unlinked plan whose
+header names its `slug:` and `plan:`; the section says what the drafts
+say, never the other way). Review and edit the drafts, run the bare verb
+again to re-stage from them, then `dev plan split <ref> --apply` creates
+the nodes as sub-issues with their `blocked_by` edges, blockers first,
+links each draft to its issue and rewrites the section as
+`<!-- dev-plan:subtasks applied -->`, the map of slugs to issues — the
+only record of which node a slug became; the children carry none. Before
+the first node is created, `--apply` puts `held` on a plan whose root
+lacks it and says so, so the new nodes wait for `dev plan build <ref>`
+to lift it; `plan.split_hold: false` in dev's settings opts a deployment
+out. A re-run reconciles by slug — a retitled node is the same node, a
+new slug a new node — and rewrites only a node resting on an anchor the
+plan lost; a kept node whose proposal adds a Consumes entry gains the
+entry and its edge, its prose untouched. A node never edits a plan body:
+a decomposition needing one names the `### Amends` entry the author
+makes first, and the split refuses until it carries *(done <date>)*.
+`/build` builds a PR (or
 iterates when commented on a PR), `/build --split` orchestrates the
 sub-issues in dependency waves; `dev plan build <ref>` is the driver
 behind `/build`: it runs every node of the ref's subtree as its blockers
@@ -147,9 +164,11 @@ place into ✅ Built with the PR, ✅ Closed as completed, or ❌ (naming
 the worktree a failed pass kept).
 A plan is created `held` and stays so until
 `dev plan build <ref>` or `dev plan resume <ref>` lifts it. A
-staged (unapplied) `## Subtasks` spec blocks `/build` until applied or
-deleted; the section round-trips through `dev plan pull`/`push` like any
-other body content. Full reference:
+`## Subtasks` section still marked staged fails `graph --check` and
+blocks `/build` until `split --apply` applies it or the section is
+deleted; a section without the marker is prose and stages nothing. The
+section round-trips through `dev plan pull`/`push` like any other body
+content. Full reference:
 [docs/commands.md](https://github.com/d3mlabs/ai-flow/blob/HEAD/docs/commands.md)
 and
 [docs/plan-lifecycle.md](https://github.com/d3mlabs/ai-flow/blob/HEAD/docs/plan-lifecycle.md)

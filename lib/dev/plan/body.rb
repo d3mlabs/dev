@@ -69,13 +69,12 @@ module Dev
       # heading: the state of the plan's decomposition as `dev plan split`
       # writes it (plans#137) — `staged`, a proposal the author reads and
       # applies, or `applied`, the map of each node's slug to its issue.
+      # The marker is the one grammar of a stage: a section without it is
+      # prose, whatever it holds.
       SUBTASKS_MARKER = /\A<!-- dev-plan:subtasks (?<state>staged|applied) -->\z/
       SUBTASKS_MARKER_TEMPLATE = "<!-- dev-plan:subtasks %<state>s -->"
       STAGED_STATE = "staged"
       APPLIED_STATE = "applied"
-      # The July grammar of a staged split: the section holding a
-      # fenced-yaml spec. Still read as staged until dev#1262 drops it.
-      STAGED_SPEC_FENCE = "```yaml"
       # What GitHub drops from a heading to make its anchor: everything
       # but letters, digits, spaces, hyphens and underscores.
       ANCHOR_DROPPED = /[^\p{L}\p{N}\s_-]/
@@ -393,10 +392,10 @@ module Dev
       end
 
       # @return [Boolean] whether a split is staged and unapplied: the
-      #   marker says `staged`, or the section holds the July yaml spec
+      #   marker says `staged`
       sig { returns(T::Boolean) }
       def staged_subtasks?
-        subtasks_state == STAGED_STATE || subtasks_lines.any? { |line| line.include?(STAGED_SPEC_FENCE) }
+        subtasks_state == STAGED_STATE
       end
 
       # What a manual node has to state: a command (a code span) or an

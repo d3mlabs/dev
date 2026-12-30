@@ -46,6 +46,17 @@ class Dev::Plan::ChecksTest < Minitest::Test
     findings(store, "plans#1") == []
   end
 
+  test "a Subtasks section without the marker is prose, a fenced yaml block in it included: no stage is read off it (dev#1262)" do
+    Given "a root whose Subtasks holds the fenced yaml the July split wrote"
+    store = valid_store.add(
+      "plans#1", title: "Plan",
+      body: BODY.call("Plan", provides: ["`port` — p", "`adapter` — a"], extra: "## Subtasks\n\n```yaml\n- a\n```\n"),
+    )
+
+    Expect
+    findings(store, "plans#1") == []
+  end
+
   test "a Provides entry whose code span is not leading is one failure naming the line — never a guessed name reported as unrealized" do
     Given "a root entry written as prose with a code span mid-text, and a child carrying the name the old parser would have guessed"
     store = valid_store
@@ -72,7 +83,6 @@ class Dev::Plan::ChecksTest < Minitest::Test
     Where
     label | mutate | expected
     "a staged Subtasks section" | ->(s) { s.add("plans#1", title: "Plan", body: BODY.call("Plan", provides: ["`port` — p", "`adapter` — a"], extra: "## Subtasks\n<!-- dev-plan:subtasks staged -->\n- a: A — repo d3mlabs/dev\n")) } | "failure d3mlabs/plans#1: a staged `## Subtasks` section is not applied — `dev plan split d3mlabs/plans#1 --apply` applies it, or delete the section"
-    "the July yaml Subtasks spec" | ->(s) { s.add("plans#1", title: "Plan", body: BODY.call("Plan", provides: ["`port` — p", "`adapter` — a"], extra: "## Subtasks\n\n```yaml\n- a\n```\n")) } | "failure d3mlabs/plans#1: a staged `## Subtasks` section is not applied — `dev plan split d3mlabs/plans#1 --apply` applies it, or delete the section"
     "a Target repos entry no child routes to" | ->(s) { s.add("plans#1", title: "Plan", body: BODY.call("Plan", provides: ["`port` — p", "`adapter` — a"]).sub("# Plan\n", "# Plan\n\nTarget repos: d3mlabs/dev, d3mlabs/ai-flow\n")) } | "failure d3mlabs/plans#1: Target repos names d3mlabs/ai-flow, which no child routes to — split it first"
     "a templated node with an empty goal" | ->(s) { s.add("dev#1", title: "Port", parent: "plans#1", body: BODY.call("Port", provides: ["`port` — p"], goal: "")) } | "failure d3mlabs/dev#1: its Problem / Opportunity section is empty"
     "a templated node with empty Success criteria" | ->(s) { s.add("dev#1", title: "Port", parent: "plans#1", body: BODY.call("Port", provides: ["`port` — p"], success: "")) } | "failure d3mlabs/dev#1: its Success criteria are empty"
