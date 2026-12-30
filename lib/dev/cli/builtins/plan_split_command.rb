@@ -9,15 +9,21 @@ module Dev
       # `dev plan split <ref> [--apply] [--model <id>]`: decompose a plan
       # into templated nodes — proposed with the agent and staged in the
       # plan's `## Subtasks` with a draft file per node; applied as
-      # sub-issues with their edges under `--apply`. `--dry` is the old
-      # spelling of the bare verb, kept one release (dev#1262 drops it).
+      # sub-issues with their edges under `--apply`. `--dry` — the bare
+      # verb's spelling while bare `split` applied — is retired
+      # (dev#1262): refused naming what stages and what applies.
       class PlanSplitCommand < PlanVerbCommand
         extend T::Sig
 
         APPLY_FLAG = "--apply"
-        DRY_FLAG = "--dry"
         MODEL_FLAG = "--model"
         USAGE = T.let("usage: dev plan split <ref> [#{APPLY_FLAG}] [#{MODEL_FLAG} <id>]".freeze, String)
+        # The one-release alias of the bare verb (dev#1260), refused naming
+        # what replaced it.
+        RETIRED_FLAGS = T.let(
+          { "--dry" => "a bare `split` stages the proposal in the plan's ## Subtasks; #{APPLY_FLAG} applies it" }.freeze,
+          T::Hash[String, String],
+        )
 
         sig { override.returns(String) }
         def desc
@@ -38,9 +44,13 @@ module Dev
         def flags
           [
             Cli::Flag.new(APPLY_FLAG, desc: "create the staged nodes from the plan's ## Subtasks and its drafts"),
-            Cli::Flag.new(DRY_FLAG, desc: "the bare verb's old spelling: propose and stage, create nothing"),
             Cli::Flag.new(MODEL_FLAG, takes_value: true, desc: "the agent model for the proposal, over the verb's"),
           ]
+        end
+
+        sig { override.returns(T::Hash[String, String]) }
+        def retired_flags
+          RETIRED_FLAGS
         end
 
         private
@@ -50,10 +60,7 @@ module Dev
           ref = args.positionals.first
           raise Dev::Plan::Accessor::UsageError, USAGE unless args.positionals.size == 1 && ref
 
-          apply = args.flag?(APPLY_FLAG)
-          raise Dev::Plan::Accessor::UsageError, "#{DRY_FLAG} is the bare verb — it stages; #{APPLY_FLAG} applies. Give one." if apply && args.flag?(DRY_FLAG)
-
-          accessor.split(ref, apply: apply, model: args.value(MODEL_FLAG))
+          accessor.split(ref, apply: args.flag?(APPLY_FLAG), model: args.value(MODEL_FLAG))
         end
       end
     end

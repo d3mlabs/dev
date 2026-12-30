@@ -98,7 +98,7 @@ class Dev::Plan::SplitStageTest < Minitest::Test
   test "write_into replaces the section up to the next heading, or appends one to a body without it, one trailing newline either way" do
     Given
     stage = Dev::Plan::SplitStage.new(state: "staged", mappings: [], entries: [entry("base")])
-    with_section = "# Plan\n\n## Subtasks\n\n```yaml\n- a\n```\n\n## Team\n\nChampion: @jp\n"
+    with_section = "# Plan\n\n## Subtasks\n\n- [ ] one, by hand\n\n## Team\n\nChampion: @jp\n"
 
     Expect
     stage.write_into(with_section) == "# Plan\n\n#{stage.render}\n## Team\n\nChampion: @jp\n"

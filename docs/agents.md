@@ -286,8 +286,9 @@ reads from the label alone.
 `--check` applies the validity rules to the ref's plan (each sub-plan
 too under `--deep`, every open plan under `--org`), reporting each
 finding and ending non-zero on any failure. Failures: a staged
-`## Subtasks` section (`<!-- dev-plan:subtasks staged -->`, or the
-older yaml spec) not yet applied; a `blocked_by` cycle; a Consumes
+`## Subtasks` section (`<!-- dev-plan:subtasks staged -->`) not yet
+applied — the marker is the one grammar of a stage, and a section
+without it is prose; a `blocked_by` cycle; a Consumes
 entry with no matching Provides on a `blocked_by` target, or naming an
 opaque issue; a templated node with an empty goal, Success criteria or
 Provides; a manual node naming neither a command nor an observable end
@@ -439,7 +440,15 @@ did not take. A new slug is a new node. A node the proposal leaves out
 stays in the map, reported and never closed; a node made by hand
 before the map is adopted under its title's slug. The stage reports all
 of it: `kept`, `kept … — Consumes gains`, `rewrite`, `create`, the stale
-ones. `--dry` is the bare verb's old spelling, kept one release.
+ones.
+
+The verb has two acts and two spellings: bare `split` stages, and
+`--apply` creates. No flag stages — a retired spelling of the bare verb
+is refused as an unknown flag, the message naming both acts — and the
+stage lives nowhere but the section and the drafts beside the pulled
+plan: there is no stage directory, and a draft carries none of its
+node's facts as prose — its repo, whether a human does it, the node it
+rewrites are all on its line in the section.
 
 A node never edits a plan body (plans#104, *a Provides entry is a
 contract*): a plan's body is read by every node of it when dispatched, so
@@ -704,10 +713,12 @@ something is left to run, it waits for a run to finish — at most one
 user file, the system file; 30 unset — the machine's and its login's,
 never a checkout's, since a driver's reach crosses repos and the
 checkout it was started from is incidental) — and passes again, and
-ends on a tally. Nothing is stored between passes: a restarted driver derives
-the same answer from GitHub and the executor, and two drivers on one
-node converge through the executor's lock — a node in flight is never
-started twice. The tick is why a mark made by hand shows: a PR merged
+ends on a tally. Nothing is read back between passes: a restarted driver derives
+the same answer from GitHub and the executor — the plan files a local
+driver leaves in `.cursor/plans/` (*The plan's files*, below) are what
+it read, for the editor and the board, never its input — and two
+drivers on one node converge through the executor's lock — a node in
+flight is never started twice. The tick is why a mark made by hand shows: a PR merged
 on GitHub, an issue closed there, a node's PR opened by another driver
 end no run of this driver's, and a derivation repeated only when a pass
 ends would hold the last pass's answer until an unrelated node

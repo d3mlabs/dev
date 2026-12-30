@@ -161,6 +161,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
   include SorbetHelper
 
   REPO = "d3mlabs/demo"
+  # A root whose split is staged and not applied: the one check failure a
+  # body alone produces (plans#137).
+  STAGED_PLAN_BODY = "# Plan\n\n## Subtasks\n<!-- dev-plan:subtasks staged -->\n- a: A — repo #{REPO}\n".freeze
 
   # A real git repo (origin remote pointing at REPO), a fake issues API, and
   # state/skill dirs under the same tmpdir. The accessor speaks through the
@@ -4583,7 +4586,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Given "a failing plan whose base is in flight from another driver; the flag lifts as that pass ends, so the loop ends"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    failing = linear_plan_store.add("#{REPO}#1", title: "Plan", body: "# Plan\n\n## Subtasks\n\n```yaml\n- a\n```\n")
+    failing = linear_plan_store.add("#{REPO}#1", title: "Plan", body: STAGED_PLAN_BODY)
     accessor, _issues, executor = build_plan_env(dir, failing, ui: ui)
     records = build_records(dir)
     executor
@@ -4749,10 +4752,10 @@ class Dev::Plan::AccessorTest < Minitest::Test
   end
 
   test "build stops at a check failure, the finding reported, nothing dispatched" do
-    Given "a plan whose root stages a Subtasks spec"
+    Given "a plan whose root stages a split in its Subtasks"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    store = linear_plan_store.add("#{REPO}#1", title: "Plan", body: "# Plan\n\n## Subtasks\n\n```yaml\n- a\n```\n")
+    store = linear_plan_store.add("#{REPO}#1", title: "Plan", body: STAGED_PLAN_BODY)
     accessor, _issues, executor = build_plan_env(dir, store, ui: ui)
 
     When
@@ -4771,7 +4774,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Given "a failing plan"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    failing = linear_plan_store.add("#{REPO}#1", title: "Plan", body: "# Plan\n\n## Subtasks\n\n```yaml\n- a\n```\n")
+    failing = linear_plan_store.add("#{REPO}#1", title: "Plan", body: STAGED_PLAN_BODY)
     checked, _issues, executor = build_plan_env(dir, failing, ui: ui)
 
     When
