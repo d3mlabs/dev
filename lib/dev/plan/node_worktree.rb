@@ -11,7 +11,7 @@ module Dev
     # with the node's branch cut there. The pass's cwd for the agent, the
     # sweep, the commit and the push — its own tree, never the driver's or
     # the operator's (dev#1143). Every call goes through Lifecycle::Git
-    # over the worktree; tests run it against real repositories.
+    # over the worktree.
     class NodeWorktree
       extend T::Sig
 

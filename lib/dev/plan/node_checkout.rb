@@ -14,7 +14,8 @@ module Dev
     # merged), the node's branch cut there — and removed here once the
     # pass's mark is on GitHub. The driver's tree and the operator's are
     # never inspected and never moved. Every call goes through
-    # Lifecycle::Git; tests run it against real repositories.
+    # Lifecycle::Git: the checkout's, and the one made over each worktree
+    # once it is added.
     class NodeCheckout
       extend T::Sig
 
@@ -27,10 +28,16 @@ module Dev
       # a tree of its own.
       WORKTREES_SUBDIRS = T.let(["dev", "worktrees"].freeze, T::Array[String])
 
+      # What makes the git over a worktree's path.
+      Gits = T.type_alias { T.proc.params(root: Pathname).returns(Dev::Lifecycle::Git) }
+      DEFAULT_GITS = T.let(->(root) { Dev::Lifecycle::Git.new(root:) }, Gits)
+
       # @param git [Dev::Lifecycle::Git] over the checkout
-      sig { params(git: Dev::Lifecycle::Git).void }
-      def initialize(git:)
+      # @param gits [Proc] what makes the git over a worktree's path
+      sig { params(git: Dev::Lifecycle::Git, gits: Gits).void }
+      def initialize(git:, gits: DEFAULT_GITS)
         @git = git
+        @gits = gits
       end
 
       # @return [Pathname] the checkout
@@ -78,7 +85,7 @@ module Dev
         # `--force`: a path still registered from a tree removed by hand is
         # no reason to refuse; the registration is replaced.
         @git.capture(["worktree", "add", "--force", "--detach", path.to_s, "#{REMOTE}/#{start}"])
-        worktree = Dev::Lifecycle::Git.new(root: path)
+        worktree = @gits.call(path)
         present.drop(1).each do |base|
           fetch(base)
           worktree.capture(["merge", "--no-edit", "#{REMOTE}/#{base}"], env: Dev::Lifecycle::Git::DEV_IDENTITY_ENV)
