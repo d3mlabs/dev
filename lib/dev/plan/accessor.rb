@@ -308,6 +308,8 @@ module Dev
       #   stop's looks at a driver's record
       # @param sleeper [Proc] how a look's wait and a driver's tick hold still;
       #   the process's sleep by default, a test's own otherwise
+      # @param drivers [Class] what starts a driver as a process of its own and
+      #   stops one by pid: `DriverProcess`, or a test's stand-in
       sig do
         params(
           project_root: Pathname,
@@ -333,13 +335,14 @@ module Dev
           clock: Orchestrator::Clock,
           poll_interval: Float,
           sleeper: Sleeper,
+          drivers: BoardSession::Drivers,
         ).void
       end
       def initialize(project_root:, ui:, command_line: CommandLine.new, workspace: nil, issues: nil,
                      settings: nil, merge_base: nil, host_service: nil, store: nil, pull_requests: nil, agent: nil,
                      node_pass: nil, executor_factory: nil, runs: nil, workflow_runs: nil, build_records: nil, node_locks: nil,
                      checkouts: nil, screen_factory: nil, dev: ChildDev::OWN_DEV, clock: Orchestrator::DEFAULT_CLOCK,
-                     poll_interval: POLL_INTERVAL, sleeper: DEFAULT_SLEEPER)
+                     poll_interval: POLL_INTERVAL, sleeper: DEFAULT_SLEEPER, drivers: DriverProcess)
         @project_root = project_root
         @ui = ui
         @build_records = build_records
@@ -349,6 +352,7 @@ module Dev
         @clock = clock
         @poll_interval = poll_interval
         @sleeper = sleeper
+        @drivers = drivers
         @screen_factory = T.let(
           screen_factory || lambda do
             HostProbeGuard.probe("the terminal (Screen.attached)", inject: "screen_factory:") do
@@ -1351,7 +1355,7 @@ module Dev
         end
 
         @ui.frame("Stopping #{record.driver.ref}") do
-          DriverProcess.interrupt(record.driver.pid)
+          @drivers.interrupt(record.driver.pid)
           tally = @ui.spin("Stopping driver #{record.driver.pid} (#{record.id}) and waiting for its tally") { await_tally(record) }
           if tally.nil?
             raise DriverNotRunningError,
@@ -1390,7 +1394,7 @@ module Dev
         screen = @screen_factory.call
         raise NoTerminalError, "`dev plan watch #{ref}` draws a board: it needs a terminal" if screen.nil?
 
-        BoardSession.new(screen: screen, records: build_records, record: record, issues: @issues, ui: @ui, poll_interval: @poll_interval).run
+        BoardSession.new(screen: screen, records: build_records, record: record, issues: @issues, ui: @ui, poll_interval: @poll_interval, drivers: @drivers).run
       end
 
       # `dev plan open <ref> [--reach] [--local]` — the plan on the
@@ -1432,7 +1436,7 @@ module Dev
 
         running = build_records.newest(issue)
         if running && running.status == BuildRecord::Status::Running
-          BoardSession.new(screen: screen, records: build_records, record: running, issues: @issues, ui: @ui, poll_interval: @poll_interval).run
+          BoardSession.new(screen: screen, records: build_records, record: running, issues: @issues, ui: @ui, poll_interval: @poll_interval, drivers: @drivers).run
           return
         end
 
@@ -1917,14 +1921,14 @@ module Dev
       end
       def watch_driver(issue, local:, reach:, dry:, jobs:, watch:, model:, json:, out:, err:, environment:, screen:, paused: false)
         id = DriverJob.from_environment(environment).dispatch_id || Dispatch.mint_id
-        driver = DriverProcess.spawn(
+        driver = @drivers.spawn(
           argv: driver_argv(issue, id, dispatched: !local, reach:, dry:, jobs:, watch:, model:, paused:, attended: local && !screen.nil?),
           env: ChildDev::SCRUBBED_ENV.merge(BuildRecords::DIR_ENV => build_records.root.to_s),
           dir: build_records.dir(id), chdir: @project_root,
         )
         status = DriverWatcher.new(
           driver: driver, records: build_records, id: id, issues: @issues, ui: @ui, out: out, err: err, screen: screen, json: json,
-          poll_interval: @poll_interval, sleeper: @sleeper,
+          poll_interval: @poll_interval, sleeper: @sleeper, drivers: @drivers,
         ).run
         return if status.nil? || status.success?
 

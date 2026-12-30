@@ -76,6 +76,8 @@ module Dev
       # Whether the driver the board follows is done — a watcher's answer,
       # from the process it holds.
       Ended = T.type_alias { T.proc.returns(T::Boolean) }
+      # What stops a driver by pid: `DriverProcess`, or a test's stand-in.
+      Drivers = T.type_alias { T.class_of(DriverProcess) }
       # A sitting nobody ends from outside: `q` alone leaves it.
       NEVER_ENDED = T.let(-> { false }, Ended)
 
@@ -96,13 +98,15 @@ module Dev
       #   tick; the sitting leaves when it is. Never, by default: `q` alone leaves.
       # @param renderer [BoardRenderer]
       # @param poll_interval [Float] seconds between looks at the streams
+      # @param drivers [Class] what `q` stops the driver through, by its pid
       sig do
         params(
           screen: Screen, records: BuildRecords, record: BuildRecord, issues: Issues, ui: Dev::Ui, ended: Ended, renderer: BoardRenderer,
-          poll_interval: Float,
+          poll_interval: Float, drivers: Drivers,
         ).void
       end
-      def initialize(screen:, records:, record:, issues:, ui:, ended: NEVER_ENDED, renderer: BoardRenderer.new, poll_interval: POLL_INTERVAL)
+      def initialize(screen:, records:, record:, issues:, ui:, ended: NEVER_ENDED, renderer: BoardRenderer.new, poll_interval: POLL_INTERVAL,
+        drivers: DriverProcess)
         @screen = screen
         @records = records
         @record = record
@@ -111,6 +115,7 @@ module Dev
         @ended = ended
         @renderer = renderer
         @poll_interval = poll_interval
+        @drivers = drivers
         @state = T.let(BoardState.new, BoardState)
         @board = T.let(Board.new, Board)
         @tails = T.let([Tail.new(record: record, own: true)], T::Array[Tail])
@@ -255,7 +260,7 @@ module Dev
         @stopping = true
         @notice = "stopping the driver — nothing in flight; its tally follows"
         begin
-          DriverProcess.interrupt(@record.driver.pid)
+          @drivers.interrupt(@record.driver.pid)
         rescue Errno::ESRCH
           nil
         end

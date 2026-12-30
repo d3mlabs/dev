@@ -82,13 +82,16 @@ module Dev
       # @param json [Boolean] tail the stream, never a board
       # @param poll_interval [Float] seconds between looks
       # @param sleeper [Proc] how the watcher holds still between looks; the process's sleep by default
+      # @param drivers [Class] what the board's `q` stops the driver through, by its pid
       sig do
         params(
           driver: DriverProcess, records: BuildRecords, id: String, issues: Issues, ui: Dev::Ui, out: T.any(IO, StringIO),
           err: T.any(IO, StringIO), screen: T.nilable(Screen), json: T::Boolean, poll_interval: Float, sleeper: Sleeper,
+          drivers: BoardSession::Drivers,
         ).void
       end
-      def initialize(driver:, records:, id:, issues:, ui:, out:, err:, screen:, json:, poll_interval: POLL_INTERVAL, sleeper: DEFAULT_SLEEPER)
+      def initialize(driver:, records:, id:, issues:, ui:, out:, err:, screen:, json:, poll_interval: POLL_INTERVAL, sleeper: DEFAULT_SLEEPER,
+        drivers: DriverProcess)
         @driver = driver
         @records = records
         @id = id
@@ -100,6 +103,7 @@ module Dev
         @json = json
         @poll_interval = poll_interval
         @sleeper = sleeper
+        @drivers = drivers
       end
 
       # Follow the driver to its end, or to `q`. Ctrl-C meanwhile is the
@@ -173,6 +177,7 @@ module Dev
 
         session = BoardSession.new(
           screen: screen, records: @records, record: record, issues: @issues, ui: @ui, ended: -> { @driver.exited? }, poll_interval: @poll_interval,
+          drivers: @drivers,
         )
         outcome = session.run
         return nil if outcome == BoardSession::Outcome::Detached
