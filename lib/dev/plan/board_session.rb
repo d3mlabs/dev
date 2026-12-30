@@ -3,6 +3,7 @@
 
 require_relative "../ui"
 require_relative "board"
+require_relative "board_acts"
 require_relative "board_renderer"
 require_relative "board_state"
 require_relative "build_event"
@@ -10,10 +11,7 @@ require_relative "build_record"
 require_relative "build_records"
 require_relative "driver_process"
 require_relative "issue_ref"
-require_relative "issues"
 require_relative "key"
-require_relative "node"
-require_relative "resumable_mark"
 require_relative "run"
 require_relative "screen"
 
@@ -46,20 +44,26 @@ module Dev
     # board over a build already ended, or over a driver already gone,
     # has nothing to stop: `q` leaves.
     #
-    # The board acts (dev#1226; plans#133): it holds the store for two
-    # label writes and their readbacks — `h` puts `held` on the focused
-    # node, `r` takes `held` and `failed` off it, the writes `hold` and
-    # `resume` make — and the record for the driver's flag — `p` pauses
-    # the driver, `b` lifts the pause, refused while a failure finding
-    # stands. The row follows at the driver's next pass; what a key did,
-    # or why it was refused, is the footer until the next key. A failing
-    # write is that footer line, never a crash. Everything else is the
-    # record's.
+    # The board acts (dev#1226; plans#133) through `BoardActs`, the one
+    # service behind the verbs and the keys (dev#1278): `h` is `hold`,
+    # `r` is `resume` — the store's label writes and their readbacks —
+    # `p` pauses the driver and `b` sets it driving through its record,
+    # `b` refused here while a failure finding stands. The row follows
+    # at the driver's next pass; what a key did, or why it was refused,
+    # is the footer until the next key — the act's result rendered, a
+    # refused write that footer line, never a crash. Everything else is
+    # the record's.
     class BoardSession
       extend T::Sig
 
       # How long a tick waits for a key before tailing the streams again.
       POLL_INTERVAL = 0.2
+      # What joins a label act's line to "the row follows…" on the footer:
+      # a hold's line is bare, a resume's already carries its dash.
+      ROW_FOLLOWS_AFTER = T.let(
+        { BoardActs::Act::Hold => " — ", BoardActs::Act::Resume => "; " }.freeze,
+        T::Hash[BoardActs::Act, String],
+      )
 
       # How the sitting ended.
       class Outcome < T::Enum
@@ -92,7 +96,7 @@ module Dev
       # @param screen [Screen] the terminal
       # @param records [BuildRecords] where a sub-plan's record is found by its dispatch id
       # @param record [BuildRecord] the driver watched
-      # @param issues [Issues] the port `h` and `r` write their labels through
+      # @param acts [BoardActs] what `h`, `r`, `p` and `b` act through
       # @param ui [Dev::Ui] where the line on detaching goes, once the screen is given back
       # @param ended [Proc] answers whether the driver is done, asked every
       #   tick; the sitting leaves when it is. Never, by default: `q` alone leaves.
@@ -101,16 +105,16 @@ module Dev
       # @param drivers [Class] what `q` stops the driver through, by its pid
       sig do
         params(
-          screen: Screen, records: BuildRecords, record: BuildRecord, issues: Issues, ui: Dev::Ui, ended: Ended, renderer: BoardRenderer,
+          screen: Screen, records: BuildRecords, record: BuildRecord, acts: BoardActs, ui: Dev::Ui, ended: Ended, renderer: BoardRenderer,
           poll_interval: Float, drivers: Drivers,
         ).void
       end
-      def initialize(screen:, records:, record:, issues:, ui:, ended: NEVER_ENDED, renderer: BoardRenderer.new, poll_interval: POLL_INTERVAL,
+      def initialize(screen:, records:, record:, acts:, ui:, ended: NEVER_ENDED, renderer: BoardRenderer.new, poll_interval: POLL_INTERVAL,
         drivers: DriverProcess)
         @screen = screen
         @records = records
         @record = record
-        @issues = issues
+        @acts = acts
         @ui = ui
         @ended = ended
         @renderer = renderer
@@ -367,9 +371,8 @@ module Dev
         @screen.open_in_browser(entry.page) if entry
       end
 
-      # `h`: `held` onto the focused node, the write `dev plan hold`
-      # makes, judged by the labels read back; the row follows at the
-      # driver's next pass. Nothing on a PR row.
+      # `h`: `hold` on the focused node; the row follows at the driver's
+      # next pass. Nothing on a PR row.
       #
       # @param entry [Board::Entry, nil] the focused row
       # @return [void]
@@ -377,19 +380,11 @@ module Dev
       def hold(entry)
         return if entry.nil? || entry.pull_request?
 
-        ref = entry.row.ref
-        @notice = written do
-          after = @issues.add_labels(ref, [Node::HELD_LABEL])
-          next "#{ref.relative_to(from)} does not carry `#{Node::HELD_LABEL}` after the write" unless after.include?(Node::HELD_LABEL)
-
-          "held #{ref.relative_to(from)} — the row follows at the driver's next pass"
-        end
+        @notice = footer_of(@acts.hold(entry.row.ref))
       end
 
-      # `r`: `held` and `failed` off the focused node, whichever it
-      # carries, the writes `dev plan resume` makes, each judged by the
-      # labels read back; the row follows at the driver's next pass.
-      # Nothing on a PR row.
+      # `r`: `resume` on the focused node; the row follows at the
+      # driver's next pass. Nothing on a PR row.
       #
       # @param entry [Board::Entry, nil] the focused row
       # @return [void]
@@ -397,29 +392,20 @@ module Dev
       def resume(entry)
         return if entry.nil? || entry.pull_request?
 
-        ref = entry.row.ref
-        @notice = written do
-          labels = @issues.labels(ref)
-          marks = ResumableMark::ALL.select { |mark| labels.include?(mark.label) }
-          next "#{ref.relative_to(from)} is neither held nor failed" if marks.empty?
-
-          stuck = marks.find { |mark| @issues.remove_label(ref, mark.label).include?(mark.label) }
-          next "#{ref.relative_to(from)} still carries `#{stuck.label}` after the write" if stuck
-
-          "resumed #{ref.relative_to(from)} — #{marks.map(&:resumed).join(" and ")}; the row follows at the driver's next pass"
-        end
+        @notice = footer_of(@acts.resume(entry.row.ref))
       end
 
-      # A label write's word for the footer: the block's, or the store's
-      # refusal — a failing write is a footer line, never a crash.
+      # A label act's word for the footer: what it came to, and — after a
+      # write the row has yet to show — that the row follows.
       #
-      # @yieldreturn [String] what the write came to
+      # @param result [BoardActs::Acted, BoardActs::Refused]
       # @return [String]
-      sig { params(block: T.proc.returns(String)).returns(String) }
-      def written(&block)
-        block.call
-      rescue Issues::Error => e
-        e.message
+      sig { params(result: BoardActs::Result).returns(String) }
+      def footer_of(result)
+        line = result.line(from: from)
+        return line unless result.is_a?(BoardActs::Acted) && result.written
+
+        "#{line}#{ROW_FOLLOWS_AFTER.fetch(result.act)}the row follows at the driver's next pass"
       end
 
       # `p`: the driver's flag set — the next pass derives and reports and
@@ -428,8 +414,7 @@ module Dev
       # @return [void]
       sig { void }
       def pause
-        @record.pause
-        @pressed_paused = true
+        flag(@acts.pause(@record))
       end
 
       # `b`: the driver's flag lifted — the next pass dispatches what is
@@ -445,8 +430,21 @@ module Dev
           return
         end
 
-        @record.unpause
-        @pressed_paused = false
+        flag(@acts.drive(@record))
+      end
+
+      # The record's flag as a key set it, shown at once until the stream
+      # says the same; a refused write is the footer's line instead.
+      #
+      # @param result [BoardActs::Acted, BoardActs::Refused] a pause's or a drive's
+      # @return [void]
+      sig { params(result: BoardActs::Result).void }
+      def flag(result)
+        case result
+        when BoardActs::Acted then @pressed_paused = result.act == BoardActs::Act::Pause
+        when BoardActs::Refused then @notice = result.line(from: from)
+        else T.absurd(result)
+        end
       end
 
       # @return [Boolean] the flag as the last key set it, until the stream says the same; else as the stream said

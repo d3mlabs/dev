@@ -879,6 +879,11 @@ class Dev::Plan::BoardTest < Minitest::Test
   # holding `parent_stream` and, as `child`, the sub-plan driver's under
   # the dispatch id the parent's stream names. The parent's driver is a
   # stand-in process unless the test names one.
+  # The acts the keys go through (dev#1278), over the label store given — an empty one by default.
+  def acts(issues = FakeLabelStore.new)
+    Dev::Plan::BoardActs.new(issues: issues)
+  end
+
   def records_of(dir, parent: parent_stream, child: child_stream, pid: stand_in_driver)
     records = Dev::Plan::BuildRecords.new(root: Pathname(dir) / "builds")
     facts = Dev::Plan::BuildRecord::Driver.new(
@@ -906,7 +911,7 @@ class Dev::Plan::BoardTest < Minitest::Test
       Key::Up, Key::Open, Key::Up, Key::Open, Key::Quit,
     ]
     screen = FakeScreen.new(keys: keys, size: [12, 120])
-    session = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: ui, poll_interval: 0.01)
+    session = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, acts: acts, ui: ui, poll_interval: 0.01)
 
     When
     outcome = session.run
@@ -959,7 +964,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     screen = FakeScreen.new(keys: keys, size: [12, 120])
 
     When
-    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: RecordingUi.new, poll_interval: 0.01).run
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, acts: acts, ui: RecordingUi.new, poll_interval: 0.01).run
 
     Then
     screen.urls == ["https://github.com/d3mlabs/demo/issues/10", "https://github.com/d3mlabs/demo/pull/110", run_url]
@@ -982,7 +987,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     screen = FakeScreen.new(keys: [Key::Hold, nil, Key::Down, Key::Quit], size: [12, 120])
 
     When
-    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: issues, ui: RecordingUi.new, poll_interval: 0.01).run
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, acts: acts(issues), ui: RecordingUi.new, poll_interval: 0.01).run
 
     Then
     issues.writes == [[:add, "#{REPO}#10", ["held"]]]
@@ -1003,7 +1008,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     screen = FakeScreen.new(keys: [Key::Resume, Key::Quit], size: [12, 120])
 
     When
-    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: issues, ui: RecordingUi.new, poll_interval: 0.01).run
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, acts: acts(issues), ui: RecordingUi.new, poll_interval: 0.01).run
 
     Then
     issues.writes == removed.map { |name| [:remove, "#{REPO}#10", name] }
@@ -1022,15 +1027,15 @@ class Dev::Plan::BoardTest < Minitest::Test
   end
 
   test "a refused label write is the footer's line for the redraw, never a crash: #{label}" do
-    Given
+    Given "a store in the posture, the row drawn held by the stream whatever the labels say"
     dir = Dir.mktmpdir("dev-plan-board-")
     records, record = records_of(dir, parent: [state("demo#10", "held", plan: "plans#1", title: "Base")], child: nil)
-    issues = FakeLabelStore.new.seed(ref("demo#10"), "held")
+    issues = FakeLabelStore.new.seed(ref("demo#10"), *carried)
     posture.call(issues)
     screen = FakeScreen.new(keys: [key, Key::Quit], size: [12, 120])
 
     When
-    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: issues, ui: RecordingUi.new, poll_interval: 0.01).run
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, acts: acts(issues), ui: RecordingUi.new, poll_interval: 0.01).run
 
     Then
     screen.frames.fetch(1).fetch(-2) == footer
@@ -1040,10 +1045,29 @@ class Dev::Plan::BoardTest < Minitest::Test
     FileUtils.rm_rf(dir)
 
     Where
-    label                           | key         | posture                     | footer
-    "gh refuses the hold"           | Key::Hold   | ->(store) { store.refuse! } | "gh api repos/d3mlabs/demo/issues/10/labels failed (POST): HTTP 403"
-    "gh refuses the resume"         | Key::Resume | ->(store) { store.refuse! } | "gh api repos/d3mlabs/demo/issues/10/labels failed (DELETE): HTTP 403"
-    "the readback still carries it" | Key::Resume | ->(store) { store.stick! }  | "demo#10 still carries `held` after the write"
+    label                           | key         | carried  | posture                     | footer
+    "gh refuses the hold"           | Key::Hold   | []       | ->(store) { store.refuse! } | "demo#10 could not be held — gh api repos/d3mlabs/demo/issues/10/labels failed (POST): HTTP 403"
+    "gh refuses the resume"         | Key::Resume | ["held"] | ->(store) { store.refuse! } | "demo#10 could not be resumed — gh api repos/d3mlabs/demo/issues/10/labels failed (DELETE): HTTP 403"
+    "the readback still carries it" | Key::Resume | ["held"] | ->(store) { store.stick! }  | "demo#10 still carries `held` after the write"
+    "the hold's readback lacks it"  | Key::Hold   | []       | ->(store) { store.stick! }  | "demo#10 does not carry `held` after the write"
+  end
+
+  test "h on a node already held writes nothing and says so: one implementation with `dev plan hold` (dev#1278)" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    records, record = records_of(dir, parent: [state("demo#10", "held", plan: "plans#1", title: "Base")], child: nil)
+    issues = FakeLabelStore.new.seed(ref("demo#10"), "held")
+    screen = FakeScreen.new(keys: [Key::Hold, Key::Quit], size: [12, 120])
+
+    When
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, acts: acts(issues), ui: RecordingUi.new, poll_interval: 0.01).run
+
+    Then
+    issues.writes == []
+    screen.frames.fetch(1).fetch(-2) == "demo#10 is already held"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   test "h and r on a PR row write nothing" do
@@ -1054,7 +1078,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     screen = FakeScreen.new(keys: [Key::Down, Key::Hold, Key::Resume, Key::Quit], size: [12, 120])
 
     When
-    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: issues, ui: RecordingUi.new, poll_interval: 0.01).run
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, acts: acts(issues), ui: RecordingUi.new, poll_interval: 0.01).run
 
     Then
     issues.writes == []
@@ -1075,7 +1099,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     screen = FakeScreen.new(keys: [Key::Pause, confirm, Key::Build, confirm, Key::Quit], size: [12, 120])
 
     When
-    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: RecordingUi.new, poll_interval: 0.01).run
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, acts: acts, ui: RecordingUi.new, poll_interval: 0.01).run
 
     Then
     screen.frames.fetch(1).fetch(-2) == "paused — nothing dispatched until b"
@@ -1105,11 +1129,31 @@ class Dev::Plan::BoardTest < Minitest::Test
     screen = FakeScreen.new(keys: [Key::Build, Key::Quit], size: [12, 120])
 
     When
-    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: RecordingUi.new, poll_interval: 0.01).run
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, acts: acts, ui: RecordingUi.new, poll_interval: 0.01).run
 
     Then
     screen.frames.fetch(1).fetch(-2) == "cannot build — 2 failures, ✗ rows"
     screen.frames.fetch(1).fetch(0) == "plans#1 · running · 20261223T100000Z-0001 · 2 findings (2 failures)"
+    record.paused?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a record write whose readback disagrees is the footer's line, the flag as the stream says it: b on a flag the removal cannot take (dev#1278)" do
+    Given "a paused driver whose flag is a directory: the removal leaves it"
+    dir = Dir.mktmpdir("dev-plan-board-")
+    records, record = records_of(dir, parent: [state("demo#10", "ready", plan: "plans#1", title: "Base"), pause_event(true)], child: nil)
+    record.paused_path.mkpath
+    screen = FakeScreen.new(keys: [Key::Build, nil, Key::Quit], size: [12, 120])
+
+    When
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, acts: acts, ui: RecordingUi.new, poll_interval: 0.01).run
+
+    Then "the refusal is the footer until the next key; the keys line still offers b, the flag standing"
+    screen.frames.fetch(1).fetch(-2) == "the driver of plans#1 is still paused after the write"
+    screen.frames.fetch(2).fetch(-2) == "the driver of plans#1 is still paused after the write"
+    screen.frames.fetch(2).fetch(-1) == "↑↓ move · ⏎ details · ← → fold · h hold · b build · o open link · q detach"
     record.paused?
 
     Cleanup
@@ -1124,7 +1168,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     screen = FakeScreen.new(keys: [Key::Build, Key::Quit], size: [12, 120])
 
     When
-    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: RecordingUi.new, poll_interval: 0.01).run
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, acts: acts, ui: RecordingUi.new, poll_interval: 0.01).run
 
     Then
     screen.frames.fetch(1).fetch(-2) == "cannot build — 1 failure, ✗ rows"
@@ -1142,7 +1186,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     screen = FakeScreen.new(keys: [Key::Enter, Key::Log, Key::Quit], size: [12, 120])
 
     When
-    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: RecordingUi.new, poll_interval: 0.01).run
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, acts: acts, ui: RecordingUi.new, poll_interval: 0.01).run
 
     Then
     screen.urls == [run_url]
@@ -1161,7 +1205,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     screen = FakeScreen.new(keys: [Key::Down, Key::Down, Key::Enter, Key::Enter, Key::Quit], size: [12, 120])
 
     When
-    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: RecordingUi.new, poll_interval: 0.01).run
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, acts: acts, ui: RecordingUi.new, poll_interval: 0.01).run
 
     Then
     screen.frames.fetch(3).fetch(3) == "❯ ▾ ⏳ running     plans#2   Sub-plan — 1 of 2 — local:20261223T100000Z-0002"
@@ -1180,7 +1224,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     screen = FakeScreen.new(keys: [Key::Down, Key::Enter, Key::Quit], size: [12, 120])
 
     When
-    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: RecordingUi.new, poll_interval: 0.01).run
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, acts: acts, ui: RecordingUi.new, poll_interval: 0.01).run
 
     Then
     screen.last_frame.fetch(-1) == PULL_REQUEST_KEYS
@@ -1199,7 +1243,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     screen = FakeScreen.new(keys: [Key::Down, Key::Enter, Key::Open, Key::Quit], size: [12, 120])
 
     When
-    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: RecordingUi.new, poll_interval: 0.01).run
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, acts: acts, ui: RecordingUi.new, poll_interval: 0.01).run
 
     Then
     screen.last_frame.fetch(2).start_with?("❯     🧩 patch       demo#110")
@@ -1217,7 +1261,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     screen = FakeScreen.new(keys: [Key::Down, Key::Down, Key::Right, Key::Quit])
 
     When
-    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: ui, poll_interval: 0.01).run
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, acts: acts, ui: ui, poll_interval: 0.01).run
 
     Then
     screen.last_frame.fetch(0) == "plans#1 · finished · 20261223T100000Z-0001"
@@ -1238,7 +1282,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     screen = FakeScreen.new(keys: [Key::Quit])
 
     When
-    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: RecordingUi.new, poll_interval: 0.01).run
+    Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, acts: acts, ui: RecordingUi.new, poll_interval: 0.01).run
 
     Then
     screen.last_frame.fetch(0) == "plans#1 · abandoned · 20261223T100000Z-0001"
@@ -1256,7 +1300,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     screen = FakeScreen.new(keys: [Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Enter, Key::Log, Key::Quit], size: [12, 120])
 
     When
-    outcome = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: ui, poll_interval: 0.01).run
+    outcome = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, acts: acts, ui: ui, poll_interval: 0.01).run
 
     Then
     outcome == Dev::Plan::BoardSession::Outcome::Detached
@@ -1279,7 +1323,7 @@ class Dev::Plan::BoardTest < Minitest::Test
       nil
     })
     ended = -> { !record.tally.nil? }
-    session = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: ui, ended: ended, poll_interval: 0.01)
+    session = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, acts: acts, ui: ui, ended: ended, poll_interval: 0.01)
 
     When
     outcome = session.run
@@ -1320,7 +1364,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     screen = FakeScreen.new(keys: [Key::Quit, Key::Hold, Key::Build, Key::Hold], size: [12, 120])
 
     When
-    outcome = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: issues, ui: ui, poll_interval: 0.01).run
+    outcome = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, acts: acts(issues), ui: ui, poll_interval: 0.01).run
 
     Then "stopped; the frame after q says so on the footer; nothing pressed after q reached the store or the flag; the tally is the one line"
     outcome == Dev::Plan::BoardSession::Outcome::Stopped
@@ -1344,7 +1388,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     screen = FakeScreen.new(keys: [Key::Quit], size: [12, 120])
 
     When
-    outcome = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: ui, poll_interval: 0.01).run
+    outcome = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, acts: acts, ui: ui, poll_interval: 0.01).run
 
     Then
     outcome == Dev::Plan::BoardSession::Outcome::Stopped
@@ -1367,7 +1411,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     })
 
     When
-    outcome = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: ui, poll_interval: 0.01).run
+    outcome = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, acts: acts, ui: ui, poll_interval: 0.01).run
 
     Then
     outcome == Dev::Plan::BoardSession::Outcome::Stopped
@@ -1387,7 +1431,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     screen = FakeScreen.new(keys: [Key::Quit], size: [12, 120])
 
     When
-    outcome = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, issues: FakeLabelStore.new, ui: ui, poll_interval: 0.01).run
+    outcome = Dev::Plan::BoardSession.new(screen: screen, records: records, record: record, acts: acts, ui: ui, poll_interval: 0.01).run
 
     Then
     outcome == Dev::Plan::BoardSession::Outcome::Detached
