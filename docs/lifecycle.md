@@ -620,9 +620,13 @@ release's and its build id from a clean tree at the tag's commit, is
 done whoever put it there: the cut notes it as `already on` and does not
 send its unit anywhere — so a build released by hand from another host
 (below) is not sent back to the host that failed. A release found
-already published takes the assets only where the repository still
-allows it: on one with immutable releases the list froze at publish,
-and the run fails naming the one remedy — release the next version.
+already published with every build on and `release.json` among its
+assets is finished: the run reads the manifest back, says `is already
+released`, and writes nothing. A release found already published with
+a build or the manifest missing takes the assets only where the
+repository still allows it: on one with immutable releases the list
+froze at publish, and the run fails naming the one remedy — release
+the next version.
 
 Publishing commits the release. Nothing dev offers revises one after
 that — not a rebuilt asset, not a unit run again; a release found wrong

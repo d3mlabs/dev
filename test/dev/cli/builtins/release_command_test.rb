@@ -680,6 +680,34 @@ class Dev::Cli::Builtins::ReleaseCommandTest < Minitest::Test
     @out.string.include?("✓ v1.2.0 released! (#{SHORT}, from main) → #{URL}\n")
   end
 
+  test "a retry onto a release that is complete — every build on, release.json on, published — says so and writes nothing: no unit, no upload, no FrozenError" do
+    Given "the cut landed and the whole release went through; HEAD still tagged, so a bare retry resumes it"
+    leave_released(TAG, CLIENT, build_id: "1.2.0+#{SHORT}")
+    leave_released(TAG, SERVER, build_id: "1.2.0+#{SHORT}")
+    facts.release(TAG, sha: SHA, archives: [fact_on_forge("v1.2.0", CLIENT).archive, fact_on_forge("v1.2.0", SERVER).archive])
+    @gh.calls.clear
+    forge_has_release(draft: false)
+    forge_reports("v1.2.0")
+    landed = plan(resuming: true, bump: nil)
+
+    When
+    execute(command, "1.2.0")
+
+    Then "both builds read as on, nothing dispatched, release.json read back rather than written, nothing published"
+    1 * @cut.plan(TAG) >> landed
+    1 * @cut.push!(landed)
+    _ * @cut.sha(TAG) >> SHA
+    @unit.runs == []
+    forge_log.none? { |call| call.start_with?("upload") }
+    gh_call("edit").nil?
+    @out.string.include?("✓ #{CLIENT} already on v1.2.0 (1.2.0+#{SHORT}) — not dispatched\n")
+    @out.string.include?("✓ #{SERVER} already on v1.2.0 (1.2.0+#{SHORT}) — not dispatched\n")
+    @out.string.include?("✓ v1.2.0 is already released (#{SHORT}, from main) → #{URL}\n")
+    @out.string.include?("  #{CLIENT}-1.2.0.zip (1.2.0+#{SHORT})\n")
+    !@out.string.include?("Publishing v1.2.0")
+    @out.string.include?("Nothing deployed — ship it: dev deploy <channel> --release 1.2.0\n")
+  end
+
   test "a retry onto a release already published and frozen fails with the fact and the remedy: the assets cannot be completed (dev#679)" do
     Given "the release published before its assets were on — the v0.9.0 shape"
     forge_has_release(draft: false, times: 2)
