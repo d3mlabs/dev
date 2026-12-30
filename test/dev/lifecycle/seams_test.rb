@@ -685,7 +685,7 @@ class LifecycleSeamsTest < Minitest::Test
   #
   # @return [void]
   def init_checkout
-    Dev::Footprint::Gitignore.new.apply(@project)
+    (@project / Dev::Footprint::Gitignore::FILENAME).write("#{Dev::Footprint::MANAGED_PATHS.join("\n")}\n")
     origin = @root / "origin.git"
     system("git", "init", "-q", "--bare", origin.to_s, exception: true)
     git("init", "-q", "-b", "main")
