@@ -42,7 +42,7 @@ class FakeRegistry
   attr_reader :amends, :group_writes
 
   # The pins the harness checkout's ai-flow roles carry: its workflows at
-  # its series (AI_FLOW_CHECKOUT is at 2.0.0, its repo d3mlabs/cellbound-3d).
+  # its series (the harness checkout is at 2.0.0, its repo d3mlabs/cellbound-3d).
   PINS = %w[
     d3mlabs/cellbound-3d/.github/workflows/ai-commands.yml@refs/tags/v2
     d3mlabs/cellbound-3d/.github/workflows/origin-firing.yml@refs/tags/v2
@@ -152,9 +152,19 @@ transform!(RSpock::AST::Transformation)
 class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   include SorbetHelper
 
+  def setup
+    @tmp = Dir.mktmpdir("runner-register-command-")
+    @ai_flow_checkout = Dir.mktmpdir("ai-flow-checkout", @tmp).tap { |root| File.write(File.join(root, Dev::Lifecycle::ProjectVersion::FILE_NAME), "2.0.0\n") }
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
+
   # ai-flow's roles as a checkout declares them (its dev.yml `runner_roles:`),
   # registered here with `--role agent` / `--role orchestrator` from the
-  # harness's checkout (Harness#agent_context: AI_FLOW_CHECKOUT at 2.0.0,
+  # harness's checkout (Harness#agent_context: the harness checkout at 2.0.0,
   # resolving to d3mlabs/cellbound-3d), so AGENT and ORCHESTRATOR are those
   # declarations bound there — pins at @v2 (FakeRegistry::PINS).
   AI_FLOW_WORKFLOWS = %w[.github/workflows/ai-commands.yml .github/workflows/origin-firing.yml].freeze
@@ -165,7 +175,6 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     name: "orchestrator", labels: ["ai-orchestrator"], group: "ai-orchestrator", visibility: Dev::RunnerGroupContract::ALL,
   )
   AI_FLOW_ROLES = { "agent" => AGENT_DECLARATION, "orchestrator" => ORCHESTRATOR_DECLARATION }.freeze
-  AI_FLOW_CHECKOUT = Dir.mktmpdir("ai-flow-checkout").tap { |root| File.write(File.join(root, Dev::Lifecycle::ProjectVersion::FILE_NAME), "2.0.0\n") }
   AGENT = AGENT_DECLARATION.bind(repo: "d3mlabs/cellbound-3d", version: "2.0.0")
   class << self
     # The agent role bound to another checkout's repo at the same series: the
@@ -569,7 +578,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "an enrolled scope with drifted labels is amended in place, never re-enrolled" do
     Given "this host already serves the org, with yesterday's label set (one label short), in a repo-named dir"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs", name: "mac-box", agent_id: 42)
     registry = FakeRegistry.new(
       runners: { ["d3mlabs", "mac-box"] => Dev::RunnerRegistry::Runner.new(id: 42, custom_labels: STALE_AGENT_LABELS, status: "online") },
@@ -589,7 +598,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "an enrolled scope with current labels is a no-op amend" do
     Given "the enrollment already advertises the desired set"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs/cellbound-3d", name: "box", agent_id: 7)
     registry = FakeRegistry.new(
       runners: { ["d3mlabs/cellbound-3d", "box"] => Dev::RunnerRegistry::Runner.new(id: 7, custom_labels: ["cellbound-3d"], status: "online") },
@@ -607,7 +616,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "a local enrollment GitHub has lost re-enrolls into the same dir — its record names no pool, so whichever role registers takes it over" do
     Given "a .runner record in Default whose runner is gone server-side"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs", name: "mac-box")
     harness = build_harness(home: home, registry: FakeRegistry.new, scope: "d3mlabs")
 
@@ -623,7 +632,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "two local enrollments for the scope: register lists them, asks, and on yes unregisters both then enrolls fresh" do
     Given "the --replace aftermath: a legacy dir owning the service, a newer dir owning the (online) registration"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     legacy = write_runner(home, "actions-runner", scope: "JPDuchesne/snappy", name: "JPSFF", agent_id: 9)
     File.write(File.join(legacy, ".service"), "unit\n")
     newer = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF", agent_id: 9)
@@ -650,7 +659,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "one local enrollment whose runner GitHub lists offline: register asks; --yes answers for it" do
     Given "a registration nothing is running"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF", agent_id: 9)
     registry = FakeRegistry.new(
       runners: { ["JPDuchesne/snappy", "JPSFF"] => Dev::RunnerRegistry::Runner.new(id: 9, custom_labels: ["snappy"], status: "offline") },
@@ -670,7 +679,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "declining leaves everything as it was and prints one unregister command per enrollment, exiting non-zero" do
     Given "two enrollments and an operator who says no"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner", scope: "JPDuchesne/snappy", name: "JPSFF")
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     harness = build_harness(home: home, scope: "JPDuchesne/snappy", repo: "JPDuchesne/snappy")
@@ -689,7 +698,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "one local enrollment, online: the amend path, no question asked" do
     Given "the steady state"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF", agent_id: 9)
     registry = FakeRegistry.new(
       runners: { ["JPDuchesne/snappy", "JPSFF"] => Dev::RunnerRegistry::Runner.new(id: 9, custom_labels: ["snappy"], status: "online") },
@@ -708,7 +717,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "--dir skips the detection along with discovery" do
     Given "two enrollments discovery would flag"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner", scope: "JPDuchesne/snappy", name: "JPSFF")
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     harness = build_harness(home: home, scope: "JPDuchesne/snappy", repo: "JPDuchesne/snappy")
@@ -724,7 +733,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "--dir skips discovery: the dir is the operator's to pick" do
     Given "an enrollment discovery would have found"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs", name: "mac-box", agent_id: 42)
     registry = FakeRegistry.new(
       runners: { ["d3mlabs", "mac-box"] => Dev::RunnerRegistry::Runner.new(id: 42, custom_labels: ["x"], status: "online") },
@@ -765,7 +774,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "--slots 3 over a one-slot enrollment amends slot 1 in place and adds slots 2 and 3 beside its dir" do
     Given "a host already serving the org with one online agent runner (yesterday's labels), in a dir of its own naming"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs", name: "mac-box", agent_id: 42)
     registry = FakeRegistry.new(
       runners: { ["d3mlabs", "mac-box"] => Dev::RunnerRegistry::Runner.new(id: 42, custom_labels: STALE_AGENT_LABELS, status: "online") },
@@ -793,7 +802,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "re-running without --slots keeps the slot count: every slot amended, nothing added or retired" do
     Given "two slots, both online with stale labels"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     one = write_runner(home, "actions-runner-ai-ask", scope: "d3mlabs", name: "mac1", agent_id: 1)
     two = write_runner(home, "actions-runner-ai-ask-2", scope: "d3mlabs", name: "mac1-2", agent_id: 2)
     registry = FakeRegistry.new(
@@ -816,7 +825,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "a smaller --slots lists the surplus slots, asks, and on yes unregisters them — the kept slots are amended as usual" do
     Given "three slots, asked down to one"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     one = write_runner(home, "actions-runner-ai-ask", scope: "d3mlabs", name: "mac1", agent_id: 1)
     two = write_runner(home, "actions-runner-ai-ask-2", scope: "d3mlabs", name: "mac1-2", agent_id: 2)
     three = write_runner(home, "actions-runner-ai-ask-3", scope: "d3mlabs", name: "mac1-3", agent_id: 3)
@@ -841,7 +850,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "declining the shrink changes nothing and names the unregister commands" do
     Given "two slots, asked down to one, and an operator who says no"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-ai-ask", scope: "d3mlabs", name: "mac1", agent_id: 1)
     write_runner(home, "actions-runner-ai-ask-2", scope: "d3mlabs", name: "mac1-2", agent_id: 2)
     registry = FakeRegistry.new(
@@ -866,7 +875,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "a gap in the slots is re-filled: slots 1 and 3 enrolled, bare register adds slot 2" do
     Given
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     one = write_runner(home, "actions-runner-ai-ask", scope: "d3mlabs", name: "mac1", agent_id: 1)
     write_runner(home, "actions-runner-ai-ask-3", scope: "d3mlabs", name: "mac1-3", agent_id: 3)
     registry = FakeRegistry.new(
@@ -887,7 +896,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "a slot GitHub has lost re-enrolls into its own dir under its own name — its record's pool says whose it is; the rest are amended" do
     Given "two slots whose second runner is gone server-side, its .runner naming the ai-flow pool"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-ai-ask", scope: "d3mlabs", name: "mac1", agent_id: 1)
     two = write_runner(home, "actions-runner-ai-ask-2", scope: "d3mlabs", name: "mac1-2", pool: "ai-flow")
     registry = FakeRegistry.new(
@@ -909,7 +918,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "the agent family enrolls beside the orchestrator pool at the same org scope: the pool is neither counted, amended nor retired, and the family is named from its role" do
     Given "the box: ten pool slots under the bare hostname, GitHub knowing them all as online orchestrators"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     registry = FakeRegistry.new(runners: pool_runners(home, count: 10, hostname: "JPSFF"))
     harness = build_harness(home: home, registry: registry, scope: "d3mlabs", hostname: "JPSFF")
 
@@ -936,7 +945,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "re-running the agent family beside the pool is a no-op on both: its own slots are amended under the names they have, the pool's never named" do
     Given "the pool and a three-slot agent family under the box's pre-role base, all online and current"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     runners = pool_runners(home, count: 10, hostname: "JPSFF")
     %w[JPSFF-ai-ask JPSFF-ai-ask-2 JPSFF-ai-ask-3].each_with_index do |name, i|
       write_runner(home, "actions-runner-ai-ask#{"-#{i + 1}" if i.positive?}", scope: "d3mlabs", name: name, agent_id: 100 + i, pool: "ai-flow")
@@ -958,7 +967,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "the reverse order: the pool enrolls beside an agent family holding the hostname, named from its role, and a smaller --slots never counts the family's slots as surplus" do
     Given "a two-slot agent family under the bare hostname"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-ai-ask", scope: "d3mlabs", name: "mac1", agent_id: 1)
     write_runner(home, "actions-runner-ai-ask-2", scope: "d3mlabs", name: "mac1-2", agent_id: 2)
     registry = FakeRegistry.new(
@@ -983,7 +992,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "a pool slot GitHub has lost is still the pool's — its .runner record names the pool — not a stranger for the agent family to retire" do
     Given "the pool with one slot gone server-side, and no agent family yet"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     runners = pool_runners(home, count: 3, hostname: "JPSFF")
     runners.delete(["d3mlabs", "JPSFF-3"])
     registry = FakeRegistry.new(runners: runners)
@@ -1001,7 +1010,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "an enrollment at the scope that is none of this host's slots — another name — is superseded like a leftover: listed, asked about, retired, then the slots enroll fresh" do
     Given "one of this host's slots and an enrollment under a name that is nobody's slot"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     mine = write_runner(home, "actions-runner-ai-ask", scope: "d3mlabs", name: "mac1", agent_id: 1)
     other = write_runner(home, "actions-runner-old", scope: "d3mlabs", name: "old-box", agent_id: 9)
     registry = FakeRegistry.new(
@@ -1027,7 +1036,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   test "a fresh family at a scope where GitHub holds its role's name for another registration — no dir of this host's — refuses, naming the holder, and changes nothing: --replace would have taken the registration over" do
     Given "GitHub listing an online runner under this host's agent name at the org (another box with this hostname), and no local enrollment at all"
     registry = FakeRegistry.new(runners: { ["d3mlabs", "JPSFF-agent"] => Dev::RunnerRegistry::Runner.new(id: 1, custom_labels: ["ai-orchestrator"], status: "online") })
-    harness = build_harness(home: Dir.mktmpdir, registry: registry, scope: "d3mlabs", hostname: "JPSFF")
+    harness = build_harness(home: Dir.mktmpdir(nil, @tmp), registry: registry, scope: "d3mlabs", hostname: "JPSFF")
 
     When "registering the agent host"
     harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: harness.agent_context)
@@ -1043,7 +1052,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "--name asking for a name the other family on this host holds is refused the same way — the pool's slot is never replaced, and no slot enrolls" do
     Given "the box's pool under the bare hostname, and an agent family asked to take that name with two slots"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     registry = FakeRegistry.new(runners: pool_runners(home, count: 2, hostname: "JPSFF"))
     harness = build_harness(home: home, registry: registry, scope: "d3mlabs", hostname: "JPSFF")
 
@@ -1062,7 +1071,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "re-enrolling a family's own slot — GitHub still listing its name — passes --replace: the only registration register ever takes over" do
     Given "this family's one slot, offline on GitHub under the hostname, so register retires it and enrolls fresh under the same name"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF", agent_id: 9)
     registry = FakeRegistry.new(
       runners: { ["JPDuchesne/snappy", "JPSFF"] => Dev::RunnerRegistry::Runner.new(id: 9, custom_labels: ["snappy"], status: "offline") },
@@ -1080,7 +1089,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "own is the registration, not the name: a local enrollment whose .runner id is not the id GitHub holds under that name is another machine's look-alike — refused, the stale dir named, nothing replaced" do
     Given "this host's dir for 'mac1-agent' records id 42; GitHub's 'mac1-agent' is id 77 — another host with the same hostname enrolled after this registration was lost"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-ai-ask", scope: "d3mlabs", name: "mac1", agent_id: 42)
     registry = FakeRegistry.new(
       runners: { ["d3mlabs", "mac1"] => Dev::RunnerRegistry::Runner.new(id: 77, custom_labels: AGENT_LABELS, status: "offline") },
@@ -1102,7 +1111,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "--dir over this host's own configured dir whose name GitHub holds re-enrolls with --replace: the dir's own record is the family, discovery or not" do
     Given "an operator-picked dir already enrolled as 'box' (id 5), which GitHub lists under that name with the same id"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-heavy", scope: "d3mlabs", name: "box", agent_id: 5)
     registry = FakeRegistry.new(
       runners: { ["d3mlabs", "box"] => Dev::RunnerRegistry::Runner.new(id: 5, custom_labels: ["ai-build"], status: "online") },
@@ -1120,7 +1129,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "--dir over this host's configured dir whose name GitHub now holds under another id is refused like any other collision" do
     Given "the dir records id 5; GitHub's 'box' is id 6"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-heavy", scope: "d3mlabs", name: "box", agent_id: 5)
     registry = FakeRegistry.new(
       runners: { ["d3mlabs", "box"] => Dev::RunnerRegistry::Runner.new(id: 6, custom_labels: ["ai-build"], status: "online") },
@@ -1266,7 +1275,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "an amended slot sitting in another group is moved into the ai-flow group; one already there is not touched" do
     Given "one slot in Default, growing to two; the ai-flow group already sees the checkout's repo"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-ai-ask", scope: "d3mlabs", name: "mac1", agent_id: 1)
     default = FakeRegistry.group(id: 1, name: "Default", visibility: "all")
     ai_flow = FakeRegistry.group(id: 7, name: "ai-flow", pinned: true)
@@ -1862,7 +1871,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "a human's pool is keyed by its group: a second --labels set into the same group amends the enrolled slot's labels, no second family (dev#1068)" do
     Given "a ue-hosted slot enrolled with labels ue-engine, registered again into ue-hosted with labels gpu alone — nothing in common"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-ue", scope: "d3mlabs", name: "mac1", agent_id: 42, pool: "ue-hosted")
     registry = FakeRegistry.new(
       runners: { ["d3mlabs", "mac1"] => Dev::RunnerRegistry::Runner.new(id: 42, custom_labels: ["ue-engine"], status: "online") },
@@ -1882,7 +1891,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "two human pools in two groups are two families: a register into the second leaves the first's slot alone, sharing labels or not (dev#1068)" do
     Given "a ue-hosted slot with labels ue-engine; a register of the same labels into group builders"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-ue", scope: "d3mlabs", name: "mac1-ue", agent_id: 42, pool: "ue-hosted")
     registry = FakeRegistry.new(
       runners: { ["d3mlabs", "mac1-ue"] => Dev::RunnerRegistry::Runner.new(id: 42, custom_labels: ["ue-engine"], status: "online") },
@@ -2043,7 +2052,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   test "register removes the retired job-started hook from every slot's dir, amended and fresh alike" do
     Given "a checkout at 2.3.0 declaring ue-farm; one slot already enrolled online, --slots 2"
     farm = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu])
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     existing = write_runner(home, "actions-runner-ue-farm", scope: "d3mlabs/cellbound-3d", name: "mac1-ue-farm", agent_id: 7)
     registry = FakeRegistry.new(
       runners: { ["d3mlabs/cellbound-3d", "mac1-ue-farm"] => Dev::RunnerRegistry::Runner.new(id: 7, custom_labels: %w[ue gpu], status: "online") },
@@ -2079,7 +2088,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "on the Linux rule the migration is built to write as the runner user, the enrollments' owner" do
     Given "a Linux host whose runner user is ci"
-    runner_user = fake_runner_user(name: "ci", home: Dir.mktmpdir)
+    runner_user = fake_runner_user(name: "ci", home: Dir.mktmpdir(nil, @tmp))
     harness = build_harness(runner_user: runner_user, scope: "d3mlabs/cellbound-3d")
 
     When
@@ -2098,7 +2107,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   test "on a Mac register ensures the jobs' gh token on every slot's dir, amended and fresh alike, after the retired hook is cleaned" do
     Given "one slot already enrolled online, --slots 2"
     farm = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu])
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     existing = write_runner(home, "actions-runner-ue-farm", scope: "d3mlabs/cellbound-3d", name: "mac1-ue-farm", agent_id: 7)
     registry = FakeRegistry.new(
       runners: { ["d3mlabs/cellbound-3d", "mac1-ue-farm"] => Dev::RunnerRegistry::Runner.new(id: 7, custom_labels: %w[ue gpu], status: "online") },
@@ -2124,7 +2133,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   test "register records its registration on every slot's dir, amended and fresh alike: the checkout, the repo, the flags, the role's identity, this dev" do
     Given "one slot already enrolled online, --role ue-farm --slots 2 at the repo, from a declaring checkout"
     farm = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], confinement: Dev::RunnerRole::Confinement::CONFINED)
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     existing = write_runner(home, "actions-runner-ue-farm", scope: "d3mlabs/cellbound-3d", name: "mac1-ue-farm", agent_id: 7)
     registry = FakeRegistry.new(
       runners: { ["d3mlabs/cellbound-3d", "mac1-ue-farm"] => Dev::RunnerRegistry::Runner.new(id: 7, custom_labels: %w[ue gpu], status: "online") },
@@ -2150,7 +2159,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "a build host registered --repo from outside its checkout records the flag, so the remedy repeats it" do
     Given "a Linux host, register --repo with no checkout"
-    runner_user = fake_runner_user(name: "ci", home: Dir.mktmpdir)
+    runner_user = fake_runner_user(name: "ci", home: Dir.mktmpdir(nil, @tmp))
     harness = build_harness(runner_user: runner_user, scope: "d3mlabs/cellbound-3d", repo_resolver: ->(override) { override || raise("no checkout") })
 
     When
@@ -2166,7 +2175,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "on the Linux rule no job token is built: the runner user's login is the credential" do
     Given
-    runner_user = fake_runner_user(name: "ci", home: Dir.mktmpdir)
+    runner_user = fake_runner_user(name: "ci", home: Dir.mktmpdir(nil, @tmp))
     harness = build_harness(runner_user: runner_user, scope: "d3mlabs/cellbound-3d")
 
     When
@@ -2182,7 +2191,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     farm = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu], group: "ue-farm")
     registry = FakeRegistry.new(groups: { ["d3mlabs", "ue-farm"] => FakeRegistry.group(id: 4, name: "ue-farm", pinned: true) })
     harness = build_harness(registry: registry, scope: "d3mlabs")
-    context = harness.build_context(name: "Cellbound3D", root: Dir.mktmpdir, runner_roles: { "ue-farm" => farm })
+    context = harness.build_context(name: "Cellbound3D", root: Dir.mktmpdir(nil, @tmp), runner_roles: { "ue-farm" => farm })
 
     When
     harness.command.call(args: parsed_args(harness.command, ["--role", "ue-farm"]), context: context)
@@ -2280,7 +2289,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "a re-run over a record naming another user rewrites it: the record is the rule's name, never the host's" do
     Given "a slot of the family enrolled online, its record naming ue-builder (a register that let the host name it); a second slot asked for"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     existing = write_runner(home, "actions-runner-ue-farm", scope: "d3mlabs/cellbound-3d", name: "mac1-ue-farm", agent_id: 7)
     write_registration(existing, confined_as: "ue-builder")
     registry = FakeRegistry.new(
@@ -2317,7 +2326,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     harness = build_harness
 
     When "registering"
-    harness.command.call(args: parsed_args(harness.command, words), context: harness.build_context(name: "Cellbound3D", root: AI_FLOW_CHECKOUT, runner_roles: AI_FLOW_ROLES.merge("ue-farm" => FARM)))
+    harness.command.call(args: parsed_args(harness.command, words), context: harness.build_context(name: "Cellbound3D", root: @ai_flow_checkout, runner_roles: AI_FLOW_ROLES.merge("ue-farm" => FARM)))
 
     Then "no host rule frame on a Mac; one frame for the one confined identity; the slot is told of it only when its role is confined"
     frames = harness.ui.rows.select { |row| row.fetch(0) == :frame }.map { |row| row.fetch(1) }
@@ -2384,7 +2393,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   # converged.
   test "under the host rule, the runner user's name reaches the identity factory" do
     Given "a Linux host (a runner user)"
-    harness = build_harness(runner_user: fake_runner_user(name: "runner", home: Dir.mktmpdir))
+    harness = build_harness(runner_user: fake_runner_user(name: "runner", home: Dir.mktmpdir(nil, @tmp)))
 
     When "registering"
     harness.command.call(args: parsed_args(harness.command, ["--role", "agent"]), context: harness.agent_context)
@@ -2398,7 +2407,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   # no edge — and its engine step runs after the converge as on any host.
   test "where the served repo pins an image, the identity factory is told so — #{what}" do
     Given "a container repo (its lock pins an image) referencing the agent role, on #{what}"
-    runner_user = host_rule.call
+    runner_user = host_rule.call(@tmp)
     # The runner user's reach over the lock (the Linux rule's check) is another test's.
     reach = typed_mock(Dev::HostReach)
     harness = build_harness(runner_user: runner_user, reach: reach, pins: [AI_FLOW_PIN], role_address_loader: FakeRoleAddressLoader.new(AGENT_AT_V2 => ADDRESSED_AGENT_AT_V2))
@@ -2414,15 +2423,15 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
     Where
     what               | host_rule
-    "the Linux rule"   | -> { FakeRunnerUser.new(name: "runner", home: Dir.mktmpdir) }
-    "a Mac"            | -> {}
+    "the Linux rule"   | ->(tmp) { FakeRunnerUser.new(name: "runner", home: Dir.mktmpdir(nil, tmp)) }
+    "a Mac"            | ->(_tmp) {}
   end
 
   # --- the host rule: a runner user on Linux (dev#310) -----------------
 
   test "on Linux, register converges the shared data root and the runner user, checks its gh login, then enrolls as it" do
     Given "a Linux host (the factory answers a runner user) and a fresh scope"
-    runner_home = Dir.mktmpdir
+    runner_home = Dir.mktmpdir(nil, @tmp)
     runner_user = fake_runner_user(name: "runner", home: runner_home)
     provisioner = typed_mock(Dev::LinuxDataRootProvisioner)
     harness = build_harness(runner_user: runner_user, data_root_provisioner: provisioner)
@@ -2446,7 +2455,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "with a checkout, register checks the runner user's reach over the lock after the gh login and before any contract: unreachable refuses with the grants" do
     Given "a runner user that cannot read one of the repo's gh pins"
-    runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir)
+    runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir(nil, @tmp))
     reach = typed_mock(Dev::HostReach)
     pins = [Dev::Deps::Dependency.new(name: "ue", integration: :gh, group: :build, version: "1", hash: nil, metadata: { "repo" => "d3mlabs/unreal-engine" })]
     harness = build_harness(runner_user: runner_user, reach: reach, pins: pins)
@@ -2467,7 +2476,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     Given
     reach = typed_mock(Dev::HostReach)
     registry = FakeRegistry.new(groups: { ["d3mlabs", "ue-hosted"] => FakeRegistry.group(id: 5, name: "ue-hosted") })
-    org = build_harness(registry: registry, scope: "d3mlabs", runner_user: fake_runner_user(name: "runner", home: Dir.mktmpdir), reach: reach)
+    org = build_harness(registry: registry, scope: "d3mlabs", runner_user: fake_runner_user(name: "runner", home: Dir.mktmpdir(nil, @tmp)), reach: reach)
     mac = build_harness(runner_user: nil, reach: reach)
 
     When
@@ -2482,7 +2491,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "the runner user the host rule resolves (a host handed to ci) is the one the enrollment is wired for" do
     Given
-    runner_user = fake_runner_user(name: "ci", home: Dir.mktmpdir)
+    runner_user = fake_runner_user(name: "ci", home: Dir.mktmpdir(nil, @tmp))
     harness = build_harness(runner_user: runner_user)
 
     When
@@ -2495,7 +2504,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "a runner user with no gh login stops register before any contract or enrollment: the error carries the login command" do
     Given
-    runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir)
+    runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir(nil, @tmp))
     harness = build_harness(runner_user: runner_user)
 
     When
@@ -2511,12 +2520,12 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "an enrollment owned by another user — the operator's own, from before the rule — is drift: register says whose it is, asks, tears it down and enrolls fresh as the runner user" do
     Given "an online enrollment in the operator's home, and a runner user as the rule (named so it cannot be this test's own user: hosted CI runs as `runner`)"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF", agent_id: 9)
     registry = FakeRegistry.new(
       runners: { ["JPDuchesne/snappy", "JPSFF"] => Dev::RunnerRegistry::Runner.new(id: 9, custom_labels: ["snappy"], status: "online") },
     )
-    runner_user = fake_runner_user(name: "svc-runner", home: Dir.mktmpdir)
+    runner_user = fake_runner_user(name: "svc-runner", home: Dir.mktmpdir(nil, @tmp))
     harness = build_harness(home: home, registry: registry, scope: "JPDuchesne/snappy", repo: "JPDuchesne/snappy", runner_user: runner_user)
 
     When "registering in the snappy checkout"
@@ -2534,13 +2543,13 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "an enrollment under the runner user's home, owned by it and online, is the steady state: the amend path, no question" do
     Given "the enrollment where the rule puts it (owned by this test's user, who plays the runner user)"
-    runner_home = Dir.mktmpdir
+    runner_home = Dir.mktmpdir(nil, @tmp)
     write_runner(runner_home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF", agent_id: 9)
     registry = FakeRegistry.new(
       runners: { ["JPDuchesne/snappy", "JPSFF"] => Dev::RunnerRegistry::Runner.new(id: 9, custom_labels: ["snappy"], status: "online") },
     )
     runner_user = fake_runner_user(name: Etc.getpwuid(Process.uid).name, home: runner_home)
-    harness = build_harness(home: Dir.mktmpdir, registry: registry, scope: "JPDuchesne/snappy", repo: "JPDuchesne/snappy", runner_user: runner_user)
+    harness = build_harness(home: Dir.mktmpdir(nil, @tmp), registry: registry, scope: "JPDuchesne/snappy", repo: "JPDuchesne/snappy", runner_user: runner_user)
 
     When "registering"
     harness.command.call(args: no_args, context: harness.build_context(name: "snappy"))
@@ -2569,7 +2578,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "in a WSL2 distro, register converges the WSL runner host with the checkout's engine hint, after the runner user and before the job identity" do
     Given "a Linux host in WSL: a runner user and a WSL runner host, and a checkout with an engine hint declaring a role with an identity"
-    runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir)
+    runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir(nil, @tmp))
     wsl_runner_host = typed_mock(Dev::WslRunnerHost)
     hint = Dev::EngineResources::Hint.new(cpus: 8, memory_gib: 24)
     harness = build_harness(runner_user: runner_user, wsl_runner_host: wsl_runner_host)
@@ -2683,7 +2692,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     # Discovery is redirected at an empty home so the run never
     # depends on this machine's enrollments, and the host rule is answered
     # at its platform seam so the run never converges a user on this one.
-    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir)
+    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir(nil, @tmp))
     context = projectless_context
     # The two gh seams the default wiring reaches before anything converges:
     # the checkout's repo, and the operator pre-flight's probe of its runners.
@@ -2716,7 +2725,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   # slots included, through the setup's `host_name:`.
   test "the default setup factory names the slots from the host's fleet record when it keeps one" do
     Given "a host that joined d3mlabs/fleet as jpd-mbp, and a bare register with default wiring"
-    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir)
+    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir(nil, @tmp))
     context = projectless_context
     registry = typed_mock(Dev::RunnerRegistry)
     setup = typed_mock(Dev::RunnerSetup)
@@ -2744,7 +2753,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "the default host convergence is `dev runner up`'s RunnerHost, built over the Ui, register's host rule and its discovery" do
     Given "a bare register with default wiring, RunnerHost intercepted where the default factory builds it (its own defaults probe the platform), gh answered at its seams"
-    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir)
+    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir(nil, @tmp))
     host = typed_mock(Dev::RunnerHost)
     registry = typed_mock(Dev::RunnerRegistry)
     setup = typed_mock(Dev::RunnerSetup)
@@ -2772,7 +2781,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "the default lock reader is the checkout's deps.lock: a referenced role is read at the series tag of the version pinned there" do
     Given "a checkout whose lock pins ai-flow at 2.0.0 and references agent from it; a default-wired register over a gh that records each query and answers 404"
-    root = Dir.mktmpdir
+    root = Dir.mktmpdir(nil, @tmp)
     File.write(File.join(root, "deps.lock"), "gh:\n  ai-flow:\n    group: build\n    version: 2.0.0\n    repo: d3mlabs/ai-flow\n")
     queries = []
     gh = Class.new(Dev::RunnerSetup::Executor) do
@@ -2799,10 +2808,10 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "register's first step is the host convergence: the checkout's lock is checked as the runner user, who then owns the enrollment" do
     Given "a checkout with one gh pin in its lock, a runner user as the host rule, and HostReach intercepted at construction"
-    root = Dir.mktmpdir
+    root = Dir.mktmpdir(nil, @tmp)
     File.write(File.join(root, "deps.lock"), "gh:\n  UnrealEngine:\n    group: build\n    version: 5.6.1-css-83\n    repo: satisfactorymodding/UnrealEngine\n")
-    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir)
-    runner_user = fake_runner_user(name: "svc-runner", home: Dir.mktmpdir)
+    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir(nil, @tmp))
+    runner_user = fake_runner_user(name: "svc-runner", home: Dir.mktmpdir(nil, @tmp))
     context = build_context(name: "snappy", root: root)
     reach = typed_mock(Dev::HostReach)
     the_lock = Dev::Deps::LockfileStore.new(dir: Pathname(root)).read.pins
@@ -2833,7 +2842,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "the default repo resolver asks RunnerSetup.current_repo — the one gh seam" do
     Given "a bare register with default wiring, gh answered at RunnerSetup's seam"
-    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir)
+    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir(nil, @tmp))
     registry = typed_mock(Dev::RunnerRegistry)
     setup = typed_mock(Dev::RunnerSetup)
     context = build_context(name: "Cellbound3D")
@@ -2858,7 +2867,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
 
   test "the identity the host convergence built (JobIdentity.for_host over the role's user, the runner user and the Ui) is the one told of the slot" do
     Given "a checkout declaring a confined role, register with default wiring, JobIdentity intercepted at its platform seam"
-    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir)
+    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir(nil, @tmp))
     context = build_context(name: "Cellbound3D", runner_roles: { "ue-farm" => FARM })
     # A Mac: no runner user, so the identity is spawned from the operator (nil).
     identity = typed_mock(Dev::JobIdentity)
@@ -2903,7 +2912,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   private
 
   Harness = Struct.new(:command, :wirings, :events, :out, :torn_down, :ui, :factory_uis, :reach_roots, :identities,
-    :hook_removals, :hook_users, :token_ensured, :token_uis, :slot_order, :references, :registrations, :registration_users,
+    :hook_removals, :hook_users, :token_ensured, :token_uis, :slot_order, :references, :registrations, :registration_users, :checkout,
     keyword_init: true) do
     # A project context carrying this harness's Ui — the terminal the
     # command asks at — and the runner roles its dev.yml declares.
@@ -2922,7 +2931,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     # The ai-flow checkout: a project declaring agent and orchestrator
     # (AI_FLOW_ROLES) at 2.0.0 — what `--role agent` is registered from.
     def agent_context(name: "Cellbound3D")
-      build_context(name: name, root: AI_FLOW_CHECKOUT, runner_roles: AI_FLOW_ROLES)
+      build_context(name: name, root: checkout, runner_roles: AI_FLOW_ROLES)
     end
 
     # The enrollments run (`config.sh` ceremonies), apart from the job
@@ -2943,7 +2952,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   # it would remove; the Ui is a RecordingUi over the same `out` (plain
   # tier, so `out.string` reads every line) each test scripts (tests that
   # say nothing tolerate no question).
-  def build_harness(home: Dir.mktmpdir, registry: FakeRegistry.new,
+  def build_harness(home: Dir.mktmpdir(nil, @tmp), registry: FakeRegistry.new,
                     scope: "d3mlabs/cellbound-3d", repo: "d3mlabs/cellbound-3d",
                     repo_resolver: nil, runner_user: nil, data_root_provisioner: nil, wsl_runner_host: nil, reach: nil,
                     pins: [], hostname: "mac1", refresher: ->(_scope) { raise "no refresh expected" },
@@ -3049,7 +3058,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
     Harness.new(command: command, wirings: wirings, events: events, out: out,
       torn_down: torn_down, ui: ui, factory_uis: factory_uis, reach_roots: reach_roots, identities: identities,
       hook_removals: hook_removals, hook_users: hook_users, token_ensured: token_ensured, token_uis: token_uis, slot_order: slot_order,
-      references: role_address_loader, registrations: registrations, registration_users: registration_users)
+      references: role_address_loader, registrations: registrations, registration_users: registration_users, checkout: @ai_flow_checkout)
   end
 
   # The role address loader's seam: answers each address with the
@@ -3185,7 +3194,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   # A checkout whose VERSION reads `version`: what a grouped role binds
   # its pins to (the series, `v<major>`). Returns the project root.
   def declaring_checkout(version:)
-    root = Dir.mktmpdir("runner-declaring-checkout")
+    root = Dir.mktmpdir("runner-declaring-checkout", @tmp)
     File.write(File.join(root, Dev::Lifecycle::ProjectVersion::FILE_NAME), "#{version}\n")
     root
   end
@@ -3214,7 +3223,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   # A host that joined no fleet: its records live in an empty dir, never
   # this machine's (dev#1208).
   def no_host_records
-    Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets"))
+    Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir(nil, @tmp), "fleets"))
   end
 
   # A .runner record the way config.sh writes it (UTF-8 BOM + JSON).
@@ -3279,7 +3288,7 @@ class Dev::Cli::Builtins::RunnerRegisterCommandTest < Minitest::Test
   # A checkout whose lock pins one image: the container fact, as the
   # commands read it (ProjectImages#containerized?).
   def image_checkout
-    root = Dir.mktmpdir("runner-image-checkout")
+    root = Dir.mktmpdir("runner-image-checkout", @tmp)
     pin = Dev::Deps::Dependency.new(
       name: "snappy-linux", integration: :image, group: :app, version: "ue5.8-3", hash: "SHA256=#{"a" * 64}",
       metadata: {

@@ -476,6 +476,9 @@ class Dev::Deps::BundlerLockerTest < Minitest::Test
     1 * shadowenv_exec.capture3("bundle", "--version") >> bundler
     1 * shadowenv_exec.capture3("bundle", "lock", *args, "--add-checksums", env: gemfile_env(dir)) >> succeeded
 
+    Cleanup
+    FileUtils.rm_rf(dir)
+
     Where
     what                          | floating                | args
     "the gemspec's row"           | ["zeitwerk"]            | ["--update"]

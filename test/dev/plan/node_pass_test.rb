@@ -639,6 +639,9 @@ class Dev::Plan::NodePassTest < Minitest::Test
     Then
     error.message == "https://github.com/d3mlabs/demo/pull/39 #{message}"
 
+    Cleanup
+    FileUtils.rm_rf(dir)
+
     Where
     label | write | seeded | message
     "not added" | { ".github/workflows/ci.yml" => "on: push\n" } | false | "does not carry `workflows-patch` after the write"

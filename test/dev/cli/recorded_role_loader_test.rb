@@ -1,6 +1,8 @@
 # typed: false
 # frozen_string_literal: true
 
+require "tmpdir"
+require "fileutils"
 require "test_helper"
 require "dev/cli/recorded_role_loader"
 require "dev/cli/role_address_loader"
@@ -13,6 +15,18 @@ require "dev/slot_registration"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
+  # @return [String] the test's scratch dir — what a Where row stands a checkout in
+  attr_reader :tmp
+
+  def setup
+    @tmp = Dir.mktmpdir("recorded-role-loader-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
+
   # A role address reader that answers from a table and records what it
   # was asked (the GitHub read RoleAddressLoader makes).
   class CannedAddresses < Dev::Cli::RoleAddressLoader
@@ -53,18 +67,6 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
       agent:
         from: d3mlabs/ai-flow
   YAML
-
-  class << self
-    # A checkout on disk: its dev.yml, its VERSION when given, its lock
-    # when given pins.
-    def checkout(dev_yml, version:, pins: nil)
-      root = Pathname.new(Dir.mktmpdir)
-      root.join("dev.yml").write(dev_yml)
-      root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME).write("#{version}\n") if version
-      Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new(pins)) if pins
-      root
-    end
-  end
 
   test "the roles a recorded checkout declares bind to the record's repo at the checkout's series; its references are read at the addresses they alias, at the series its lock pins each project at, as the declaring projects' own roles" do
     Given "a checkout at 3.4.1 declaring ue-farm and referencing agent, locked on ai-flow 1.x; a record of a register run from it"
@@ -110,7 +112,7 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
     Given
     references = CannedAddresses.new("agent" => ADDRESSED_AGENT)
     registration = Dev::SlotRegistration.new(
-      checkout: checkout_path, repo: "d3mlabs/ai-flow", org: true, role: "d3mlabs/ai-flow:agent", repo_given: false, confined_as: "ai-agent",
+      checkout: checkout_path.call(self), repo: "d3mlabs/ai-flow", org: true, role: "d3mlabs/ai-flow:agent", repo_given: false, confined_as: "ai-agent",
       dev_version: "1.0.0", role_address: AGENT_ADDRESS, role_ref: ref,
     )
 
@@ -122,10 +124,10 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
     references.asked == [asked]
 
     Where
-    what                                 | checkout_path                       | ref  | asked
-    "from no checkout, at the series"    | nil                                 | "v2" | "d3mlabs/ai-flow:agent@v2"
-    "from no checkout, from the tree"    | nil                                 | nil  | "d3mlabs/ai-flow:agent"
-    "from a checkout declaring no roles" | checkout("name: x\n", version: nil).to_s | "v2" | "d3mlabs/ai-flow:agent@v2"
+    what                                 | checkout_path | ref | asked
+    "from no checkout, at the series"    | ->(_test) {}                                                   | "v2" | "d3mlabs/ai-flow:agent@v2"
+    "from no checkout, from the tree"    | ->(_test) {}                                                   | nil  | "d3mlabs/ai-flow:agent"
+    "from a checkout declaring no roles" | ->(test) { test.checkout("name: x\n", version: nil).to_s } | "v2" | "d3mlabs/ai-flow:agent@v2"
   end
 
   # plans#105: a slot a fleet deploy enrolls names its role in the fleet's
@@ -182,21 +184,27 @@ class Dev::Cli::RecordedRoleLoaderTest < Minitest::Test
 
   test "no roles — #{what}" do
     Expect
-    Dev::Cli::RecordedRoleLoader.new(role_address_loader: CannedAddresses.new({})).roles_of(registration(checkout: checkout_path, repo: "d3mlabs/x"), remote: true) == {}
+    Dev::Cli::RecordedRoleLoader.new(role_address_loader: CannedAddresses.new({})).roles_of(registration(checkout: checkout_path.call(self), repo: "d3mlabs/x"), remote: true) == {}
 
     Where
     what                                     | checkout_path
-    "a record from outside any checkout"     | nil
-    "a checkout that is gone"                | File.join(Dir.mktmpdir, "gone")
-    "a checkout without a dev.yml"           | Dir.mktmpdir
-    "a dev.yml declaring no runner_roles"    | checkout("name: x\n", version: nil).to_s
+    "a record from outside any checkout"     | ->(_test) {}
+    "a checkout that is gone"                | ->(test) { File.join(test.tmp, "gone") }
+    "a checkout without a dev.yml"           | ->(test) { test.tmp }
+    "a dev.yml declaring no runner_roles"    | ->(test) { test.checkout("name: x\n", version: nil).to_s }
+  end
+
+  # A checkout on disk: its dev.yml, its VERSION when given, its lock
+  # when given pins. Public: a Where row stands one through the test.
+  def checkout(dev_yml, version:, pins: nil)
+    root = Pathname.new(Dir.mktmpdir(nil, @tmp))
+    root.join("dev.yml").write(dev_yml)
+    root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME).write("#{version}\n") if version
+    Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new(pins)) if pins
+    root
   end
 
   private
-
-  def checkout(dev_yml, version:, pins: nil)
-    self.class.checkout(dev_yml, version: version, pins: pins)
-  end
 
   def registration(checkout:, repo:)
     Dev::SlotRegistration.new(checkout: checkout, repo: repo, org: false, role: "ue-farm", repo_given: false, confined_as: "ue-builder", dev_version: "1.0.0")

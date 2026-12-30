@@ -34,11 +34,20 @@ transform!(RSpock::AST::Transformation)
 class Dev::RunnerHostTest < Minitest::Test
   include SorbetHelper
 
+  def setup
+    @tmp = Dir.mktmpdir("runner-host-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
+
   HINT = Dev::EngineResources::Hint.new(cpus: 8, memory_gib: 24, disk_gib: 100)
 
   # The checkout as a test hands it in: a real tmp root, so the lock the
   # reach check reads is a file.
-  def checkout(containerized: false, engine: nil, root: Dir.mktmpdir("runner-host-checkout"))
+  def checkout(containerized: false, engine: nil, root: Dir.mktmpdir("runner-host-checkout", @tmp))
     Dev::RunnerHost::Checkout.new(root: Pathname.new(root), engine: engine, containerized: containerized)
   end
 
@@ -59,7 +68,7 @@ class Dev::RunnerHostTest < Minitest::Test
 
   test "the order the facts depend on each other: engine, host rule, WSL side, each job identity in its own frame, then the agent CLI" do
     Given "a Linux host in a WSL2 distro, a checkout pinning an image with a hint, two identities at hand, a provider configured"
-    runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir)
+    runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir(nil, @tmp))
     reach = typed_mock(Dev::HostReach)
     harness = build_harness(runner_user: runner_user, data_root: true, wsl: true, reach: reach, agent_provider: provider)
     the_checkout = checkout(containerized: true, engine: HINT)
@@ -138,7 +147,7 @@ class Dev::RunnerHostTest < Minitest::Test
 
   test "the runner user the host rule resolves (a host handed to ci) frames the rule and is what the identity is spawned from" do
     Given
-    runner_user = fake_runner_user(name: "ci", home: Dir.mktmpdir)
+    runner_user = fake_runner_user(name: "ci", home: Dir.mktmpdir(nil, @tmp))
     harness = build_harness(runner_user: runner_user)
 
     When
@@ -152,7 +161,7 @@ class Dev::RunnerHostTest < Minitest::Test
 
   test "without a checkout the host rule converges the user and its login but checks no reach: there is no lock to read" do
     Given
-    runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir)
+    runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir(nil, @tmp))
     harness = build_harness(runner_user: runner_user)
 
     When
@@ -169,11 +178,11 @@ class Dev::RunnerHostTest < Minitest::Test
   # runner user and its login; a host in no fleet gains no edge.
   test "on a host that joined a fleet the host rule converges the operator's edge over the runner user; a host in no fleet gains none — #{what}" do
     Given
-    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets"))
+    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir(nil, @tmp), "fleets"))
     if joined
       records.write!(Dev::Fleet::HostRecord.new(fleet: "d3mlabs/fleet", name: Dev::Fleet::HostName.new("box"), registration_id: 41, joined_at: Time.utc(2026, 12, 28)))
     end
-    harness = build_harness(runner_user: fake_runner_user(name: "runner", home: Dir.mktmpdir), host_records: records)
+    harness = build_harness(runner_user: fake_runner_user(name: "runner", home: Dir.mktmpdir(nil, @tmp)), host_records: records)
 
     When
     harness.host.converge!(checkout: nil, job_identities: [])
@@ -189,13 +198,13 @@ class Dev::RunnerHostTest < Minitest::Test
 
   test "the default operator edge is OperatorEdge over the runner user's operator and name, the operator's home and the runner user's, converged when a fleet record is kept" do
     Given "a host that joined a fleet, the host rule answered with a fake, the edge intercepted where the default factory builds it"
-    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets"))
+    records = Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir(nil, @tmp), "fleets"))
     records.write!(Dev::Fleet::HostRecord.new(fleet: "d3mlabs/fleet", name: Dev::Fleet::HostName.new("box"), registration_id: 41, joined_at: Time.utc(2026, 12, 28)))
-    runner_user = fake_runner_user(name: "svc-runner", home: Dir.mktmpdir)
+    runner_user = fake_runner_user(name: "svc-runner", home: Dir.mktmpdir(nil, @tmp))
     ui = RecordingUi.new
     edge = typed_mock(Dev::OperatorEdge)
     host = Dev::RunnerHost.new(ui: ui, runner_user_factory: ->(_ui) { runner_user }, data_root_provisioner: nil, wsl_runner_host: nil,
-      agent_provider: -> {}, discovery: Dev::RunnerDiscovery.new(home: Dir.mktmpdir), host_records: records)
+      agent_provider: -> {}, discovery: Dev::RunnerDiscovery.new(home: Dir.mktmpdir(nil, @tmp)), host_records: records)
 
     When
     host.converge!(checkout: nil, job_identities: [])
@@ -207,8 +216,8 @@ class Dev::RunnerHostTest < Minitest::Test
 
   test "a confined slot's record converges the confined identity — under the runner user's home as under the operator's — so `up` from any directory re-converges what --check holds the host against" do
     Given "no role at hand; a slot under the runner user's home recording ai-agent, one under the operator's recording no identity"
-    home = Dir.mktmpdir
-    runner_home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
+    runner_home = Dir.mktmpdir(nil, @tmp)
     write_registration(write_runner(runner_home, "actions-runner-agent"), confined_as: "ai-agent")
     write_registration(write_runner(home, "actions-runner-build"), confined_as: nil)
     runner_user = fake_runner_user(name: "runner", home: runner_home)
@@ -224,7 +233,7 @@ class Dev::RunnerHostTest < Minitest::Test
 
   test "a record naming another user as the confined identity is the slot's drift, not a user to converge: ai-agent is converged, once" do
     Given "ai-agent at hand, and a slot whose record names ue-builder (a register that let the host name it)"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_registration(write_runner(home, "actions-runner-farm"), confined_as: "ue-builder")
     harness = build_harness(runner_user: nil, home: home)
 
@@ -238,7 +247,7 @@ class Dev::RunnerHostTest < Minitest::Test
 
   test "a slot with no registration record (enrolled by an older dev) contributes no identity" do
     Given
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-old")
     harness = build_harness(runner_user: nil, home: home)
 
@@ -251,7 +260,7 @@ class Dev::RunnerHostTest < Minitest::Test
 
   test "the host rule refusing — the runner user has no gh login — stops before the WSL side or any identity" do
     Given
-    runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir)
+    runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir(nil, @tmp))
     runner_user.define_singleton_method(:ensure_gh_authenticated!) { raise Dev::RunnerUser::GhLoginRequiredError, "no login" }
     harness = build_harness(runner_user: runner_user, wsl: true)
 
@@ -266,7 +275,7 @@ class Dev::RunnerHostTest < Minitest::Test
 
   test "the runner user unable to read the lock (HostReach) stops the same way" do
     Given
-    runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir)
+    runner_user = fake_runner_user(name: "runner", home: Dir.mktmpdir(nil, @tmp))
     reach = typed_mock(Dev::HostReach)
     harness = build_harness(runner_user: runner_user, reach: reach, pins: [gh_pin])
 
@@ -312,9 +321,9 @@ class Dev::RunnerHostTest < Minitest::Test
   test "the default seams are the real collaborators: the lock read from the checkout, HostReach over the runner user, JobIdentity.for_host over the user, the agent provider from the settings and its Installation over the runner user's PATH, the runner user and the Ui" do
     Given "a checkout with one gh pin in its lock, the host rule answering a runner user, the construction boundaries intercepted, the host-probe guard lifted for the settings read"
     guard = allow_host_probes
-    root = Dir.mktmpdir
+    root = Dir.mktmpdir(nil, @tmp)
     File.write(File.join(root, "deps.lock"), "gh:\n  UnrealEngine:\n    group: build\n    version: 5.6.1-css-83\n    repo: satisfactorymodding/UnrealEngine\n")
-    runner_user = fake_runner_user(name: "svc-runner", home: Dir.mktmpdir)
+    runner_user = fake_runner_user(name: "svc-runner", home: Dir.mktmpdir(nil, @tmp))
     ui = RecordingUi.new
     reach = typed_mock(Dev::HostReach)
     identity = typed_mock(Dev::JobIdentity)
@@ -322,8 +331,8 @@ class Dev::RunnerHostTest < Minitest::Test
     installation = typed_mock(Dev::Agent::Installation)
     the_lock = Dev::Deps::LockfileStore.new(dir: Pathname(root)).read.pins
     # The two platform seams the host-probe guard refuses are answered off; the rest is the defaults.
-    host = Dev::RunnerHost.new(ui: ui, data_root_provisioner: nil, wsl_runner_host: nil, discovery: Dev::RunnerDiscovery.new(home: Dir.mktmpdir),
-      host_records: Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets")))
+    host = Dev::RunnerHost.new(ui: ui, data_root_provisioner: nil, wsl_runner_host: nil, discovery: Dev::RunnerDiscovery.new(home: Dir.mktmpdir(nil, @tmp)),
+      host_records: Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir(nil, @tmp), "fleets")))
 
     When
     converged = host.converge!(checkout: checkout(root: root), job_identities: ["ue-builder", "ai-agent"])
@@ -358,8 +367,8 @@ class Dev::RunnerHostTest < Minitest::Test
   # the installation factory records the PATH it was built over;
   # discovery reads a real (tmp) home. `agent_provider` is what the
   # layers configure (nil: unconfigured).
-  def build_harness(runner_user:, home: Dir.mktmpdir, data_root: false, wsl: false, reach: nil, pins: [], agent_provider: nil,
-                    host_records: Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir, "fleets")))
+  def build_harness(runner_user:, home: Dir.mktmpdir(nil, @tmp), data_root: false, wsl: false, reach: nil, pins: [], agent_provider: nil,
+                    host_records: Dev::Fleet::HostRecord::Store.new(dir: File.join(Dir.mktmpdir(nil, @tmp), "fleets")))
     events = []
     factory_uis = []
     identities = []

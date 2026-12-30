@@ -1,6 +1,7 @@
 # typed: false
 # frozen_string_literal: true
 
+require "fileutils"
 require "test_helper"
 require "dev/agent/project_policy"
 require "pathname"
@@ -8,6 +9,14 @@ require "tmpdir"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Agent::ProjectPolicyTest < Minitest::Test
+  def setup
+    @tmp = Dir.mktmpdir("project-policy-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
   test "the checkout's dev.yml `agent:` block: a model per verb, and the MCP servers the agent may be handed" do
     Given
     root = write_dev_yml(<<~YAML)
@@ -40,7 +49,7 @@ class Dev::Agent::ProjectPolicyTest < Minitest::Test
 
   test "no dev.yml, or one without an `agent:` block, is the empty policy: no models, no servers" do
     Expect
-    Dev::Agent::ProjectPolicy.load(Pathname(Dir.mktmpdir)) == Dev::Agent::ProjectPolicy::NONE
+    Dev::Agent::ProjectPolicy.load(Pathname(Dir.mktmpdir(nil, @tmp))) == Dev::Agent::ProjectPolicy::NONE
     Dev::Agent::ProjectPolicy.load(write_dev_yml("name: demo\n")) == Dev::Agent::ProjectPolicy::NONE
     Dev::Agent::ProjectPolicy.load(write_dev_yml("name: demo\nagent:\n  models:\n  mcp:\n")) == Dev::Agent::ProjectPolicy::NONE
   end
@@ -92,7 +101,7 @@ class Dev::Agent::ProjectPolicyTest < Minitest::Test
   private
 
   def write_dev_yml(content)
-    root = Pathname(Dir.mktmpdir("agent-policy-"))
+    root = Pathname(Dir.mktmpdir("agent-policy-", @tmp))
     (root / "dev.yml").write(content)
     root
   end

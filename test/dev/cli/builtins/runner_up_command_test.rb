@@ -1,6 +1,7 @@
 # typed: false
 # frozen_string_literal: true
 
+require "fileutils"
 require "test_helper"
 require "dev/cli/builtins/runner_up_command"
 require "dev/cli/execution_context"
@@ -24,6 +25,15 @@ require "tmpdir"
 transform!(RSpock::AST::Transformation)
 class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
   include SorbetHelper
+
+  def setup
+    @tmp = Dir.mktmpdir("runner-up-command-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
 
   HINT = Dev::EngineResources::Hint.new(cpus: 8, memory_gib: 24)
   AGENT = Dev::RunnerRole::Declaration.new(name: "agent", labels: ["ai-ask"], confinement: Dev::RunnerRole::Confinement::CONFINED)
@@ -74,7 +84,7 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
   test "in a checkout: its root, its hint and whether its lock pins an image reach the host, with every declared identity once" do
     Given "a checkout pinning no image, declaring agent and ue-farm confined, a build host, and agent's twin"
     harness = build_harness
-    root = Dir.mktmpdir
+    root = Dir.mktmpdir(nil, @tmp)
     roles = { "agent" => AGENT, "ue-farm" => FARM, "build" => BUILD, "twin" => Dev::RunnerRole::Declaration.new(name: "twin", labels: ["ai-twin"], confinement: Dev::RunnerRole::Confinement::CONFINED) }
     context = checkout_context(harness.ui, root: root, engine: HINT, runner_roles: roles)
 
@@ -91,7 +101,7 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
   test "a referenced role's confinement is read at its address, at the series the lock pins the declaring project at, and its identity converged" do
     Given
     harness = build_harness(references: { LANE_AT_V2 => LANE_READ_AT_V2 }, pins: [LANE_PIN])
-    root = Dir.mktmpdir
+    root = Dir.mktmpdir(nil, @tmp)
     context = checkout_context(harness.ui, root: root, runner_roles: { "build" => BUILD, "lane" => LANE })
 
     When
@@ -188,7 +198,7 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
 
   test "the default seams are the real collaborators: RunnerHost built over the Ui, the lock read from the checkout for a reference" do
     Given "a checkout whose lock pins ai-flow at 2.0.0 and references a role from it; the host intercepted at its construction (its own defaults probe the platform), the reference's read answered off gh"
-    root = Dir.mktmpdir
+    root = Dir.mktmpdir(nil, @tmp)
     File.write(File.join(root, "deps.lock"), "gh:\n  ai-flow:\n    group: build\n    version: 2.0.0\n    repo: d3mlabs/ai-flow\n")
     the_lock = Dev::Deps::LockfileStore.new(dir: Pathname.new(root)).read.pins
     loader = FakeRoleAddressLoader.new(LANE_AT_V2 => LANE_READ_AT_V2)
@@ -244,7 +254,7 @@ class Dev::Cli::Builtins::RunnerUpCommandTest < Minitest::Test
     Harness.new(command: command, ui: ui, calls: calls, host_uis: host_uis, loads: loader.loads, pins_roots: pins_roots)
   end
 
-  def checkout_context(ui, root: Dir.mktmpdir, engine: nil, runner_roles: {})
+  def checkout_context(ui, root: Dir.mktmpdir(nil, @tmp), engine: nil, runner_roles: {})
     Dev::Cli::ExecutionContext.new(
       ui: ui,
       project: Dev::Cli::ProjectContext.new(name: "snappy", root: Pathname.new(root), engine: engine, runner_roles: runner_roles),

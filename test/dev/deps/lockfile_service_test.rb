@@ -498,7 +498,7 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
     Given "a lock answering its manifest, and a directory never locked"
     @store.write(Dev::Deps::Lockfile.new([brew("cmake", "4.4.4")]))
     never_locked = Dev::Deps::LockfileService.new(
-      ui: RecordingUi.new, store: Dev::Deps::LockfileStore.new(dir: Dir.mktmpdir("never-locked-")),
+      ui: RecordingUi.new, store: Dev::Deps::LockfileStore.new(dir: Dir.mktmpdir("never-locked-", @dir)),
       pin_service: Dev::Deps::PinService.new(repositories: {}, schemes: {}), resolver: @resolver, lockers: {}, integrations: {}, kinds: {},
     )
 

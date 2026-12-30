@@ -15,12 +15,13 @@ require "tmpdir"
 module FixtureAcpAgent
   SCRIPT = Pathname(__dir__).join("..", "fixtures", "agent", "acp_agent.rb").expand_path
 
-  # The record of a fixture run, by the files the agent reads and writes.
+  # The record of a fixture run, by the files the agent reads and writes,
+  # under a directory the test owns and removes.
   class Agent
     attr_reader :provider, :dir
 
-    def initialize(scenario, name: "fixture", install: "brew install fixture-agent", extensions: { "set_model" => "session/set_model" }, auth_env: nil)
-      @dir = Pathname(Dir.mktmpdir("acp-agent-"))
+    def initialize(scenario, under:, name: "fixture", install: "brew install fixture-agent", extensions: { "set_model" => "session/set_model" }, auth_env: nil)
+      @dir = Pathname(Dir.mktmpdir("acp-agent-", under))
       @record = @dir / "record.ndjson"
       @record.write("")
       (@dir / "scenario.json").write(JSON.generate(scenario))
@@ -80,7 +81,8 @@ module FixtureAcpAgent
     end
   end
 
+  # A fixture agent whose files live under the test's `@tmp`.
   def fixture_agent(scenario, **options)
-    Agent.new(scenario, **options)
+    Agent.new(scenario, under: @tmp, **options)
   end
 end

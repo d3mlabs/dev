@@ -26,6 +26,15 @@ transform!(RSpock::AST::Transformation)
 class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
   include SorbetHelper
 
+  def setup
+    @tmp = Dir.mktmpdir("runner-status-command-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
+
   # A dev.yml role of a checkout's own: repo-scoped, no group.
   FARM = Dev::RunnerRole::Declaration.new(name: "ue-farm", labels: %w[ue gpu])
   # The same role grouped and pinned to the project's own workflow, its jobs as ue-builder.
@@ -129,8 +138,8 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
 
   test "tab completes every id and prefix of this host's enrollments offline, the runner user's home scanned too; nothing once a word is typed" do
     Given "an agent slot under the operator's home (its registration record naming the role) and a repo build host under the runner user's"
-    home = Dir.mktmpdir
-    runner_home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
+    runner_home = Dir.mktmpdir(nil, @tmp)
     agent_dir = write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     registration = Dev::SlotRegistration.new(checkout: nil, repo: "d3mlabs/ai-flow", org: true, role: "agent", repo_given: false, confined_as: nil, dev_version: "0.9.45")
     File.write(File.join(agent_dir, Dev::SlotRegistration::FILE), registration.to_json)
@@ -149,7 +158,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
 
   test "the default host rule is RunnerUser.for_host, asked for this host's runner user when the completions are read" do
     Given "discovery over an empty home, the host rule intercepted at its platform seam"
-    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir)
+    empty_discovery = Dev::RunnerDiscovery.new(home: Dir.mktmpdir(nil, @tmp))
 
     When "status is built with every default and its completions read (built here, not in Given: the Then interactions arm before When, and the discovery default is taken at construction — built earlier it scans this machine's home)"
     command = Dev::Cli::Builtins::RunnerStatusCommand.new
@@ -259,7 +268,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
 
   test "in a checkout the default factory hands the inspector the checkout's repo and its roles bound to it" do
     Given "a checkout at 2.1.0 declaring a grouped ue-farm, with an empty lock"
-    root = Pathname.new(Dir.mktmpdir)
+    root = Pathname.new(Dir.mktmpdir(nil, @tmp))
     File.write(root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME), "2.1.0\n")
     status = typed_mock(Dev::RunnerStatus)
     ui = typed_mock(Dev::Ui)
@@ -280,7 +289,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
 
   test "in a checkout gh cannot name, the default factory hands the inspector no repo and no roles" do
     Given "a checkout at 2.1.0 declaring a grouped ue-farm, with an empty lock"
-    root = Pathname.new(Dir.mktmpdir)
+    root = Pathname.new(Dir.mktmpdir(nil, @tmp))
     File.write(root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME), "2.1.0\n")
     status = typed_mock(Dev::RunnerStatus)
     ui = typed_mock(Dev::Ui)
@@ -298,7 +307,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
 
   test "roles_at_hand binds the checkout's declarations to its repo at its VERSION, the group unpinned — its pins are the fleet's" do
     Given "a checkout at 3.4.1"
-    root = Pathname.new(Dir.mktmpdir)
+    root = Pathname.new(Dir.mktmpdir(nil, @tmp))
     File.write(root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME), "3.4.1\n")
 
     When
@@ -315,7 +324,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
 
   test "roles_at_hand resolves a referenced role as the caller says, the declarations bound beside it (dev#701)" do
     Given "a checkout at 0.1.0 referencing ai-flow's agent and declaring its own farm"
-    root = Pathname.new(Dir.mktmpdir)
+    root = Pathname.new(Dir.mktmpdir(nil, @tmp))
     File.write(root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME), "0.1.0\n")
     resolved = []
     resolve = ->(reference) {
@@ -337,7 +346,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
 
   test "in a checkout referencing a role, the default factory reads it through the loader at the address the reference aliases, at the series the lock pins ai-flow at; the same lock is what the reach check reads" do
     Given "a checkout pinning ai-flow at 2.4.1 and referencing its agent role"
-    root = Pathname.new(Dir.mktmpdir)
+    root = Pathname.new(Dir.mktmpdir(nil, @tmp))
     File.write(root.join(Dev::Lifecycle::ProjectVersion::FILE_NAME), "0.1.0\n")
     Dev::Deps::LockfileStore.new(dir: root).write(Dev::Deps::Lockfile.new([AI_FLOW_PIN]))
     pins = Dev::Deps::LockfileStore.new(dir: root).read.pins
@@ -389,7 +398,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
     Expect
     Dev::Cli::Builtins::RunnerStatusCommand.roles_at_hand({ "ue-farm" => GROUPED_FARM }, project_root: nil, repo: nil, resolve: NO_REFERENCES) == {}
     Dev::Cli::Builtins::RunnerStatusCommand.roles_at_hand(
-      { "ue-farm" => GROUPED_FARM, "agent" => AGENT_REFERENCE }, project_root: Pathname.new(Dir.mktmpdir), repo: nil, resolve: NO_REFERENCES,
+      { "ue-farm" => GROUPED_FARM, "agent" => AGENT_REFERENCE }, project_root: Pathname.new(Dir.mktmpdir(nil, @tmp)), repo: nil, resolve: NO_REFERENCES,
     ) == {}
   end
 
@@ -405,7 +414,7 @@ class Dev::Cli::Builtins::RunnerStatusCommandTest < Minitest::Test
   # A checkout whose lock pins one image: the container fact, as the
   # commands read it (ProjectImages#containerized?).
   def image_checkout
-    root = Dir.mktmpdir("runner-image-checkout")
+    root = Dir.mktmpdir("runner-image-checkout", @tmp)
     pin = Dev::Deps::Dependency.new(
       name: "snappy-linux", integration: :image, group: :app, version: "ue5.8-3", hash: "SHA256=#{"a" * 64}",
       metadata: {

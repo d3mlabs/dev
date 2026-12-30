@@ -1,6 +1,7 @@
 # typed: false
 # frozen_string_literal: true
 
+require "fileutils"
 require "test_helper"
 require "dev/deps"
 require "dev/deps/gem_target"
@@ -13,6 +14,14 @@ require "tmpdir"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Deps::GemspecRenderTest < Minitest::Test
+  def setup
+    @tmp = Dir.mktmpdir("gemspec-render-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
   SPEC = Dev::Lifecycle::PackagerSpec
   FILES = Dev::Lifecycle::FileSelection
 
@@ -208,7 +217,7 @@ class Dev::Deps::GemspecRenderTest < Minitest::Test
 
   test "the files region, evaluated in the gem's root, selects what FileSelection selects: #{patterns.inspect}" do
     Given "a tree with dotfiles, nesting, and a scratch directory"
-    root = Pathname(Dir.mktmpdir("dev-gemspec-files-"))
+    root = Pathname(Dir.mktmpdir("dev-gemspec-files-", @tmp))
     %w[lib/rspock.rb lib/rspock/ast.rb lib/scratch/x.rb bin/rspock exe/rspock LICENSE README.md VERSION .rubocop.yml
        test/a_test.rb test/fixtures/a.tmp lib/a.tmp].each do |file|
       (root / file).dirname.mkpath

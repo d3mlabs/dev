@@ -36,6 +36,14 @@ end
 
 transform!(RSpock::AST::Transformation)
 class Dev::RetiredJobHookTest < Minitest::Test
+  def setup
+    @tmp = Dir.mktmpdir("retired-job-hook-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
   # The record dev 0.9.x's register left in a slot's dir (dev#658).
   HOOK_ENV_LINES = "ACTIONS_RUNNER_HOOK_JOB_STARTED=%<dir>s/dev-job-started.sh\nDEV_STREAM=d3mlabs/ai-flow@gh ~> 1\n"
 
@@ -163,7 +171,7 @@ class Dev::RetiredJobHookTest < Minitest::Test
   private
 
   def runner_dir
-    Dir.mktmpdir("retired-hook")
+    Dir.mktmpdir("retired-hook", @tmp)
   end
 
   # A slot's dir as dev 0.9.x left it: the env with the hook's keys

@@ -1,6 +1,7 @@
 # typed: false
 # frozen_string_literal: true
 
+require "fileutils"
 require "test_helper"
 require "support/recording_ui"
 require "dev/job_identity"
@@ -17,24 +18,35 @@ require "tmpdir"
 # adapter's test (job_identity/*_test.rb).
 transform!(RSpock::AST::Transformation)
 class Dev::JobIdentityTest < Minitest::Test
+  def setup
+    @tmp = Dir.mktmpdir("job-identity-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
   # The owner lookup the box answers: the Linuxbrew prefix is the runner
   # user's (dev#337), nothing else is anyone's.
   RUNNER_OWNS_LINUXBREW = ->(path) { path == "/home/linuxbrew/.linuxbrew" ? "runner" : nil }
+  # A root that is not there: the adapters built below never read theirs.
+  GONE_ROOT = "/dev-test-gone-#{Process.pid}".freeze
 
-  # The adapters over a recorded executor, with no tap and tmp paths —
-  # class methods so Where tables (evaluated in class scope) can build them.
+  # The adapters over a recorded executor, with no tap and paths nothing
+  # here touches — class methods so Where tables (evaluated in class scope)
+  # can build them.
   class << self
     def darwin(**kwargs)
       Dev::JobIdentity::Darwin.new(
         user: "ai-agent", runner_user: "human", executor: RecordedBootstrapExecutor.new, tap: nil,
-        data_root: Dir.mktmpdir, home_dev: File.join(Dir.mktmpdir, "absent"), brew_executable: nil, ui: RecordingUi.new, **kwargs
+        data_root: GONE_ROOT, home_dev: File.join(GONE_ROOT, "home", "absent"), brew_executable: nil, ui: RecordingUi.new, **kwargs
       )
     end
 
     def linux(**kwargs)
       Dev::JobIdentity::Linux.new(
         user: "ai-agent", executor: RecordedBootstrapExecutor.new, tap: nil,
-        data_root: Dir.mktmpdir, systemd_dir: Dir.mktmpdir, brew_executable: nil, ui: RecordingUi.new, **kwargs
+        data_root: GONE_ROOT, systemd_dir: File.join(GONE_ROOT, "systemd"), brew_executable: nil, ui: RecordingUi.new, **kwargs
       )
     end
   end
@@ -199,7 +211,7 @@ class Dev::JobIdentityTest < Minitest::Test
 
   test "a cooperative dir is in the data root's group and setgid, read with the platform's stat — #{platform}" do
     Given "a real directory whose stat the executor answers as #{answer.inspect}"
-    dir = Dir.mktmpdir
+    dir = Dir.mktmpdir(nil, @tmp)
     executor = RecordedBootstrapExecutor.new(capture_results: { stat_argv.call(dir) => answer })
     bootstrap = builder.call(executor)
 
@@ -242,7 +254,7 @@ class Dev::JobIdentityTest < Minitest::Test
     Expect "success and failure map to true/false, in and out of a chdir"
     executor.run("true")
     !executor.run("false")
-    executor.run("true", chdir: Dir.mktmpdir)
+    executor.run("true", chdir: Dir.mktmpdir(nil, @tmp))
   end
 
   test "Executor#quiet? probes silently and survives a missing binary" do

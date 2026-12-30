@@ -1,6 +1,7 @@
 # typed: false
 # frozen_string_literal: true
 
+require "fileutils"
 require "test_helper"
 require "dev/agent/accessor"
 require "dev/settings"
@@ -15,6 +16,18 @@ require "tmpdir"
 transform!(RSpock::AST::Transformation)
 class Dev::Agent::AccessorTest < Minitest::Test
   include FixtureAcpAgent
+
+  # @return [String] the test's scratch dir — what a Where row reaches for an existing directory
+  attr_reader :tmp
+
+  def setup
+    @tmp = Dir.mktmpdir("agent-accessor-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
 
   test "a run in the terminal form: progress on err, the agent's final text alone on out, the result returned" do
     Given "the deployment naming the fixture provider; a checkout; a prompt file"
@@ -135,9 +148,9 @@ class Dev::Agent::AccessorTest < Minitest::Test
 
     When
     loaded = accessor(layers(system: provider_yaml(loader, extra: "agent.provider: fixture\n")))
-      .run(prompt_file(layers(), "p"), cwd: Dir.mktmpdir, resume: "sess-9", out: StringIO.new, err: StringIO.new)
+      .run(prompt_file(layers(), "p"), cwd: Dir.mktmpdir(nil, @tmp), resume: "sess-9", out: StringIO.new, err: StringIO.new)
     fresh = accessor(layers(system: provider_yaml(loaderless, extra: "agent.provider: fixture\n")))
-      .run(prompt_file(layers(), "p"), cwd: Dir.mktmpdir, resume: "sess-9", out: StringIO.new, err: err)
+      .run(prompt_file(layers(), "p"), cwd: Dir.mktmpdir(nil, @tmp), resume: "sess-9", out: StringIO.new, err: err)
 
     Then
     loaded.session_id == "sess-9"
@@ -151,7 +164,7 @@ class Dev::Agent::AccessorTest < Minitest::Test
     layers = layers()
 
     When
-    accessor(layers).run(prompt_file(layers, "p"), cwd: Dir.mktmpdir, out: StringIO.new, err: StringIO.new)
+    accessor(layers).run(prompt_file(layers, "p"), cwd: Dir.mktmpdir(nil, @tmp), out: StringIO.new, err: StringIO.new)
 
     Then
     error = raises Dev::Agent::Accessor::NoProviderError
@@ -165,7 +178,7 @@ class Dev::Agent::AccessorTest < Minitest::Test
     layers = layers(system: "agent.provider: nope\n")
 
     When
-    accessor(layers).run(prompt_file(layers, "p"), cwd: Dir.mktmpdir, out: StringIO.new, err: StringIO.new)
+    accessor(layers).run(prompt_file(layers, "p"), cwd: Dir.mktmpdir(nil, @tmp), out: StringIO.new, err: StringIO.new)
 
     Then
     raises Dev::Agent::Catalogue::UnknownProviderError
@@ -176,8 +189,8 @@ class Dev::Agent::AccessorTest < Minitest::Test
     layers = layers(system: "agent.provider: ghost\nagent.providers:\n  ghost:\n    command: [ghost-agent, acp]\n    install: brew install ghost\n")
 
     When
-    accessor(layers, installation: Dev::Agent::Installation.new(path: Dir.mktmpdir))
-      .run(prompt_file(layers, "p"), cwd: Dir.mktmpdir, out: StringIO.new, err: StringIO.new)
+    accessor(layers, installation: Dev::Agent::Installation.new(path: Dir.mktmpdir(nil, @tmp)))
+      .run(prompt_file(layers, "p"), cwd: Dir.mktmpdir(nil, @tmp), out: StringIO.new, err: StringIO.new)
 
     Then
     error = raises Dev::Agent::Session::ProviderMissingError
@@ -189,17 +202,17 @@ class Dev::Agent::AccessorTest < Minitest::Test
     layers = layers(system: "agent.provider: cursor\n")
 
     When
-    accessor(layers).run(prompt.call(self, layers), cwd: cwd, out: StringIO.new, err: StringIO.new)
+    accessor(layers).run(prompt.call(self, layers), cwd: cwd.call(self), out: StringIO.new, err: StringIO.new)
 
     Then
     error = raises Dev::Agent::Accessor::UsageError
     error.message.include?(mentions)
 
     Where
-    prompt                                                   | cwd                     | mentions
-    ->(_test, _layers) { "/nonexistent/prompt.md" }          | Dir.mktmpdir            | "no such prompt file"
-    ->(test, layers) { test.send(:prompt_file, layers, " ") } | Dir.mktmpdir            | "prompt file is empty"
-    ->(test, layers) { test.send(:prompt_file, layers, "p") } | "/nonexistent/checkout" | "no such directory"
+    prompt                                                   | cwd                                    | mentions
+    ->(_test, _layers) { "/nonexistent/prompt.md" }          | ->(test) { test.tmp }                  | "no such prompt file"
+    ->(test, layers) { test.send(:prompt_file, layers, " ") } | ->(test) { test.tmp } | "prompt file is empty"
+    ->(test, layers) { test.send(:prompt_file, layers, "p") } | ->(_test) { "/nonexistent/checkout" } | "no such directory"
   end
 
   test "configured_provider is nil on an unconfigured machine; the `agent.providers` rows of both layers join the catalogue" do
@@ -219,7 +232,7 @@ class Dev::Agent::AccessorTest < Minitest::Test
   # Hermetic settings: the two files under one tmp dir, nothing from the
   # machine.
   def layers(system: nil, user: nil)
-    dir = Pathname(Dir.mktmpdir("agent-accessor-"))
+    dir = Pathname(Dir.mktmpdir("agent-accessor-", @tmp))
     (dir / "system").mkpath
     (dir / "user").mkpath
     (dir / "system" / "config.yml").write(system) if system

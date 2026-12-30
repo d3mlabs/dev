@@ -1,6 +1,7 @@
 # typed: false
 # frozen_string_literal: true
 
+require "fileutils"
 require "test_helper"
 require "dev/data_root"
 require "dev/build_container"
@@ -8,9 +9,17 @@ require "tmpdir"
 
 transform!(RSpock::AST::Transformation)
 class Dev::DataRootTest < Minitest::Test
+  def setup
+    @tmp = Dir.mktmpdir("data-root-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
   test "on a Mac, path defaults to ~/.dev when no shared root exists" do
     Given "no env override and no shared root on disk"
-    missing = File.join(Dir.mktmpdir, "absent")
+    missing = File.join(Dir.mktmpdir(nil, @tmp), "absent")
 
     Expect
     Dev::DataRoot.path(env: {}, shared_root: missing, host_os: "darwin") == File.expand_path("~/.dev")
@@ -18,7 +27,7 @@ class Dev::DataRootTest < Minitest::Test
 
   test "on a Mac, path resolves to the shared root when the directory exists" do
     Given "a provisioned shared root"
-    shared = Dir.mktmpdir
+    shared = Dir.mktmpdir(nil, @tmp)
 
     Expect "presence is the record - no config key"
     Dev::DataRoot.path(env: {}, shared_root: shared, host_os: "darwin") == shared
@@ -26,7 +35,7 @@ class Dev::DataRootTest < Minitest::Test
 
   test "on Linux, path is /var/lib/dev whether or not it exists yet — a default needs nothing (dev#308)" do
     Given "a shared root on disk, which is the Mac's arrangement and not Linux's"
-    shared = Dir.mktmpdir
+    shared = Dir.mktmpdir(nil, @tmp)
 
     Expect
     Dev::DataRoot.path(env: {}, shared_root: shared, host_os: "linux") == "/var/lib/dev"
@@ -35,7 +44,7 @@ class Dev::DataRootTest < Minitest::Test
 
   test "DEV_DATA_ROOT env wins over shared-root presence and the Linux default: #{host_os}" do
     Given "both an env override and a shared root"
-    shared = Dir.mktmpdir
+    shared = Dir.mktmpdir(nil, @tmp)
 
     Expect
     Dev::DataRoot.path(env: { "DEV_DATA_ROOT" => "~/elsewhere" }, shared_root: shared, host_os: host_os) ==

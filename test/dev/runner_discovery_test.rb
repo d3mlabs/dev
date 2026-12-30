@@ -12,9 +12,17 @@ require "json"
 
 transform!(RSpock::AST::Transformation)
 class Dev::RunnerDiscoveryTest < Minitest::Test
+  def setup
+    @tmp = Dir.mktmpdir("runner-discovery-")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+    super
+  end
   test "enrollments reads every configured actions-runner dir under home" do
     Given "a home with two configured runner dirs and one unconfigured"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs", name: "JeanPhiippesMBP")
     write_runner(home, "actions-runner-ue-engine", scope: "d3mlabs/unreal-engine", name: "gaming-box")
     FileUtils.mkdir_p(File.join(home, "actions-runner-fresh")) # downloaded, never configured
@@ -31,7 +39,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "enrollments sees the suffixless legacy dir too — a hand-made ~/actions-runner is an enrollment (#238)" do
     Given "a home with a suffixless runner dir beside a dev-made one, both configured for one scope"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner", scope: "JPDuchesne/snappy", name: "JPSFF")
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     write_runner(home, "actions-runners-not-one", scope: "d3mlabs", name: "nope") # a sibling name, not a runner dir
@@ -45,7 +53,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "an enrollment knows whether its service is installed (the .service marker svc.sh writes)" do
     Given "two enrollments, one with a .service marker"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     with_service = write_runner(home, "actions-runner", scope: "JPDuchesne/snappy", name: "JPSFF")
     File.write(File.join(with_service, ".service"), "actions.runner.JPDuchesne-snappy.JPSFF.service\n")
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
@@ -59,8 +67,8 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "a discovery that also looks under another user's home sees that user's enrollments, dir-ordered, displayed absolute (dev#310)" do
     Given "the operator's home and the runner user's, each with an enrollment"
-    home = Dir.mktmpdir
-    runner_home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
+    runner_home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
     write_runner(runner_home, "actions-runner-cellbound-3d", scope: "d3mlabs/cellbound-3d", name: "JPSFF")
 
@@ -77,7 +85,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "an enrollment knows its owner — the user whose dir it is, which is the user its service runs as" do
     Given
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
 
     Expect
@@ -86,7 +94,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "an enrollment knows the runner group its registration joined (.runner poolName): the one fact that tells a lost enrollment's family, never its dir or name" do
     Given
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-ai-ask-2", scope: "d3mlabs", name: "JPSFF-ai-ask-2", pool: "ai-flow")
 
     Expect
@@ -95,7 +103,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "a record naming no pool is in GitHub's Default — every repo-scoped registration, and an org one placed nowhere" do
     Given
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF", pool: nil)
 
     Expect
@@ -109,7 +117,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "an enrollment knows its registration's id (.runner agentId): what tells this host's own registration from a look-alike under the same name (dev#565)" do
     Given
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF", agent_id: 74)
 
     Expect
@@ -118,7 +126,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "a .runner record without an agentId is not an enrollment — config.sh always writes one, so a record without it is not config.sh's" do
     Given
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = File.join(home, "actions-runner-snappy")
     FileUtils.mkdir_p(dir)
     File.write(File.join(dir, ".runner"), "\uFEFF#{JSON.generate({ "agentName" => "JPSFF", "gitHubUrl" => "https://github.com/JPDuchesne/snappy" })}")
@@ -129,9 +137,9 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "display_dir is the dir relative to home with a ~, or absolute when outside home" do
     Given "an enrollment under home and one elsewhere"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
-    elsewhere = Dir.mktmpdir
+    elsewhere = Dir.mktmpdir(nil, @tmp)
     write_runner(elsewhere, "actions-runner-ue", scope: "d3mlabs/unreal-engine", name: "box")
 
     When "reading each"
@@ -145,7 +153,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "enrollments_for lists every local enrollment serving a scope, dir-ordered, and nothing else" do
     Given "two enrollments for one scope and one for another"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner", scope: "JPDuchesne/snappy", name: "JPSFF")
     write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs/cellbound-3d", name: "JPSFF")
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
@@ -160,7 +168,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "for_scope is the only enrollment serving a scope — nil when several do, so plurality never picks a winner" do
     Given "two enrollments for one scope"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner", scope: "JPDuchesne/snappy", name: "JPSFF")
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
 
@@ -170,7 +178,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "for_scope finds the enrollment serving a scope regardless of its dir name" do
     Given "an org enrollment living in a repo-named dir (its pre-org history)"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs", name: "JeanPhiippesMBP")
 
     When "looking up the org scope"
@@ -183,7 +191,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "for_scope is nil when no enrollment serves the scope" do
     Given "a home with only a repo-scoped enrollment"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-cellbound3d", scope: "d3mlabs/cellbound-3d", name: "box")
 
     Expect
@@ -192,7 +200,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "read parses the BOM config.sh writes and nils out garbage" do
     Given "a dir whose .runner is not JSON"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = File.join(home, "actions-runner-broken")
     FileUtils.mkdir_p(dir)
     File.write(File.join(dir, ".runner"), "not json")
@@ -206,7 +214,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "orphans are the downloads no enrolled family names: binaries, no .runner, no enrolled slot of the same stem" do
     Given "an agent family of two with slot 3 downloading (binaries, no .runner yet), a leftover dir of a retired naming, an empty dir and garbage"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent")
     write_runner(home, "actions-runner-agent-2", scope: "d3mlabs", name: "box-agent-2")
     write_download(home, "actions-runner-agent-3")
@@ -229,7 +237,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "a download beside no enrollment at all is an orphan — the first slot's dir mid-register is one for the seconds config.sh takes" do
     Given
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     download = write_download(home, "actions-runner-snappy")
 
     Expect
@@ -238,8 +246,8 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "orphans under another user's home are found too, displayed absolute, owned by whoever owns the dir" do
     Given "an operator home with nothing, a runner home with a leftover"
-    home = Dir.mktmpdir
-    runner_home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
+    runner_home = Dir.mktmpdir(nil, @tmp)
     leftover = write_download(runner_home, "actions-runner-old")
 
     When
@@ -252,7 +260,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "an unregistered slot's dir is an orphan once its family is gone, and not while a sibling slot is enrolled" do
     Given "slot 1 unregistered (binaries left), slot 2 still enrolled"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     unregistered = write_download(home, "actions-runner-agent")
     write_runner(home, "actions-runner-agent-2", scope: "d3mlabs", name: "box-agent-2")
     discovery = Dev::RunnerDiscovery.new(home: home)
@@ -273,7 +281,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "id_of reads a slot id offline — #{why}" do
     Given "a .runner record and, when the slot keeps one, its registration record"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     dir = write_runner(home, "actions-runner-x", scope: scope, name: name, pool: pool)
     write_registration(dir, role: role, org: !scope.include?("/")) unless role == :none
 
@@ -299,7 +307,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "ids maps every enrollment to its slot id, in discovery order" do
     Given
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-a", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     write_runner(home, "actions-runner-b", scope: "JPDuchesne/snappy", name: "JPSFF")
 
@@ -313,7 +321,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "matching selects every slot the id covers — #{selector} → #{expected.inspect}" do
     Given "three agent slots and an orchestrator at d3mlabs, a slot in a human pool there (no record: the pool names its role), and a repo build host"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-agent-3", scope: "d3mlabs", name: "box-agent-3", pool: "ai-flow")
     write_runner(home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
     write_runner(home, "actions-runner-agent-2", scope: "d3mlabs", name: "box-agent-2", pool: "ai-flow")
@@ -343,7 +351,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "matching sorts families by id, so d3mlabs lists ai-flow's slots before ai-orchestrator's and ue-farm's" do
     Given
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-z", scope: "d3mlabs", name: "box", pool: "ue-farm")
     write_runner(home, "actions-runner-y", scope: "d3mlabs", name: "box-orchestrator", pool: "ai-orchestrator")
     write_runner(home, "actions-runner-x", scope: "d3mlabs", name: "box-agent", pool: "ai-flow")
@@ -357,7 +365,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "resolve names enrollments by id, by prefix, or by dir — #{reference}" do
     Given
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-ai-ask-3", scope: "d3mlabs", name: "mac1-3", pool: "ai-flow")
     write_runner(home, "actions-runner-ai-ask", scope: "d3mlabs", name: "mac1", pool: "ai-flow")
     write_runner(home, "actions-runner-ai-ask-2", scope: "d3mlabs", name: "mac1-2", pool: "ai-flow")
@@ -386,7 +394,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "resolve refuses a slot id two dirs answer to (a --replace leftover), naming the dirs that do" do
     Given "two dirs enrolled under one name"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner", scope: "JPDuchesne/snappy", name: "JPSFF")
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
 
@@ -400,7 +408,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "the family id two such dirs share names them both — the family goes whole" do
     Given
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner", scope: "JPDuchesne/snappy", name: "JPSFF")
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
 
@@ -410,7 +418,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "resolve raises when nothing on this host matches #{reference.inspect}, naming what the host has" do
     Given "one enrollment"
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
 
     When
@@ -432,7 +440,7 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "resolve refuses a reference that is neither a dir nor an id" do
     Given
-    home = Dir.mktmpdir
+    home = Dir.mktmpdir(nil, @tmp)
     write_runner(home, "actions-runner-snappy", scope: "JPDuchesne/snappy", name: "JPSFF")
 
     When
@@ -444,8 +452,8 @@ class Dev::RunnerDiscoveryTest < Minitest::Test
 
   test "ids and resolve span the runner user's home too: a host whose slots all live there is not empty (dev#1068)" do
     Given "an enrollment under the runner user's home alone"
-    operator_home = Dir.mktmpdir
-    runner_home = Dir.mktmpdir
+    operator_home = Dir.mktmpdir(nil, @tmp)
+    runner_home = Dir.mktmpdir(nil, @tmp)
     write_runner(runner_home, "actions-runner-ai-ask", scope: "d3mlabs", name: "JPSFF-ai-ask", pool: "ai-flow")
     write_registration(File.join(runner_home, "actions-runner-ai-ask"), role: "d3mlabs/ai-flow:agent", org: true)
 
