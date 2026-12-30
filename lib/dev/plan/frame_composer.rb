@@ -1,0 +1,440 @@
+# typed: strict
+# frozen_string_literal: true
+
+require "pathname"
+require_relative "board"
+require_relative "board_state"
+require_relative "build_event"
+require_relative "build_record"
+require_relative "frame"
+require_relative "issue_ref"
+require_relative "run"
+require_relative "state"
+require_relative "state_column"
+require_relative "terminal_row"
+
+module Dev
+  module Plan
+    # The words of the board (plans#135): each `Frame` the presenter
+    # shows, composed from the model (`BoardState`), the presenter's
+    # position on it (`Board`) and what the presenter knows of the driver
+    # — the title naming the driver and where it is, each row's caption
+    # and sublines in `graph`'s words, the footer (the tally; where the
+    # driver is, with what its last pass cost against the hour and the
+    # tick it is paced to, plans#136; a lull's count; or the notice the
+    # last key left), the keys line naming the keys that apply to the
+    # focused row and the driver's state, a node's facts in full. Pure
+    # functions: nothing here is kept between frames, and nothing here
+    # knows a terminal — the renderer lays the words out.
+    class FrameComposer
+      extend T::Sig
+
+      # The keys line's parts: what every row answers, and what the
+      # focused row and the driver's state add (dev#1226).
+      KEY_SEPARATOR = " · "
+      MOVE_KEYS = "↑↓ move"
+      ENTER_DETAILS = "⏎ details"
+      ENTER_FOLD = "⏎ fold"
+      ENTER_OPEN = "⏎ open"
+      FOLD_KEYS = "← → fold"
+      HOLD_KEY = "h hold"
+      RESUME_KEY = "r resume"
+      PAUSE_KEY = "p pause"
+      BUILD_KEY = "b build"
+      OPEN_KEY = "o open link"
+      QUIT_KEY = "q detach"
+      BACK_KEY = "esc back"
+      LOG_KEY = "l log"
+      ISSUE_KEY = "o open issue"
+      PULL_REQUEST_KEY = "O open PR"
+      LOG_KEYS = T.let([BACK_KEY, QUIT_KEY].join(KEY_SEPARATOR).freeze, String)
+      # What the footer says before the driver's tally: the driver's
+      # execution state (dev#1225) — driving, or paused until the flag
+      # lifts (`b` on the board, dev#1226).
+      DRIVING = BuildEvent::Paused::DRIVING_WORD
+      PAUSED = T.let("#{BuildEvent::Paused::PAUSED_WORD} — nothing dispatched until b".freeze, String)
+      # What the footer says of a driving driver at a lull (dev#1232):
+      # nothing in flight, nothing ready, and what stands in the way,
+      # counted by state from the rows.
+      LULL = T.let("#{DRIVING} — nothing ready: ".freeze, String)
+      # Each lull state's word after its count; a PR awaiting merge is
+      # named by the PR, not the node's state.
+      LULL_WORDS = T.let(
+        {
+          State::Built => ->(count) { count == 1 ? "PR to merge" : "PRs to merge" },
+          State::Failed => ->(_count) { "failed" },
+          State::Held => ->(_count) { "held" },
+          State::Manual => ->(_count) { "manual" },
+          State::Placeholder => ->(count) { count == 1 ? "placeholder" : "placeholders" },
+          State::Blocked => ->(_count) { "blocked" },
+        }.freeze,
+        T::Hash[State, T.proc.params(count: Integer).returns(String)],
+      )
+      ABANDONED = "abandoned — the driver died without a tally"
+      # What separates the title's parts, and the driver's state, the budget line and the paced word in the footer.
+      SEPARATOR = " · "
+      # What a details fact says of a thing the node has none of.
+      NONE = "none"
+      # What `worktree:` says of a completed pass whose record names none: the
+      # pass removes its worktree with a PR or a closure, and keeps it on a
+      # failure (dev#1234).
+      REMOVED_WORKTREE = T.let("#{NONE} — removed by the pass".freeze, String)
+
+      # @param ref [IssueRef] the driver's ref: what the title names, and what every ref is shortened against
+      # @param id [String] the driver's dispatch id, the title's last part
+      # @param state_column [StateColumn] the state cell, `graph`'s — a details fact's word for a state
+      sig { params(ref: IssueRef, id: String, state_column: StateColumn).void }
+      def initialize(ref:, id:, state_column: StateColumn.new)
+        @ref = ref
+        @id = id
+        @from = T.let(ref.owner_repo, String)
+        @state_column = state_column
+      end
+
+      # The board screen.
+      #
+      # @param state [BoardState]
+      # @param board [Board] folds, focus, scroll — the scroll as given, the caller having settled it
+      # @param status [BuildRecord::Status] where the driver is: the title's word, the footer's
+      # @param paused [Boolean] whether the driver is paused — as the stream said, or as a key just set it
+      # @param notice [String, nil] what the last key left for the footer, in place of the driver's state
+      # @param width [Integer] the screen's columns
+      # @param height [Integer] the screen's rows
+      # @return [Frame]
+      sig do
+        params(state: BoardState, board: Board, status: BuildRecord::Status, paused: T::Boolean, notice: T.nilable(String), width: Integer, height: Integer)
+          .returns(Frame)
+      end
+      def board(state, board, status:, paused:, notice:, width:, height:)
+        current = board.current(state)
+        Frame.new(
+          screen: Frame::Screen::Board,
+          title: titled(state, [@ref.relative_to(@from), status.serialize, @id].join(SEPARATOR)),
+          footer: notice || footer(state, status, paused),
+          keys: board_keys(current, status, paused),
+          width: width, height: height,
+          rows: board.entries(state).map { |entry| row(state, board, entry, focused: entry.ref == current&.ref) },
+          notes: notes(state), scroll: board.scroll,
+        )
+      end
+
+      # @param state [BoardState]
+      # @param entry [Board::Entry]
+      # @return [Integer] the screen lines the entry's row takes: its line, its reason's under it, one per finding
+      sig { params(state: BoardState, entry: Board::Entry).returns(Integer) }
+      def row_height(state, entry)
+        return 1 if entry.pull_request?
+
+        1 + (entry.row.reason ? 1 : 0) + state.findings_of(entry.row.ref).size
+      end
+
+      # A node's details (dev#1226): its state and reason, its plan, its
+      # PR with its standing, checks and mergeability, its last run as
+      # the run record holds it — outcome, when, exit status, log and
+      # worktree — or its page on the forge, and its findings in full.
+      #
+      # @param state [BoardState]
+      # @param row [BoardState::Row] the node
+      # @param run [BuildRecord::RunRecord, nil] the pass's record on this machine, when one was written
+      # @param notice [String, nil] what the last key left for the footer
+      # @param width [Integer]
+      # @param height [Integer]
+      # @return [Frame]
+      sig do
+        params(state: BoardState, row: BoardState::Row, run: T.nilable(BuildRecord::RunRecord), notice: T.nilable(String), width: Integer, height: Integer)
+          .returns(Frame)
+      end
+      def details(state, row, run:, notice:, width:, height:)
+        findings = state.findings_of(row.ref)
+        facts = [
+          Frame::Fact.new(label: "state", text: [@state_column.cell(row.state).rstrip, row.reason].compact.join(" — ")),
+          Frame::Fact.new(label: "plan", text: row.plan.relative_to(@from)),
+          *pull_request_facts(row),
+          *run_facts(row, run),
+          Frame::Fact.new(label: "findings", text: findings_summary(findings)),
+        ]
+        Frame.new(
+          screen: Frame::Screen::Details, title: "#{row.ref.relative_to(@from)}  #{row.title}", footer: notice || "", keys: details_keys(row),
+          width: width, height: height, facts: facts, findings: findings.map { |finding| finding_line(finding) },
+        )
+      end
+
+      # A pass's log.
+      #
+      # @param ref [IssueRef] the leaf whose log is viewed
+      # @param row [BoardState::Row, nil] its row
+      # @param path [Pathname] where the log is
+      # @param text [String] the log so far
+      # @param width [Integer]
+      # @param height [Integer]
+      # @return [Frame]
+      sig { params(ref: IssueRef, row: T.nilable(BoardState::Row), path: Pathname, text: String, width: Integer, height: Integer).returns(Frame) }
+      def log(ref, row, path:, text:, width:, height:)
+        Frame.new(
+          screen: Frame::Screen::Log, title: "#{ref.relative_to(@from)}  #{row&.title} — #{path}", footer: "", keys: LOG_KEYS,
+          width: width, height: height, text: text,
+        )
+      end
+
+      # The tally as the log prints it, the kept worktrees aside; the
+      # error it ended on, when one, closes it.
+      #
+      # @param tally [Hash] the tally event
+      # @return [String]
+      sig { params(tally: T::Hash[String, T.untyped]).returns(String) }
+      def tally_line(tally)
+        parts = BuildEvent::Tally::REF_KEYS.filter_map do |key|
+          refs = T.cast(tally.fetch(key, []), T::Array[String])
+          "#{key.tr("_", " ")}: #{refs.map { |ref| IssueRef.parse(ref, default_repo: "").relative_to(@from) }.join(", ")}" unless refs.empty?
+        end
+        error = tally[BuildEvent::Tally::ERROR_KEY]
+        ended = error ? " — #{BuildEvent::Tally::ERROR_KEY}: #{error}" : ""
+        "#{parts.empty? ? BuildEvent::Tally::NOTHING : "#{BuildEvent::Tally::TALLY_PREFIX}#{parts.join(SEPARATOR)}"}#{ended}"
+      end
+
+      private
+
+      # One entry as a row: the node's — its state, its ref, the title
+      # with its plan when that is no row of the board, a sub-plan's
+      # `N of M`, the link — with the reason behind ↳ and each finding
+      # behind its glyph under it; or the PR row under a built node
+      # (dev#1180): the PR's standing, its ref and its caption.
+      #
+      # @param state [BoardState]
+      # @param board [Board]
+      # @param entry [Board::Entry]
+      # @param focused [Boolean] whether the cursor is on it
+      # @return [Frame::Row]
+      sig { params(state: BoardState, board: Board, entry: Board::Entry, focused: T::Boolean).returns(Frame::Row) }
+      def row(state, board, entry, focused:)
+        pull_request = entry.pull_request
+        if pull_request
+          return Frame::Row.new(mark: pull_request.standing, ref: pull_request.ref.relative_to(@from), caption: pull_request.caption, depth: entry.depth, focused: focused)
+        end
+
+        row = entry.row
+        reason = row.reason
+        Frame::Row.new(
+          mark: row.state, ref: row.ref.relative_to(@from), caption: caption(state, row), depth: entry.depth, focused: focused, fold: fold(state, board, row),
+          sublines: [reason && "#{TerminalRow::SUBLINE_MARK}#{reason}", *state.findings_of(row.ref).map { |finding| finding_line(finding) }].compact,
+        )
+      end
+
+      # @param state [BoardState]
+      # @param row [BoardState::Row]
+      # @return [String] the title, then the plan of an external node the board has no row for,
+      #   a sub-plan's progress, and the link: the run of a node with a PR row, else its PR or its run
+      sig { params(state: BoardState, row: BoardState::Row).returns(String) }
+      def caption(state, row)
+        link = row.pull_request ? row.run : (row.pr || row.run)
+        [
+          row.title,
+          (" (#{row.plan.relative_to(@from)})" if row.external && state.row(row.plan).nil?),
+          (" — #{progress(state, row)}" if row.sub_plan),
+          (" — #{link}" if link),
+        ].join
+      end
+
+      # @param state [BoardState]
+      # @param board [Board]
+      # @param row [BoardState::Row]
+      # @return [Frame::Fold] a sub-plan expanded with children shown, collapsed otherwise; a leaf's none
+      sig { params(state: BoardState, board: Board, row: BoardState::Row).returns(Frame::Fold) }
+      def fold(state, board, row)
+        return Frame::Fold::Leaf unless row.sub_plan
+
+        board.expanded.include?(row.ref) && !state.children(row.ref).empty? ? Frame::Fold::Expanded : Frame::Fold::Collapsed
+      end
+
+      # @param state [BoardState]
+      # @param row [BoardState::Row] a sub-plan's
+      # @return [String] `N of M`
+      sig { params(state: BoardState, row: BoardState::Row).returns(String) }
+      def progress(state, row)
+        done, total = state.progress(row.ref)
+        "#{done} of #{total}"
+      end
+
+      # @param finding [BoardState::Finding]
+      # @return [String] `✗ <message>` or `i <message>`
+      sig { params(finding: BoardState::Finding).returns(String) }
+      def finding_line(finding)
+        "#{finding.glyph} #{finding.message}"
+      end
+
+      # The findings no row carries, under the title: the plan's own and
+      # the graph's, each naming its ref when it has one.
+      #
+      # @param state [BoardState]
+      # @return [Array<String>]
+      sig { params(state: BoardState).returns(T::Array[String]) }
+      def notes(state)
+        state.unplaced_findings.map { |finding| [finding.glyph, finding.ref&.relative_to(@from), finding.message].compact.join(" ") }
+      end
+
+      # @param state [BoardState]
+      # @param title [String] the title before the count
+      # @return [String] the title, ending `· N findings (M failures)` when any stand
+      sig { params(state: BoardState, title: String).returns(String) }
+      def titled(state, title)
+        findings = state.findings
+        return title if findings.empty?
+
+        "#{title}#{SEPARATOR}#{count(findings.size, "finding")} (#{count(state.failures, "failure")})"
+      end
+
+      # @param number [Integer]
+      # @param word [String] the singular
+      # @return [String] `1 finding`, `2 findings`
+      sig { params(number: Integer, word: String).returns(String) }
+      def count(number, word)
+        "#{number} #{word}#{number == 1 ? "" : "s"}"
+      end
+
+      # @param state [BoardState]
+      # @param status [BuildRecord::Status]
+      # @param paused [Boolean]
+      # @return [String] the tally once written; `abandoned` for a driver
+      #   that died without one; else where the driver is, with what its
+      #   last pass cost against the hour once a pass has said, and the
+      #   tick it is paced to while it is
+      sig { params(state: BoardState, status: BuildRecord::Status, paused: T::Boolean).returns(String) }
+      def footer(state, status, paused)
+        tally = state.tally
+        return tally_line(tally) if tally
+        return ABANDONED if status == BuildRecord::Status::Abandoned
+
+        budget = state.budget
+        paced = state.paced
+        [
+          posture(state, paused),
+          budget && BuildEvent::Budget.from_h(budget).caption,
+          paced && BuildEvent::Paced.from_h(paced).caption,
+        ].compact.join(SEPARATOR)
+      end
+
+      # @param state [BoardState]
+      # @param paused [Boolean]
+      # @return [String] where a live driver is — holding for GitHub's
+      #   reset, paused, driving, or driving at a lull
+      sig { params(state: BoardState, paused: T::Boolean).returns(String) }
+      def posture(state, paused)
+        waiting = state.waiting
+        return "waiting until #{waiting.fetch("until")} — #{waiting.fetch("reason")}" if waiting
+        return PAUSED if paused
+        return DRIVING unless state.lull?
+
+        lull = state.lull
+        return DRIVING if lull.empty?
+
+        LULL + lull.map { |lull_state, count| "#{count} #{LULL_WORDS.fetch(lull_state).call(count)}" }.join(", ")
+      end
+
+      # The board's keys line: what every row answers — move, Enter (the
+      # details of a leaf, the fold of a sub-plan, the page of a PR row),
+      # the folds, the link, detach — with the acts that apply: `h` on a
+      # node row that is not held, `r` on a held or failed one, `p` while
+      # a running driver drives and `b` while it is paused (dev#1226).
+      #
+      # @param entry [Board::Entry, nil] the focused row
+      # @param status [BuildRecord::Status]
+      # @param paused [Boolean]
+      # @return [String]
+      sig { params(entry: T.nilable(Board::Entry), status: BuildRecord::Status, paused: T::Boolean).returns(String) }
+      def board_keys(entry, status, paused)
+        [MOVE_KEYS, enter_key(entry), FOLD_KEYS, mark_key(entry), drive_key(status, paused), OPEN_KEY, QUIT_KEY].compact.join(KEY_SEPARATOR)
+      end
+
+      # @param entry [Board::Entry, nil] the focused row
+      # @return [String] what Enter does on it
+      sig { params(entry: T.nilable(Board::Entry)).returns(String) }
+      def enter_key(entry)
+        return ENTER_OPEN if entry&.pull_request?
+        return ENTER_FOLD if entry&.row&.sub_plan
+
+        ENTER_DETAILS
+      end
+
+      # @param entry [Board::Entry, nil] the focused row
+      # @return [String, nil] `h` on a node row that is not held, `r` on a held or failed one; nothing on a PR row
+      sig { params(entry: T.nilable(Board::Entry)).returns(T.nilable(String)) }
+      def mark_key(entry)
+        return nil if entry.nil? || entry.pull_request?
+
+        [State::Held, State::Failed].include?(entry.row.state) ? RESUME_KEY : HOLD_KEY
+      end
+
+      # @param status [BuildRecord::Status]
+      # @param paused [Boolean]
+      # @return [String, nil] `p` while a running driver drives, `b` while it is paused; nothing once it ended
+      sig { params(status: BuildRecord::Status, paused: T::Boolean).returns(T.nilable(String)) }
+      def drive_key(status, paused)
+        return nil unless status == BuildRecord::Status::Running
+
+        paused ? BUILD_KEY : PAUSE_KEY
+      end
+
+      # @param row [BoardState::Row] the node whose details are shown
+      # @return [String] the details screen's keys: the log, the issue, the PR when it has one, back, detach
+      sig { params(row: BoardState::Row).returns(String) }
+      def details_keys(row)
+        [LOG_KEY, ISSUE_KEY, (PULL_REQUEST_KEY if row.pr), BACK_KEY, QUIT_KEY].compact.join(KEY_SEPARATOR)
+      end
+
+      # @param row [BoardState::Row]
+      # @return [Array<Frame::Fact>] the PR's facts: its row as the board draws it, then
+      #   mergeability, checks and the patch; its page alone for a merged one; none without
+      sig { params(row: BoardState::Row).returns(T::Array[Frame::Fact]) }
+      def pull_request_facts(row)
+        pull_request = row.pull_request
+        return [Frame::Fact.new(label: "pr", text: row.pr || NONE)] if pull_request.nil?
+
+        [
+          Frame::Fact.new(
+            label: "pr",
+            text: "#{@state_column.standing_cell(pull_request.standing).rstrip}  #{pull_request.ref.relative_to(@from)}  #{pull_request.caption}",
+          ),
+          Frame::Fact.new(
+            label: "",
+            text: "mergeable: #{pull_request.mergeable.serialize} · checks: #{pull_request.checks.serialize} · " \
+              "workflows patch: #{pull_request.workflows_patch? ? "awaiting an operator push" : "no"}",
+          ),
+        ]
+      end
+
+      # @param row [BoardState::Row]
+      # @param run [BuildRecord::RunRecord, nil]
+      # @return [Array<Frame::Fact>] the last run's facts from its record — how it stands and ended,
+      #   when, its log and worktree — the one the pass works in while it runs, the kept one after,
+      #   `none — removed by the pass` when a completed pass left none; the run's page when it is the
+      #   forge's; none without
+      sig { params(row: BoardState::Row, run: T.nilable(BuildRecord::RunRecord)).returns(T::Array[Frame::Fact]) }
+      def run_facts(row, run)
+        return [Frame::Fact.new(label: "run", text: row.run || NONE)] if run.nil?
+
+        ended = run.ended_at
+        [
+          Frame::Fact.new(
+            label: "run",
+            text: [run.status.serialize, run.outcome&.serialize, run.exit_status&.then { |code| "exit #{code}" }, run.run.url].compact.join(SEPARATOR),
+          ),
+          Frame::Fact.new(
+            label: "",
+            text: "dispatched #{run.dispatched_at.strftime(BuildRecord::TIME_FORMAT)}#{ended ? " · ended #{ended.strftime(BuildRecord::TIME_FORMAT)}" : ""}",
+          ),
+          Frame::Fact.new(label: "log", text: run.log&.to_s || NONE),
+          Frame::Fact.new(label: "worktree", text: run.worktree&.to_s || (run.status == Run::Status::Completed ? REMOVED_WORKTREE : NONE)),
+        ]
+      end
+
+      # @param findings [Array<BoardState::Finding>] the node's
+      # @return [String] `none`, or the count with its failures
+      sig { params(findings: T::Array[BoardState::Finding]).returns(String) }
+      def findings_summary(findings)
+        return NONE if findings.empty?
+
+        "#{count(findings.size, "finding")} (#{count(findings.count(&:failure?), "failure")})"
+      end
+    end
+  end
+end

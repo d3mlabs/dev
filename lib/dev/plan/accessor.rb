@@ -17,6 +17,7 @@ require_relative "../platform"
 require_relative "../ui"
 require_relative "actions_executor"
 require_relative "board_acts"
+require_relative "board_presenter"
 require_relative "board_session"
 require_relative "build_event"
 require_relative "build_record"
@@ -52,6 +53,7 @@ require_relative "split_prompt"
 require_relative "split_proposal"
 require_relative "split_rehearsal"
 require_relative "split_stage"
+require_relative "terminal_board_view"
 require_relative "topology"
 require_relative "workflows_patch"
 
@@ -336,7 +338,7 @@ module Dev
           clock: Orchestrator::Clock,
           poll_interval: Float,
           sleeper: Sleeper,
-          drivers: BoardSession::Drivers,
+          drivers: BoardPresenter::Drivers,
         ).void
       end
       def initialize(project_root:, ui:, command_line: CommandLine.new, workspace: nil, issues: nil,
@@ -1397,7 +1399,7 @@ module Dev
         screen = @screen_factory.call
         raise NoTerminalError, "`dev plan watch #{ref}` draws a board: it needs a terminal" if screen.nil?
 
-        BoardSession.new(screen: screen, records: build_records, record: record, acts: @board_acts, ui: @ui, poll_interval: @poll_interval, drivers: @drivers).run
+        sit_at_board(screen, record)
       end
 
       # `dev plan open <ref> [--reach] [--local]` — the plan on the
@@ -1439,7 +1441,7 @@ module Dev
 
         running = build_records.newest(issue)
         if running && running.status == BuildRecord::Status::Running
-          BoardSession.new(screen: screen, records: build_records, record: running, acts: @board_acts, ui: @ui, poll_interval: @poll_interval, drivers: @drivers).run
+          sit_at_board(screen, running)
           return
         end
 
@@ -1996,6 +1998,18 @@ module Dev
         raise NoBuildError, "no local build of #{ref} on this machine — `dev plan watch` lists them" if record.nil?
 
         record
+      end
+
+      # A sitting at the board over a record, on the terminal, until `q`.
+      #
+      # @param screen [Screen]
+      # @param record [BuildRecord] the driver followed
+      # @return [void]
+      sig { params(screen: Screen, record: BuildRecord).void }
+      def sit_at_board(screen, record)
+        view = TerminalBoardView.new(screen: screen)
+        presenter = BoardPresenter.new(view: view, record: record, acts: @board_acts, drivers: @drivers)
+        BoardSession.new(presenter: presenter, view: view, records: build_records, record: record, ui: @ui, poll_interval: @poll_interval).run
       end
 
       # Wait for a stopped driver's tally: until it is written, or the
