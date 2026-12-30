@@ -192,8 +192,12 @@ module Dev
 
       # How `watch`'s listing prints a time: local, to the minute.
       LISTING_TIME_FORMAT = "%Y-%m-%d %H:%M"
-      # How often `stop` looks for the stopped driver's tally, in seconds.
-      STOP_POLL_INTERVAL = 0.2
+      # How often a watcher, a board or a stop looks at a driver's record, in seconds.
+      POLL_INTERVAL = DriverWatcher::POLL_INTERVAL
+      # Holding still for seconds: between looks, and through a driver's tick.
+      Sleeper = T.type_alias { T.proc.params(seconds: Numeric).void }
+      # The process's own sleep; a test hands its own.
+      DEFAULT_SLEEPER = T.let(->(seconds) { Kernel.sleep(seconds) }, Sleeper)
       # How long a finished or abandoned build record is kept after its
       # last write before a starting driver removes it (dev#1196): the
       # one TTL across dev, what `dev cache gc` keeps an unused tree for.
@@ -300,6 +304,10 @@ module Dev
       #   its driver as; this dev's own `bin/dev` by default
       # @param clock [Proc] the instant now — what `pull` records as the
       #   header's `read_at`; the wall clock by default, a test's own otherwise
+      # @param poll_interval [Float] seconds between a watcher's, a board's or a
+      #   stop's looks at a driver's record
+      # @param sleeper [Proc] how a look's wait and a driver's tick hold still;
+      #   the process's sleep by default, a test's own otherwise
       sig do
         params(
           project_root: Pathname,
@@ -323,12 +331,15 @@ module Dev
           screen_factory: T.nilable(ScreenFactory),
           dev: T::Array[String],
           clock: Orchestrator::Clock,
+          poll_interval: Float,
+          sleeper: Sleeper,
         ).void
       end
       def initialize(project_root:, ui:, command_line: CommandLine.new, workspace: nil, issues: nil,
                      settings: nil, merge_base: nil, host_service: nil, store: nil, pull_requests: nil, agent: nil,
                      node_pass: nil, executor_factory: nil, runs: nil, workflow_runs: nil, build_records: nil, node_locks: nil,
-                     checkouts: nil, screen_factory: nil, dev: ChildDev::OWN_DEV, clock: Orchestrator::DEFAULT_CLOCK)
+                     checkouts: nil, screen_factory: nil, dev: ChildDev::OWN_DEV, clock: Orchestrator::DEFAULT_CLOCK,
+                     poll_interval: POLL_INTERVAL, sleeper: DEFAULT_SLEEPER)
         @project_root = project_root
         @ui = ui
         @build_records = build_records
@@ -336,6 +347,8 @@ module Dev
         @checkouts = checkouts
         @dev = dev
         @clock = clock
+        @poll_interval = poll_interval
+        @sleeper = sleeper
         @screen_factory = T.let(
           screen_factory || lambda do
             HostProbeGuard.probe("the terminal (Screen.attached)", inject: "screen_factory:") do
@@ -1183,7 +1196,7 @@ module Dev
             graph_reader: @graph_reader, executor: executor, listener: listener,
             requester: driver.requester || ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
             runner: runner, driver_runner: driver_runner, watch_tick: watch_tick, reach: reach, model: model, dry: dry,
-            driver_run: driver.run_url, meter: @meter,
+            driver_run: driver.run_url, meter: @meter, sleeper: @sleeper,
           )
           note_departures(orchestrator, issue, ui) if reach
           orchestrator.run(issue, watch: !dry && watch)
@@ -1307,7 +1320,7 @@ module Dev
             requester: driver.requester || @ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
             runner: runner, driver_runner: driver_runner, watch_tick: watch_tick, reach: reach, model: model,
             dry: dry, driver_run: driver.run_url, paused: -> { written.paused? }, attended: attended, meter: @meter,
-            refresh: pass_refresh(dry),
+            refresh: pass_refresh(dry), sleeper: @sleeper,
           )
           note_departures(orchestrator, issue, @ui) if reach
           orchestrator.run(issue, watch: !dry)
@@ -1377,7 +1390,7 @@ module Dev
         screen = @screen_factory.call
         raise NoTerminalError, "`dev plan watch #{ref}` draws a board: it needs a terminal" if screen.nil?
 
-        BoardSession.new(screen: screen, records: build_records, record: record, issues: @issues, ui: @ui).run
+        BoardSession.new(screen: screen, records: build_records, record: record, issues: @issues, ui: @ui, poll_interval: @poll_interval).run
       end
 
       # `dev plan open <ref> [--reach] [--local]` — the plan on the
@@ -1419,7 +1432,7 @@ module Dev
 
         running = build_records.newest(issue)
         if running && running.status == BuildRecord::Status::Running
-          BoardSession.new(screen: screen, records: build_records, record: running, issues: @issues, ui: @ui).run
+          BoardSession.new(screen: screen, records: build_records, record: running, issues: @issues, ui: @ui, poll_interval: @poll_interval).run
           return
         end
 
@@ -1911,6 +1924,7 @@ module Dev
         )
         status = DriverWatcher.new(
           driver: driver, records: build_records, id: id, issues: @issues, ui: @ui, out: out, err: err, screen: screen, json: json,
+          poll_interval: @poll_interval, sleeper: @sleeper,
         ).run
         return if status.nil? || status.success?
 
@@ -2002,7 +2016,7 @@ module Dev
           return tally if tally
           return nil unless alive
 
-          sleep(STOP_POLL_INTERVAL)
+          @sleeper.call(@poll_interval)
         end
       end
 

@@ -30,8 +30,12 @@ module Dev
     class DriverWatcher
       extend T::Sig
 
-      # How often the watcher looks at the record, the log and the driver.
+      # How often the watcher looks at the record, the log and the driver, in seconds.
       POLL_INTERVAL = 0.1
+      # Holding still for seconds between looks.
+      Sleeper = T.type_alias { T.proc.params(seconds: Numeric).void }
+      # The process's own sleep; a test hands its own.
+      DEFAULT_SLEEPER = T.let(->(seconds) { Kernel.sleep(seconds) }, Sleeper)
       # The event kind before the first derivation: the board opens on
       # the first event of another kind.
       CHECK_EVENT = "check"
@@ -77,13 +81,14 @@ module Dev
       # @param screen [Screen, nil] the terminal a board draws on; nil off one, under `json`, under `--dry`
       # @param json [Boolean] tail the stream, never a board
       # @param poll_interval [Float] seconds between looks
+      # @param sleeper [Proc] how the watcher holds still between looks; the process's sleep by default
       sig do
         params(
           driver: DriverProcess, records: BuildRecords, id: String, issues: Issues, ui: Dev::Ui, out: T.any(IO, StringIO),
-          err: T.any(IO, StringIO), screen: T.nilable(Screen), json: T::Boolean, poll_interval: Float,
+          err: T.any(IO, StringIO), screen: T.nilable(Screen), json: T::Boolean, poll_interval: Float, sleeper: Sleeper,
         ).void
       end
-      def initialize(driver:, records:, id:, issues:, ui:, out:, err:, screen:, json:, poll_interval: POLL_INTERVAL)
+      def initialize(driver:, records:, id:, issues:, ui:, out:, err:, screen:, json:, poll_interval: POLL_INTERVAL, sleeper: DEFAULT_SLEEPER)
         @driver = driver
         @records = records
         @id = id
@@ -94,6 +99,7 @@ module Dev
         @screen = screen
         @json = json
         @poll_interval = poll_interval
+        @sleeper = sleeper
       end
 
       # Follow the driver to its end, or to `q`. Ctrl-C meanwhile is the
@@ -126,7 +132,7 @@ module Dev
         log = Tail.new(@driver.log_path)
         until @driver.exited?
           log.drain(@out)
-          sleep(@poll_interval)
+          @sleeper.call(@poll_interval)
         end
         log.drain(@out)
         @driver.wait
@@ -142,7 +148,7 @@ module Dev
         until @driver.exited?
           stream.drain(@out)
           log.drain(@err)
-          sleep(@poll_interval)
+          @sleeper.call(@poll_interval)
         end
         stream.drain(@out)
         log.drain(@err)
@@ -195,7 +201,7 @@ module Dev
           end
           return nil if @driver.exited?
 
-          sleep(@poll_interval)
+          @sleeper.call(@poll_interval)
         end
       end
 

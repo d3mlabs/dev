@@ -91,7 +91,7 @@ module Dev
       # The instant now, for a hold's remainder.
       Clock = T.type_alias { T.proc.returns(Time) }
       # Holding still for seconds with nothing in flight to attend.
-      Sleeper = T.type_alias { T.proc.params(seconds: Integer).void }
+      Sleeper = T.type_alias { T.proc.params(seconds: Numeric).void }
       # Whether the driver is paused, asked once per pass (dev#1225).
       Paused = T.type_alias { T.proc.returns(T::Boolean) }
       # What is done with a pass's reach as the pass ends (plans#137).

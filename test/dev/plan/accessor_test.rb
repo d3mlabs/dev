@@ -2586,7 +2586,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
   # driver reads nothing of (dev#1250), so a test writes one to show it;
   # `clock` is what the driver's plan files record as `read_at`.
   def build_plan_env(dir, store, ui: RecordingUi.new, settings: FakePlanSettings.new, executor: FakePlanExecutor.new, screen: nil,
-    dev_yml: nil, clock: -> { READ_AT })
+    dev_yml: nil, clock: -> { READ_AT }, sleeper: Dev::Plan::Accessor::DEFAULT_SLEEPER)
     project = Dir.mktmpdir("repo-", dir)
     system("git", "init", "-q", project, exception: true)
     system("git", "-C", project, "remote", "add", "origin", "git@github.com:#{REPO}.git", exception: true)
@@ -2597,7 +2597,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       project_root: Pathname.new(project), ui: ui, issues: issues, settings: settings,
       merge_base: Dev::Plan::MergeBase.new(state_dir: File.join(dir, "state")),
       host_service: NoopHostService.new, store: store, executor_factory: ->(_local, _jobs, _err, _ui, _record) { executor },
-      build_records: build_records(dir), node_locks: node_locks(dir), screen_factory: -> { screen }, clock: clock,
+      build_records: build_records(dir), node_locks: node_locks(dir), screen_factory: -> { screen }, clock: clock, sleeper: sleeper,
     )
     [accessor, issues, executor, Dev::Plan::Workspace.new(project_root: Pathname.new(project)).plans_dir]
   end
@@ -2866,31 +2866,32 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
   test "build-driver --attended records the fact and idles at a lull — the first pass starting nothing, the loop asleep for the tick until a hand readies the plan; " \
        "unattended, the same lull is the tally; --attended with --dispatched is refused before any record (dev#1232)" do
-    Given "a plan whose base is held, a one-second tick, and a hand that merges both nodes' PRs while the attended driver sleeps"
+    Given "a plan whose base is held, a seven-second tick, and a hand that merges both nodes' PRs as the attended driver sleeps through its first tick"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     store = held_base_plan_store
-    settings = FakePlanSettings.new(pools: false, plan_watch_tick: 1)
-    accessor, _issues, executor = build_plan_env(dir, store, ui: ui, settings: settings)
-    unattended_ui = RecordingUi.new
-    unattended, _issues, _executor = build_plan_env(dir, held_base_plan_store, ui: unattended_ui, settings: settings)
-    dispatched, _issues, _executor = build_plan_env(dir, held_base_plan_store, settings: settings)
-    hand = Thread.new do
-      sleep(0.3)
+    settings = FakePlanSettings.new(pools: false, plan_watch_tick: 7)
+    ticks = []
+    hand = lambda do |seconds|
+      ticks << seconds
       store.add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", pull_request: PlanPullRequests.pull_request(url: "https://github.com/#{REPO}/pull/30", head: "ai/10", merged: true))
       store.add("#{REPO}#11", title: "Dependent", parent: "#{REPO}#1", blocked_by: ["#{REPO}#10"], pull_request: PlanPullRequests.pull_request(url: "https://github.com/#{REPO}/pull/31", head: "ai/11", merged: true))
     end
+    accessor, _issues, executor = build_plan_env(dir, store, ui: ui, settings: settings, sleeper: hand)
+    unattended_ui = RecordingUi.new
+    unattended, _issues, _executor = build_plan_env(dir, held_base_plan_store, ui: unattended_ui, settings: settings, sleeper: hand)
+    dispatched, _issues, _executor = build_plan_env(dir, held_base_plan_store, settings: settings, sleeper: hand)
 
     When
     accessor.build_driver("1", record: "20261223T100000Z-ab12", attended: true, environment: {})
-    hand.join
     record = build_records(dir).record("20261223T100000Z-ab12")
     unattended.build_driver("1", record: "20261223T100000Z-ab13", environment: {})
     refused = assert_raises(Dev::Plan::Accessor::UsageError) do
       dispatched.build_driver("1", record: "20261223T100000Z-ab14", dispatched: true, attended: true, environment: {})
     end
 
-    Then "the attended record says so; its stream holds the lull's pass, the pass after the sleep reading both done, and the tally; the unattended driver tallied its first pass; the refusal left no record"
+    Then "the attended driver slept once, for the tick; its record says so; its stream holds the lull's pass, the pass after the sleep reading both done, and the tally; the unattended driver tallied its first pass; the refusal left no record"
+    ticks == [7]
     record.driver.attended
     JSON.parse((record.dir / "driver.json").read).fetch("attended") == true
     record.events.reject { |event| event.fetch("event") == "check" }.map { |event| [event.fetch("event"), event["state"]] } ==
@@ -3728,6 +3729,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       project_root: Pathname.new(project), ui: ui, issues: FakePlanIssues.new, settings: settings,
       host_service: NoopHostService.new, store: linear_plan_store, executor_factory: factory,
       build_records: build_records(dir), screen_factory: -> { screen }, dev: [RbConfig.ruby, FAKE_DRIVER, scenario.to_s],
+      poll_interval: 0.0,
     )
   end
 
@@ -3740,7 +3742,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
   # events. `dispatched` is a dispatched driver's record (dev#1213): the
   # tally a stop writes names the run as GitHub's, continuing. `built`
   # names the nodes the stop's tally counts as built beside the stopped one.
-  def driver_scenario(dir, hold: false, events: nil, tally: true, status: 0, pause: 0.05, dispatched: false, built: [])
+  def driver_scenario(dir, hold: false, events: nil, tally: true, status: 0, pause: 0, dispatched: false, built: [])
     template_dir = Dir.mktmpdir("template-", dir)
     accessor, _issues, executor = build_plan_env(template_dir, linear_plan_store)
     executor.finish(demo_ref(10), Dev::Plan::Run::Outcome::Failure)
@@ -4011,7 +4013,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Given "a fake driver that exits 1 after its events, without a tally"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    scenario = driver_scenario(dir, tally: false, status: 1, pause: 0.15)
+    scenario = driver_scenario(dir, tally: false, status: 1)
     screen = FakeScreen.new(keys: [], size: [10, 100])
     accessor = watcher_env(dir, scenario, ui: ui, screen: screen)
 

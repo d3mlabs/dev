@@ -6,11 +6,39 @@ require "json"
 require "pathname"
 require "rbconfig"
 require "tmpdir"
+require "stringio"
 require "test_helper"
 require "dev/plan"
+require "support/fake_plan_issues"
+require "support/fake_screen"
+require "support/recording_ui"
 
-# The watcher and the driver as two processes (dev#1161): what reaches
-# the driver when the watcher is killed or signalled. The watcher is
+# A driver that is gone on its nth look, no process behind it: what the
+# watcher's pacing is tested against.
+class EndingDriver < Dev::Plan::DriverProcess
+  include ExitStatuses
+
+  # @param log_path [Pathname] the log the watcher tails
+  # @param looks [Integer] the `exited?` that first answers true
+  def initialize(log_path:, looks:)
+    super(pid: 0, log_path: log_path)
+    @looks = looks
+    @looked = 0
+  end
+
+  def exited?
+    @looked += 1
+    @looked >= @looks
+  end
+
+  def wait
+    exit_status(0)
+  end
+end
+
+# The watcher's pacing, on the sleeper it is given; and the watcher and
+# the driver as two processes (dev#1161): what reaches the driver when
+# the watcher is killed or signalled. The watcher there is
 # test/support/watch_fake_driver.rb — `DriverProcess.spawn` and
 # `DriverWatcher` over the fake driver, off a terminal — started here as
 # a child; the driver is the watcher's child in a group of its own, and
@@ -18,6 +46,8 @@ require "dev/plan"
 # --local` composes the two, is the accessor's test.
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::DriverWatcherTest < Minitest::Test
+  include SorbetHelper
+
   REPO = "d3mlabs/demo"
   WATCHER = File.expand_path("../../support/watch_fake_driver.rb", __dir__)
   # How long a test waits for a process to do its part, in seconds.
@@ -25,6 +55,36 @@ class Dev::Plan::DriverWatcherTest < Minitest::Test
 
   def ref(number)
     Dev::Plan::IssueRef.new(owner_repo: REPO, number: number)
+  end
+
+  test "between looks at the driver the watcher holds still for its poll interval, on the sleeper it was given — #{where}" do
+    Given "a driver gone on its third look, with a log and no record, and a watcher over it every quarter second"
+    dir = Dir.mktmpdir("dev-plan-watcher-")
+    (Pathname(dir) / "driver.log").write("building\n")
+    driver = EndingDriver.new(log_path: Pathname(dir) / "driver.log", looks: 3)
+    sleeper = typed_mock(Proc)
+    streams = { out: StringIO.new, err: StringIO.new }
+    watcher = Dev::Plan::DriverWatcher.new(
+      driver: driver, records: Dev::Plan::BuildRecords.new(root: Pathname(dir) / "plan-builds"), id: "20261224T100000Z-0009",
+      issues: FakePlanIssues.new, ui: RecordingUi.new, out: streams.fetch(:out), err: streams.fetch(:err), screen: screen, json: json, poll_interval: 0.25, sleeper: sleeper,
+    )
+
+    When
+    status = watcher.run
+
+    Then "two waits of the interval: one after each look that found the driver building; the log reached its stream"
+    2 * sleeper.call(0.25)
+    status.success?
+    streams.fetch(log_on).string == "building\n"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    where             | screen         | json  | log_on
+    "off a terminal"  | nil            | false | :out
+    "under --json"    | nil            | true  | :err
+    "on a terminal"   | FakeScreen.new | false | :out
   end
 
   # A scenario for the fake driver: a record of a check finding, two
