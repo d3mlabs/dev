@@ -5,12 +5,14 @@ require "pathname"
 require "stringio"
 require_relative "../ui"
 require_relative "board_acts"
+require_relative "board_presenter"
 require_relative "board_session"
 require_relative "build_event"
 require_relative "build_record"
 require_relative "build_records"
 require_relative "driver_process"
 require_relative "screen"
+require_relative "terminal_board_view"
 
 module Dev
   module Plan
@@ -87,7 +89,7 @@ module Dev
         params(
           driver: DriverProcess, records: BuildRecords, id: String, acts: BoardActs, ui: Dev::Ui, out: T.any(IO, StringIO),
           err: T.any(IO, StringIO), screen: T.nilable(Screen), json: T::Boolean, poll_interval: Float, sleeper: Sleeper,
-          drivers: BoardSession::Drivers,
+          drivers: BoardPresenter::Drivers,
         ).void
       end
       def initialize(driver:, records:, id:, acts:, ui:, out:, err:, screen:, json:, poll_interval: POLL_INTERVAL, sleeper: DEFAULT_SLEEPER,
@@ -175,14 +177,15 @@ module Dev
           return @driver.wait
         end
 
+        view = TerminalBoardView.new(screen: screen)
+        presenter = BoardPresenter.new(view: view, record: record, acts: @acts, drivers: @drivers)
         session = BoardSession.new(
-          screen: screen, records: @records, record: record, acts: @acts, ui: @ui, ended: -> { @driver.exited? }, poll_interval: @poll_interval,
-          drivers: @drivers,
+          presenter: presenter, view: view, records: @records, record: record, ui: @ui, ended: -> { @driver.exited? }, poll_interval: @poll_interval,
         )
         outcome = session.run
-        return nil if outcome == BoardSession::Outcome::Detached
+        return nil if outcome == BoardPresenter::Outcome::Detached
 
-        say_tally(record) if outcome == BoardSession::Outcome::Ended
+        say_tally(record) if outcome == BoardPresenter::Outcome::Ended
         @driver.wait
       end
 
