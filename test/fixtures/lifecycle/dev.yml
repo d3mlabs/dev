@@ -2,7 +2,7 @@
 # one target per packager form, every one host-placed so each verb runs
 # natively on the host the test pins, and the channels a release ships
 # through. The scripts under bin/ record the contract they are handed in
-# the log LIFECYCLE_SEAM_LOG names and fail on demand (LIFECYCLE_SEAM_FAIL).
+# the log LIFECYCLE_SEAM_LOG names.
 name: seams
 targets:
   app:

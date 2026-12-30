@@ -1,18 +1,12 @@
 #!/bin/sh
 # The fixture's one builder, shared by every target: records the contract
 # dev handed it — the axes, where it runs, what the stage held on entry —
-# then lays out the stage its target's packager expects. Fails with a
-# status of its own when LIFECYCLE_SEAM_FAIL names its target.
+# then lays out the stage its target's packager expects.
 set -eu
 
 printf 'build target=%s platform=%s config=%s cwd=%s stage_entries=%s outer=%s\n' \
   "$DEV_TARGET" "${DEV_PLATFORM-unset}" "${DEV_CONFIG-unset}" "$(pwd)" \
   "$(ls -A "$DEV_STAGE" | wc -l | tr -d ' ')" "${LIFECYCLE_SEAM_OUTER-unset}" >> "${LIFECYCLE_SEAM_LOG:?}"
-
-if [ "${LIFECYCLE_SEAM_FAIL-}" = "$DEV_TARGET" ]; then
-  echo "build.sh: failing $DEV_TARGET on request" >&2
-  exit 7
-fi
 
 case "$DEV_TARGET" in
   app)
