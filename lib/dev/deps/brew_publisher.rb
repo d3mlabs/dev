@@ -93,23 +93,30 @@ module Dev
       # Where a shipment's archive is unpacked to be read, under the scratch.
       ARCHIVES_DIR = "archives"
 
+      # What makes the clone of a tap at a directory.
+      Clones = T.type_alias { T.proc.params(tap: Tap, dir: Pathname).returns(TapClone) }
+      DEFAULT_CLONES = T.let(->(tap, dir) { TapClone.new(tap:, dir:) }, Clones)
+
       # @param project_root [Pathname] the checkout `gh` resolves the release's repo from
       # @param taps [Array<Tap>] the taps the lock pins formulae from (Registry.publishers' context)
       # @param releases [Lifecycle::GithubReleases] the release archive the asset urls are read from
       # @param unpacker [Lifecycle::Unpacker] what opens an archive so its install can be rendered
       # @param render [FormulaRender] what a region reads as
+      # @param clones [Clones] what makes the tap's clone in the scratch
       sig do
         params(
           project_root: Pathname, taps: T::Array[Tap], releases: Lifecycle::GithubReleases, unpacker: Lifecycle::Unpacker, render: FormulaRender,
+          clones: Clones,
         ).void
       end
       def initialize(project_root:, taps:, releases: Lifecycle::GithubReleases.new(gh: Lifecycle::Gh.new(root: project_root)),
-        unpacker: Lifecycle::Unpacker.new, render: FormulaRender.new)
+        unpacker: Lifecycle::Unpacker.new, render: FormulaRender.new, clones: DEFAULT_CLONES)
         @project_root = project_root
         @taps = taps
         @releases = releases
         @unpacker = unpacker
         @render = render
+        @clones = clones
       end
 
       # Point each shipment's formula at its release asset, render the
@@ -138,7 +145,7 @@ module Dev
       def publish(shipments, channel:, track:, scratch:)
         tag = release_tag(shipments, channel:, track:)
         tap = destination(channel)
-        clone = TapClone.new(tap:, dir: clone_dir(scratch, tap))
+        clone = @clones.call(tap, clone_dir(scratch, tap))
         clone.sync!
 
         formulas = shipments.map { |shipment| clone.formula(shipment.name) }
