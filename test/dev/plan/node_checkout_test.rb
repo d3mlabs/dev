@@ -245,6 +245,49 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  # dev#1181: a pass under the App identity cannot push workflows; what
+  # it changed under .github/workflows leaves the index as a patch.
+  test "withhold_workflows takes the staged workflow changes out of the index and answers their diff; the files stay in the tree, and a commit holds the rest alone" do
+    Given "a worktree with a workflow and a lib file staged"
+    dir, _origin, clone = fixture
+    worktree = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
+      .prepare(number: 5, branch: "ai/5-thing", bases: [], default_branch: "main")
+    (worktree.path / ".github" / "workflows").mkpath
+    (worktree.path / ".github" / "workflows" / "ci.yml").write("on: push\n")
+    (worktree.path / "lib.txt").write("lib\n")
+    worktree.stage_changes
+
+    When
+    patch = worktree.withhold_workflows
+    worktree.commit("the rest")
+
+    Then
+    patch.start_with?("diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\n")
+    patch.include?("+on: push\n")
+    git(worktree.path, "show", "--name-only", "--format=", "HEAD").lines.map(&:strip) == ["lib.txt"]
+    (worktree.path / ".github" / "workflows" / "ci.yml").read == "on: push\n"
+    worktree.withhold_workflows.nil?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "withhold_workflows with nothing staged under .github/workflows is nil and leaves the index as it was" do
+    Given
+    dir, _origin, clone = fixture
+    worktree = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
+      .prepare(number: 5, branch: "ai/5-thing", bases: [], default_branch: "main")
+    (worktree.path / "lib.txt").write("lib\n")
+    worktree.stage_changes
+
+    Expect
+    worktree.withhold_workflows.nil?
+    git(worktree.path, "diff", "--cached", "--name-only") == "lib.txt"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "ensure_clean! passes a fresh worktree and refuses one with #{label}, naming the path" do
     Given
     dir, _origin, clone = fixture
