@@ -112,21 +112,24 @@ class Dev::PrivilegedStepsTest < Minitest::Test
     nil
   end
 
-  test "install_file! stages the content and installs it root-owned at the mode asked" do
-    Given "content for a root-owned file"
+  test "install_file! stages the content, installs it root-owned at the mode asked, and removes the staged copy once the step has run" do
+    Given "content for a root-owned file, and an executor that reads the staged copy as `install` would"
+    staged = []
     executor = RecordedSudoExecutor.new
+    executor.define_singleton_method(:run) do |*cmd|
+      staged << File.read(cmd[4])
+      super(*cmd)
+    end
     steps = Dev::PrivilegedSteps.new(executor: executor, tty: true)
     target = File.join(@dir, "etc", "apt", "sources.list.d", "winehq.sources")
 
     When "installing it"
     steps.install_file!("Types: deb\n", target, mode: "0644")
 
-    Then "one `sudo install -m` step ran from a staged copy holding exactly that content"
+    Then "one `sudo install -m` step ran from a staged copy holding exactly that content; the copy is gone after"
     executor.runs.size == 1
     executor.runs.first.values_at(0, 1, 2, 3, 5) == ["sudo", "install", "-m", "0644", target]
-    File.read(executor.runs.first[4]) == "Types: deb\n"
-
-    Cleanup
-    nil
+    staged == ["Types: deb\n"]
+    !File.exist?(executor.runs.first[4])
   end
 end

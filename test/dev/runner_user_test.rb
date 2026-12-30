@@ -6,12 +6,15 @@ require "dev/privileged_steps"
 require "dev/runner_user"
 require "etc"
 require "stringio"
+require "support/recorded_installs"
 require "support/recording_ui"
 
 transform!(RSpock::AST::Transformation)
 class Dev::RunnerUserTest < Minitest::Test
   # Records sudo steps; every one succeeds.
   class RecordingSteps
+    include RecordedInstalls
+
     attr_reader :runs
 
     def initialize
@@ -20,6 +23,7 @@ class Dev::RunnerUserTest < Minitest::Test
 
     def run(*cmd)
       @runs << cmd
+      record_install(cmd)
       true
     end
   end
@@ -169,7 +173,7 @@ class Dev::RunnerUserTest < Minitest::Test
     @executor.runs.map(&:first) == ["sudo"] * 5
     @executor.runs.fetch(4).first(4) == %w[sudo install -m 0644]
     @executor.runs.fetch(4).last == "/etc/profile.d/linuxbrew.sh"
-    File.read(@executor.runs.fetch(4).fetch(4)) == "eval \"$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)\"\n"
+    @executor.installed.fetch("/etc/profile.d/linuxbrew.sh") == "eval \"$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)\"\n"
   end
 
   # dev#337: the toolchain is the runner user's by rule; a prefix owned by
