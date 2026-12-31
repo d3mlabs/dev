@@ -1240,7 +1240,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     events = []
     orchestrator = Dev::Plan::Orchestrator.new(
       graph_reader: Dev::Plan::GraphReader.new(store: store), executor: executor, listener: ->(event) { events << event },
-      requester: "carol", driver: carol, runner: "local", watch_tick: TICK, reach: true, claim: claim_through(issues),
+      driver: carol, runner: "local", watch_tick: TICK, reach: true, claim: claim_through(issues),
     )
 
     When
