@@ -17,9 +17,11 @@ class Dev::Plan::NodeMarksTest < Minitest::Test
     Dev::Plan::Node.new(ref: NODE, title: "Build node", body: Dev::Plan::Body.parse("# Build node\n", owner_repo: "d3mlabs/dev"))
   end
 
-  def job(run_url: RUN, driver_run: DRIVER_RUN, model: nil, driver_ref: nil, driver: DRIVER)
+  REQUESTER = Dev::Plan::Requester.new(logins: ["JPDuchesne"])
+
+  def job(run_url: RUN, driver_run: DRIVER_RUN, model: nil, driver_ref: nil, driver: DRIVER, requester: REQUESTER)
     Dev::Plan::NodeJob.new(
-      plan: PLAN, node: NODE, bases: [], requester: "JPDuchesne", driver: driver, dispatch_id: "20261219T091502Z-7f3a", model: model,
+      plan: PLAN, node: NODE, bases: [], requester: requester, driver: driver, dispatch_id: "20261219T091502Z-7f3a", model: model,
       driver_run: driver_run, run_url: run_url, summary_path: nil, driver_ref: driver_ref,
     )
   end
@@ -34,10 +36,20 @@ class Dev::Plan::NodeMarksTest < Minitest::Test
     TEXT
   end
 
-  test "a laptop driver has no run: line 2 names the requester's machine; a local pass has no run of its own either" do
+  test "a requester of several logins (dev#1298) is named whole on the start comment, each in backticks, and mentioned whole in the PR body" do
+    Given
+    several = job(requester: Dev::Plan::Requester.new(logins: ["JPDuchesne", "pat"]))
+    stamp = Dev::Plan::BuildStamp.new(node: NODE, base: "abc1234", model: "acme-mini", parent_synced_at: "2026-12-19T09:15:02Z")
+
+    Expect
+    Dev::Plan::NodeMarks.new(job: several, node: node).start_comment.lines.fetch(2).strip == "> 🗣️ Requested by `@JPDuchesne`, `@pat`"
+    Dev::Plan::NodeMarks.new(job: several, node: node).pull_request_body(stamp).lines.fetch(2).strip == "Requested by @JPDuchesne, @pat."
+  end
+
+  test "a laptop driver has no run: line 2 names the driver's machine — the requester may be a human who ran nothing (dev#1298); a local pass has no run of its own either" do
     Expect
     Dev::Plan::NodeMarks.new(job: job(driver_run: nil), node: node).start_comment.lines.fetch(1).strip ==
-      "> 🎮 Driven by `dev plan build 104` on JPDuchesne's machine"
+      "> 🎮 Driven by `dev plan build 104` on d3mlabs-buildhost's machine"
     Dev::Plan::NodeMarks.new(job: job(run_url: nil, driver_run: nil, model: "acme-mini", driver: Dev::Plan::DriverIdentity.new(login: "JPDuchesne")), node: node)
       .start_comment == <<~TEXT.strip
       > ⏳ Building – on JPDuchesne's machine · dispatch 20261219T091502Z-7f3a
@@ -50,7 +62,7 @@ class Dev::Plan::NodeMarksTest < Minitest::Test
   test "a local job's driver line names the ref the operator typed, with --local" do
     Expect
     Dev::Plan::NodeMarks.new(job: job(run_url: nil, driver_run: nil, driver_ref: "dev#1078"), node: node).start_comment.lines.fetch(1).strip ==
-      "> 🎮 Driven by `dev plan build dev#1078 --local` on JPDuchesne's machine"
+      "> 🎮 Driven by `dev plan build dev#1078 --local` on d3mlabs-buildhost's machine"
   end
 
   test "the start comment mentions nobody: the requester's and the driver's logins are in backticks, never bare" do
@@ -71,7 +83,7 @@ class Dev::Plan::NodeMarksTest < Minitest::Test
     !Dev::Plan::NodeMarks.const_defined?(:NOT_PLANNED)
     !Dev::Plan::NodeMarks.method_defined?(:not_planned_comment)
     Dev::Plan::NodeMarks.new(job: job(run_url: nil), node: node).built_comment("https://github.com/d3mlabs/dev/pull/1117").lines.first.strip ==
-      "> ✅ Built – on JPDuchesne's machine · dispatch 20261219T091502Z-7f3a"
+      "> ✅ Built – on d3mlabs-buildhost's machine · dispatch 20261219T091502Z-7f3a"
   end
 
   test "the failure comment takes the start comment's shape with the reason's first line and the worktree the pass kept" do
@@ -100,7 +112,7 @@ class Dev::Plan::NodeMarksTest < Minitest::Test
   test "a rework job's start comment says ⏳ Reworking, the driver line naming --rework" do
     Given
     rework = Dev::Plan::NodeJob.local(
-      plan: PLAN, node: NODE, requester: "JPDuchesne", driver: Dev::Plan::DriverIdentity.new(login: "JPDuchesne"), driver_ref: "dev#1075",
+      plan: PLAN, node: NODE, requester: REQUESTER, driver: Dev::Plan::DriverIdentity.new(login: "JPDuchesne"), driver_ref: "dev#1075",
       dispatch_id: "20261219T091502Z-7f3a", rework: true,
     )
 

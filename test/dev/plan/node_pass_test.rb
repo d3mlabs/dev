@@ -392,7 +392,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
   BASE_SHA = "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432"
   RUN = "https://github.com/d3mlabs/demo/actions/runs/777"
   PR_A = "https://github.com/d3mlabs/demo/pull/11"
-  COMMIT_MESSAGE = "dev plan build-node: Second thing\n\nRequested by @JPDuchesne"
+  COMMIT_MESSAGE = "dev plan build-node: Second thing\n\nRequested by @JPDuchesne\nDriver @d3mlabs-buildhost"
   # The project file a repo declaring a Ruby carries: `dev up` converges it.
   DEV_YML = "name: demo\nruby: \"3.4.1\"\ncommands:\n  test:\n    run: ruby -e 'exit 0'\n"
 
@@ -430,16 +430,18 @@ class Dev::Plan::NodePassTest < Minitest::Test
   end
 
   DRIVER = Dev::Plan::DriverIdentity.new(login: "d3mlabs-buildhost")
+  REQUESTER = Dev::Plan::Requester.new(logins: ["JPDuchesne"])
+  OPERATOR = Dev::Plan::Requester.new(logins: ["me"])
 
-  def job(bases: [BLOCKER_BRANCH], run_url: RUN, summary_path: nil, model: nil, rework: false)
+  def job(bases: [BLOCKER_BRANCH], run_url: RUN, summary_path: nil, model: nil, rework: false, requester: REQUESTER)
     Dev::Plan::NodeJob.new(
-      plan: ref(PLAN), node: ref(NODE), bases: bases, requester: "JPDuchesne", driver: DRIVER, dispatch_id: "20261219T091502Z-7f3a", model: model,
+      plan: ref(PLAN), node: ref(NODE), bases: bases, requester: requester, driver: DRIVER, dispatch_id: "20261219T091502Z-7f3a", model: model,
       driver_run: "https://github.com/d3mlabs/demo/actions/runs/700", run_url: run_url, summary_path: summary_path, rework: rework,
     )
   end
 
   NODE_PR = "https://github.com/d3mlabs/demo/pull/41"
-  REWORK_COMMIT_MESSAGE = "dev plan build-node --rework: Second thing\n\nRequested by @JPDuchesne"
+  REWORK_COMMIT_MESSAGE = "dev plan build-node --rework: Second thing\n\nRequested by @JPDuchesne\nDriver @d3mlabs-buildhost"
   # A head a person committed on the node's branch (dev#1339).
   TAKEN_HEAD = Dev::Plan::NodeCheckout::Head.new(sha: "5eaf00d000000000000000000000000000000000", author_name: "Jo", author_email: "jo@example.com")
 
@@ -788,7 +790,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
     1 * worktree.commit(COMMIT_MESSAGE, allow_empty: false) >> "c0ffee"
     issues.writes.map(&:first) == [:comment, :edit_comment]
     issues.labels(ref("d3mlabs/demo#41")) == []
-    issues.comment_bodies.fetch(0) == "> ✅ Built – on JPDuchesne's machine · dispatch 20261219T091502Z-7f3a\n> https://github.com/d3mlabs/demo/pull/41"
+    issues.comment_bodies.fetch(0) == "> ✅ Built – on d3mlabs-buildhost's machine · dispatch 20261219T091502Z-7f3a\n> https://github.com/d3mlabs/demo/pull/41"
     Dev::Plan::WorkflowsPatch.pointed_comment(pull_requests.writes.fetch(0)[4]).nil?
     result.workflows_patch.nil?
     result.line == "{{v}} opened https://github.com/d3mlabs/demo/pull/41 — model acme-large-v2, token usage not reported"
@@ -857,17 +859,39 @@ class Dev::Plan::NodePassTest < Minitest::Test
 
     Then
     result.pull_request_url == "https://github.com/d3mlabs/demo/pull/41"
-    notes.any? { |text| text.include?("could not request @JPDuchesne's review") }
+    notes.any? { |text| text.include?("could not request a review from @JPDuchesne") }
   end
 
-  test "a --local job derives its bases from the blockers' open PR heads, the job summary is skipped, the marks name the requester's machine and the start line the ref the operator typed" do
+  # dev#1298: the review is asked of the requester's humans; the build
+  # user and any `[bot]` login are never requested as reviewers.
+  test "the review is asked of every human the requester names and of no machine user — #{label}" do
+    Given
+    pull_requests = RecordingNodePullRequests.new
+
+    When
+    result = node_pass(pull_requests: pull_requests).call(job(bases: [], requester: Dev::Plan::Requester.new(logins: logins)))
+
+    Then
+    result.pull_request_url == "https://github.com/d3mlabs/demo/pull/41"
+    pull_requests.writes.select { |write| write.first == :request_reviewers } == (reviewers.empty? ? [] : [[:request_reviewers, 41, reviewers]])
+    notes.any? { |text| text.include?("no review asked on https://github.com/d3mlabs/demo/pull/41") } == reviewers.empty?
+
+    Where
+    label                                         | logins                                                  | reviewers
+    "two humans"                                  | ["JPDuchesne", "pat"]                                   | ["JPDuchesne", "pat"]
+    "a human beside the build user and a bot"     | ["d3mlabs-buildhost", "JPDuchesne", "ai-flow-d3m[bot]"] | ["JPDuchesne"]
+    "the build user alone, the driver's fallback" | [Dev::Plan::DriverIdentity::BUILD_USER_LOGIN]           | []
+    "a bot alone, an event's sender"              | ["ai-flow-d3m[bot]"]                                    | []
+  end
+
+  test "a --local job derives its bases from the blockers' open PR heads, the job summary is skipped, the marks name the driver's machine and the start line the ref the operator typed" do
     Given
     checkout = standing_checkout
     issues = node_issues
     pull_requests = RecordingNodePullRequests.new
     agent = ScriptedAgent.new(write: { "x" => "x\n" })
     local = Dev::Plan::NodeJob.local(
-      plan: ref(PLAN), node: ref(NODE), requester: "me", driver: Dev::Plan::DriverIdentity.new(login: "me"), driver_ref: "demo#12",
+      plan: ref(PLAN), node: ref(NODE), requester: OPERATOR, driver: Dev::Plan::DriverIdentity.new(login: "me"), driver_ref: "demo#12",
       dispatch_id: "20261219T091502Z-0001",
     )
 
@@ -1095,7 +1119,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
     worktree = standing_worktree(number: 7, branch: "ai/7-a-bug", base: "main")
     checkout = StandingCheckout.new(worktrees: @worktrees, standing: { 7 => worktree })
     leaf_job = Dev::Plan::NodeJob.new(
-      plan: ref("d3mlabs/demo#7"), node: ref("d3mlabs/demo#7"), bases: [], requester: "me", driver: DRIVER, dispatch_id: "20261219T091502Z-0001",
+      plan: ref("d3mlabs/demo#7"), node: ref("d3mlabs/demo#7"), bases: [], requester: OPERATOR, driver: DRIVER, dispatch_id: "20261219T091502Z-0001",
       model: nil,
       driver_run: nil, run_url: nil, summary_path: nil,
     )
@@ -1159,8 +1183,8 @@ class Dev::Plan::NodePassTest < Minitest::Test
 
     # the marks: one comment, edited; the PR's one write its body, restamped, without a patch pointer
     issues.writes.map(&:first) == [:comment, :edit_comment]
-    issues.start_comment.start_with?("> ⏳ Reworking – on JPDuchesne's machine · dispatch 20261219T091502Z-7f3a\n")
-    issues.comment_bodies == ["> ✅ Built – on JPDuchesne's machine · dispatch 20261219T091502Z-7f3a\n> #{NODE_PR}\n> rebased onto #{BLOCKER_BRANCH} cleanly"]
+    issues.start_comment.start_with?("> ⏳ Reworking – on d3mlabs-buildhost's machine · dispatch 20261219T091502Z-7f3a\n")
+    issues.comment_bodies == ["> ✅ Built – on d3mlabs-buildhost's machine · dispatch 20261219T091502Z-7f3a\n> #{NODE_PR}\n> rebased onto #{BLOCKER_BRANCH} cleanly"]
     pull_requests.writes.size == 1
     rework_body(pull_requests.writes.fetch(0))
     issues.labels(ref("d3mlabs/demo#41")) == []
@@ -1206,7 +1230,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
     fix_loop.include?("rebased onto main — 2 conflicts resolved in the turn before this one (lib/a.rb, test/a_test.rb); the rebase is continued.")
     fix_loop.include?(Dev::Plan::Brief::REWORK_ENDS_RULE)
 
-    issues.comment_bodies == ["> ✅ Built – on JPDuchesne's machine · dispatch 20261219T091502Z-7f3a\n> #{NODE_PR}\n> rebased onto main — 2 conflicts resolved (lib/a.rb, test/a_test.rb)"]
+    issues.comment_bodies == ["> ✅ Built – on d3mlabs-buildhost's machine · dispatch 20261219T091502Z-7f3a\n> #{NODE_PR}\n> rebased onto main — 2 conflicts resolved (lib/a.rb, test/a_test.rb)"]
     result.line == "{{v}} reworked #{NODE_PR} — rebased onto main — 2 conflicts resolved (lib/a.rb, test/a_test.rb); model acme-large-v2, token usage not reported"
   end
 
@@ -1298,7 +1322,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
     log == [:ensure_clean, [:rebase, "main"], :agent, :stage, :continue, :abort]
     agent.calls.size == 1
     issues.writes.map(&:first) == [:comment, :edit_comment, :add_labels]
-    issues.comment_bodies == ["> ❌ Failed – on JPDuchesne's machine · dispatch 20261219T091502Z-7f3a\n> #{refusal.message}\n> worktree: #{path_of}"]
+    issues.comment_bodies == ["> ❌ Failed – on d3mlabs-buildhost's machine · dispatch 20261219T091502Z-7f3a\n> #{refusal.message}\n> worktree: #{path_of}"]
     issues.labels(ref(NODE)) == ["failed"]
     checkout.removed.empty?
     path_of.directory?
@@ -1341,7 +1365,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
     error.equal?(failure)
     log == [:ensure_clean, [:rebase, "main"]]
     agent.calls.empty?
-    issues.comment_bodies.fetch(0).start_with?("> ❌ Failed – on JPDuchesne's machine · dispatch 20261219T091502Z-7f3a\n> #{failure.message}\n")
+    issues.comment_bodies.fetch(0).start_with?("> ❌ Failed – on d3mlabs-buildhost's machine · dispatch 20261219T091502Z-7f3a\n> #{failure.message}\n")
   end
 
   test "a rework's preflight refusal — #{label} — raises before any GitHub write or worktree, under --local and under a job alike" do
@@ -1405,7 +1429,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
 
     # the branch on origin carries the base's file and the agent's, committed as dev
     git(origin, "ls-tree", "--name-only", BRANCH).lines.map(&:strip).sort == %w[.gitignore README.md dev.yml first.txt second.txt]
-    git(origin, "log", "-1", "--format=%an|%s|%b", BRANCH).strip == "dev|dev plan build-node: Second thing|Requested by @JPDuchesne"
+    git(origin, "log", "-1", "--format=%an|%s|%b", BRANCH).strip == "dev|dev plan build-node: Second thing|Requested by @JPDuchesne\nDriver @d3mlabs-buildhost"
 
     # the PR on the base, stamped with the base's sha
     open = pull_requests.writes.fetch(0)
@@ -1448,7 +1472,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
       agent = ScriptedAgent.new(write: { "#{node.number}.txt" => "#{node.number}\n" })
       pass = real_node_pass(pull_requests: pull_requests, agent: agent, clone: clone)
       job = Dev::Plan::NodeJob.new(
-        plan: ref(PLAN), node: node, bases: [], requester: "me", driver: DRIVER, dispatch_id: "20261219T091502Z-000#{node.number}", model: nil,
+        plan: ref(PLAN), node: node, bases: [], requester: OPERATOR, driver: DRIVER, dispatch_id: "20261219T091502Z-000#{node.number}", model: nil,
         driver_run: nil, run_url: nil, summary_path: nil,
       )
       [pass, job, agent, pull_requests]
@@ -1492,7 +1516,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
     git(origin, "log", "--format=%s", BRANCH).lines.map(&:strip) == ["dev plan build-node --rework: Second thing", "take one", "main moved", "one"]
     git(origin, "show", "#{BRANCH}:README.md") == "main moved on, then the node's second take"
     git(origin, "ls-tree", "--name-only", BRANCH).include?("fix.txt")
-    git(origin, "log", "-1", "--format=%an|%b", BRANCH).strip == "dev|Requested by @JPDuchesne"
+    git(origin, "log", "-1", "--format=%an|%b", BRANCH).strip == "dev|Requested by @JPDuchesne\nDriver @d3mlabs-buildhost"
 
     # no PR opened, its body restamped on main's head; the result names the rework; the clone untouched, the worktree gone
     pull_requests.writes.map(&:first) == [:update_body]

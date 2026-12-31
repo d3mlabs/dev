@@ -7,6 +7,7 @@ require_relative "edge"
 require_relative "issue_ref"
 require_relative "node"
 require_relative "plan"
+require_relative "requester"
 
 module Dev
   module Plan
@@ -183,12 +184,38 @@ module Dev
       # @raise [KeyError] for a ref the reach never loaded
       sig { params(ref: IssueRef).returns(T.nilable(DriverIdentity)) }
       def driver_of(ref)
-        node = node(ref)
-        own = DriverIdentity.among(node.assignees)
-        return own if own
+        lineage(ref).each do |node|
+          own = DriverIdentity.among(node.assignees)
+          return own if own
+        end
+        nil
+      end
 
-        parent = node.parent
-        parent && include?(parent) ? driver_of(parent) : nil
+      # The node's requester (plans#139, *three roles on a dispatch*;
+      # dev#1298) — who the PR's `Requested by` line names and whose
+      # review it asks — by one rule: the node's human assignees, its
+      # assignees less its driver and any machine login; else its plan's
+      # the same way, up the ancestors the reach loaded as `driver_of`
+      # walks them; else the sender of the event that ticked the pass,
+      # when it has one; else the driver. Nobody when the lineage names
+      # no human, no sender was given and nothing drives the node.
+      #
+      # @param ref [IssueRef] a loaded node
+      # @param sender [String, nil] the login that sent the event ticking
+      #   this pass (plans#121's ticks); nil for the long driver, and for
+      #   `graph`, which has no pass
+      # @return [Requester, nil] nil when nothing names one
+      # @raise [KeyError] for a ref the reach never loaded
+      sig { params(ref: IssueRef, sender: T.nilable(String)).returns(T.nilable(Requester)) }
+      def requester_of(ref, sender: nil)
+        driver = driver_of(ref)
+        lineage(ref).each do |node|
+          humans = Requester.humans(node.assignees, driver: driver)
+          return Requester.new(logins: humans) unless humans.empty?
+        end
+        return Requester.new(logins: [sender]) if sender
+
+        driver && Requester.new(logins: [driver.login])
       end
 
       # The same reach with one node replaced by another reading of it
@@ -214,6 +241,24 @@ module Dev
       def edges
         shown_set = @shown.to_set
         @shown.flat_map { |ref| node(ref).edges.select { |edge| shown_set.include?(edge.to) } }
+      end
+
+      private
+
+      # The node, then each ancestor the reach loaded, nearest first —
+      # the walk `plan_root_of` makes one step of: one parent at a time,
+      # stopping at the first the reach never loaded.
+      #
+      # @param ref [IssueRef] a loaded node
+      # @return [Array<Node>]
+      # @raise [KeyError] for a ref the reach never loaded
+      sig { params(ref: IssueRef).returns(T::Array[Node]) }
+      def lineage(ref)
+        nodes = [node(ref)]
+        while (parent = nodes.last.parent) && include?(parent)
+          nodes << node(parent)
+        end
+        nodes
       end
     end
   end

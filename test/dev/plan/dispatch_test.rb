@@ -17,7 +17,7 @@ class Dev::Plan::DispatchTest < Minitest::Test
   def node_dispatch(**overrides)
     Dev::Plan::Dispatch.new(
       **{
-        plan: PLAN, node: NODE, bases: ["d3mlabs/dev#1110", "d3mlabs/dev#1111"], requester: "JPDuchesne", driver: DRIVER,
+        plan: PLAN, node: NODE, bases: ["d3mlabs/dev#1110", "d3mlabs/dev#1111"], requester: Dev::Plan::Requester.new(logins: ["JPDuchesne", "pat"]), driver: DRIVER,
         id: "20261219T091502Z-7f3a1b", model: "gpt-6.2", driver_run: "https://github.com/d3mlabs/plans/actions/runs/1", runner: "ai-build"
       }.merge(overrides),
     )
@@ -40,13 +40,13 @@ class Dev::Plan::DispatchTest < Minitest::Test
     error.message.include?("Can't set Dev::Plan::Dispatch.node to nil")
   end
 
-  test "the inputs are every key the stub declares but `rework`, in its order, refs as `owner/repo#n`, bases joined by a comma, the driver as its login beside the requester (plans#139), the optional ones empty when unset" do
+  test "the inputs are every key the stub declares but `rework`, in its order, refs as `owner/repo#n`, bases and the requester's logins joined by a comma (dev#1298), the driver as its login beside the requester (plans#139), the optional ones empty when unset" do
     Expect
     node_dispatch.inputs == {
       "plan" => "d3mlabs/plans#104",
       "node" => "d3mlabs/dev#1078",
       "bases" => "d3mlabs/dev#1110,d3mlabs/dev#1111",
-      "requester" => "JPDuchesne",
+      "requester" => "JPDuchesne,pat",
       "driver" => "d3mlabs-buildhost",
       "id" => "20261219T091502Z-7f3a1b",
       "model" => "gpt-6.2",

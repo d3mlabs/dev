@@ -19,6 +19,7 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
   OTHER_NODE = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 40)
   DRIVER_RUN = "https://github.com/d3mlabs/plans/actions/runs/1"
   DRIVER = Dev::Plan::DriverIdentity.new(login: "d3mlabs-buildhost")
+  REQUESTER = Dev::Plan::Requester.new(logins: ["JPDuchesne"])
   # A tick longer than any wait here that ends on a run moving: what the
   # wait is bounded by when the test is about the run, not the tick.
   TICK = 600
@@ -47,7 +48,7 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
 
   def node_dispatch(id: "20261222T100000Z-aaaa", bases: ["ai/6-base"])
     Dev::Plan::Dispatch.new(
-      plan: PLAN, node: NODE, bases: bases, requester: "JPDuchesne", driver: DRIVER, id: id, model: "acme-mini",
+      plan: PLAN, node: NODE, bases: bases, requester: REQUESTER, driver: DRIVER, id: id, model: "acme-mini",
       driver_run: DRIVER_RUN, runner: "ai-build",
     )
   end
@@ -55,7 +56,7 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
   # A sub-plan's leaf, dispatched for the sub-plan it is a node of (plans#139).
   def sub_plan_leaf_dispatch(id: "20261222T100000Z-bbbb")
     Dev::Plan::Dispatch.new(
-      plan: SUB_PLAN, node: OTHER_NODE, requester: "JPDuchesne", driver: DRIVER, id: id, driver_run: DRIVER_RUN, runner: "ai-build",
+      plan: SUB_PLAN, node: OTHER_NODE, requester: REQUESTER, driver: DRIVER, id: id, driver_run: DRIVER_RUN, runner: "ai-build",
     )
   end
 
@@ -246,7 +247,7 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
   test "a dispatch to a repo without the stub is gh's refusal — the driver should have read runnable? first" do
     When
     executor.dispatch(Dev::Plan::Dispatch.new(
-      plan: PLAN, node: Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/no-stub", number: 1), requester: "JPDuchesne", driver: DRIVER,
+      plan: PLAN, node: Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/no-stub", number: 1), requester: REQUESTER, driver: DRIVER,
       id: "20261222T100000Z-cccc", runner: "ai-build",
     ))
 
@@ -257,7 +258,7 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
   test "a rework dispatch runs the stub like a build with `rework=true` as one more input, named and grouped as the node's run (dev#1339)" do
     Given
     rework = Dev::Plan::Dispatch.new(
-      plan: PLAN, node: NODE, bases: [], requester: "JPDuchesne", driver: DRIVER, id: "20261222T100000Z-dddd", driver_run: DRIVER_RUN,
+      plan: PLAN, node: NODE, bases: [], requester: REQUESTER, driver: DRIVER, id: "20261222T100000Z-dddd", driver_run: DRIVER_RUN,
       runner: "ai-build", rework: true,
     )
 

@@ -6,6 +6,7 @@ require "sorbet-runtime"
 require_relative "dispatch_workflow"
 require_relative "driver_identity"
 require_relative "issue_ref"
+require_relative "requester"
 
 module Dev
   module Plan
@@ -71,8 +72,11 @@ module Dev
       # The node's base refs — its dependencies' PR heads; empty for a root
       # node.
       const :bases, T::Array[String], default: []
-      # Login of the person who asked for the build.
-      const :requester, String
+      # Who the pass is for (dev#1298): the logins the PR's `Requested by`
+      # line names and whose review it asks — derived by the reach's one
+      # rule (`Reach#requester_of`) from the node's human assignees, its
+      # plan's, the ticking event's sender, else the driver.
+      const :requester, Requester
       # The identity the driver drives as (plans#139): what the pass
       # records beside the requester, so a node started by a relay that is
       # not its driver can be seen.
@@ -115,7 +119,8 @@ module Dev
       end
 
       # The dispatch's inputs as `gh workflow run -f` takes them: every key
-      # the stub declares, an optional one empty when unset — except
+      # the stub declares — the bases and the requester's logins each
+      # joined by a comma — an optional one empty when unset, except
       # `rework`, which rides only when set. GitHub refuses a dispatch
       # naming an input the stub does not declare, and an adopter's stub
       # from before the input (dev#1339) declares none: a build dispatch
@@ -130,7 +135,7 @@ module Dev
           DispatchWorkflow::PLAN_INPUT => plan.to_s,
           DispatchWorkflow::NODE_INPUT => node.to_s,
           DispatchWorkflow::BASES_INPUT => bases.join(BASES_SEPARATOR),
-          DispatchWorkflow::REQUESTER_INPUT => requester,
+          DispatchWorkflow::REQUESTER_INPUT => requester.to_s,
           DispatchWorkflow::DRIVER_INPUT => driver.login,
           DispatchWorkflow::ID_INPUT => id,
           DispatchWorkflow::MODEL_INPUT => model.to_s,

@@ -68,7 +68,7 @@ on:
         type: string
         default: ""
       requester:
-        description: "login of the person who asked for the build (attribution on the PR and the node's start comment)"
+        description: "the logins the build is for, comma-separated — the node's human assignees, else its plan's, else the event's sender, else the driver — requested as reviewers on the PR (a machine user never) and named on the node's start comment"
         required: true
         type: string
       driver:

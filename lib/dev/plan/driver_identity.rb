@@ -98,6 +98,17 @@ module Dev
           login = assignees.include?(BUILD_USER_LOGIN) ? BUILD_USER_LOGIN : assignees.first
           login && new(login: login)
         end
+
+        # Whether a login is a machine's — the org's build user or a bot's
+        # — as against a person's: what a node's requester is derived
+        # apart from, and what is never asked for a review (dev#1298).
+        #
+        # @param login [String] a GitHub login
+        # @return [Boolean]
+        sig { params(login: String).returns(T::Boolean) }
+        def machine?(login)
+          login == BUILD_USER_LOGIN || login.end_with?(BOT_SUFFIX)
+        end
       end
 
       # @return [String] the GitHub login

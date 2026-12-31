@@ -75,7 +75,8 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
 
   def dispatch(node: "demo#7", plan: "demo#1", bases: [], model: nil, title: nil, rework: false)
     Dev::Plan::Dispatch.new(
-      plan: ref(plan), node: ref(node), bases: bases, requester: "operator", driver: Dev::Plan::DriverIdentity.new(login: "operator"),
+      plan: ref(plan), node: ref(node), bases: bases, requester: Dev::Plan::Requester.new(logins: ["operator"]),
+      driver: Dev::Plan::DriverIdentity.new(login: "operator"),
       id: Dev::Plan::Dispatch.mint_id, model: model, runner: "local", title: title, rework: rework,
     )
   end

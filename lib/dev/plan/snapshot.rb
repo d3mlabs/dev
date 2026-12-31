@@ -8,6 +8,7 @@ require_relative "driver_identity"
 require_relative "issue_ref"
 require_relative "node"
 require_relative "reach"
+require_relative "requester"
 require_relative "run"
 require_relative "state"
 require_relative "topology"
@@ -54,18 +55,26 @@ module Dev
         sig { returns(T.nilable(DriverIdentity)) }
         attr_reader :driver
 
+        # @return [Requester, nil] who a pass of the node would be for —
+        #   its human assignees, else its plan's, else its driver
+        #   (dev#1298) — nil when nothing names one
+        sig { returns(T.nilable(Requester)) }
+        attr_reader :requester
+
         sig do
           params(
             node: Node, derived: Derivation::Derived, depth: Integer, run: T.nilable(Run), external: T::Boolean, driver: T.nilable(DriverIdentity),
+            requester: T.nilable(Requester),
           ).void
         end
-        def initialize(node:, derived:, depth:, run:, external:, driver:)
+        def initialize(node:, derived:, depth:, run:, external:, driver:, requester:)
           @node = node
           @derived = derived
           @depth = depth
           @run = run
           @external = external
           @driver = driver
+          @requester = requester
         end
 
         sig { returns(State) }
@@ -94,6 +103,7 @@ module Dev
             "run" => run&.url,
             "assignees" => node.assignees,
             "driver" => driver&.login,
+            "requester" => requester&.logins,
           }
         end
       end
@@ -133,7 +143,7 @@ module Dev
           topology.order.map do |ref|
             Row.new(
               node: reach.node(ref), derived: derived.fetch(ref), depth: topology.depth(ref), run: runs[ref],
-              external: reach.external?(ref), driver: reach.driver_of(ref),
+              external: reach.external?(ref), driver: reach.driver_of(ref), requester: reach.requester_of(ref),
             )
           end,
           T::Array[Row],

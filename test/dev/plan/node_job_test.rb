@@ -10,28 +10,29 @@ class Dev::Plan::NodeJobTest < Minitest::Test
   PLAN = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 104)
   NODE = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/dev", number: 1075)
   DRIVER = Dev::Plan::DriverIdentity.new(login: "me")
+  OPERATOR = Dev::Plan::Requester.new(logins: ["me"])
 
   def job_env(**overrides)
     {
       "GITHUB_ACTIONS" => "true", "GITHUB_SERVER_URL" => "https://github.com", "GITHUB_REPOSITORY" => "d3mlabs/dev",
       "GITHUB_RUN_ID" => "50431127744", "GITHUB_JOB" => "build-node", "GITHUB_STEP_SUMMARY" => "/tmp/summary.md",
-      "DEV_PLAN_BASES" => "ai/1071-a, ai/1072-b", "DEV_PLAN_REQUESTER" => "JPDuchesne", "DEV_PLAN_DISPATCH_DRIVER" => "d3mlabs-buildhost",
+      "DEV_PLAN_BASES" => "ai/1071-a, ai/1072-b", "DEV_PLAN_REQUESTER" => "JPDuchesne, pat", "DEV_PLAN_DISPATCH_DRIVER" => "d3mlabs-buildhost",
       "DEV_PLAN_DISPATCH_ID" => "20261219T091502Z-7f3a", "DEV_PLAN_MODEL" => "acme-mini",
       "DEV_PLAN_DRIVER_RUN" => "https://github.com/d3mlabs/plans/actions/runs/50431090212",
     }.merge(overrides)
   end
 
   def local_job(**overrides)
-    Dev::Plan::NodeJob.local(**{ plan: PLAN, node: NODE, requester: "me", driver: DRIVER, driver_ref: "1075" }.merge(overrides))
+    Dev::Plan::NodeJob.local(**{ plan: PLAN, node: NODE, requester: OPERATOR, driver: DRIVER, driver_ref: "1075" }.merge(overrides))
   end
 
-  test "from_environment reads the dispatch inputs under their DEV_PLAN_* names — the driver's identity among them (plans#139) — and the run from GitHub's variables" do
+  test "from_environment reads the dispatch inputs under their DEV_PLAN_* names — the driver's identity among them (plans#139), the requester's logins comma-joined (dev#1298) — and the run from GitHub's variables" do
     When
     job = Dev::Plan::NodeJob.from_environment(plan: PLAN, node: NODE, env: job_env)
 
     Then
     job.bases == ["ai/1071-a", "ai/1072-b"]
-    job.requester == "JPDuchesne"
+    job.requester == Dev::Plan::Requester.new(logins: ["JPDuchesne", "pat"])
     job.driver == Dev::Plan::DriverIdentity.new(login: "d3mlabs-buildhost")
     job.dispatch_id == "20261219T091502Z-7f3a"
     job.model == "acme-mini"
@@ -101,7 +102,7 @@ class Dev::Plan::NodeJobTest < Minitest::Test
 
     Then
     job.local?
-    job.requester == "me"
+    job.requester == OPERATOR
     job.driver == DRIVER
     job.dispatch_id == "20261219T091502Z-0001"
     job.bases.nil?

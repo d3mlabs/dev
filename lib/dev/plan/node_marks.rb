@@ -75,10 +75,12 @@ module Dev
 
       # The start comment: this run and its dispatch id; the driver's
       # command, the plan as a link and the driver's run — or, for a laptop
-      # driver, whose machine it ran on; the requester, and the identity
-      # the driver drove as (plans#139) — a node started by a relay that
-      # is not its driver reads off this line — both in backticks:
-      # attribution, no mention. A rework pass starts as ⏳ Reworking.
+      # driver, whose machine it ran on, the driver's; the requester —
+      # every login, as the PR's `Requested by` names them (dev#1298) —
+      # and the identity the driver drove as (plans#139) — a node started
+      # by a relay that is not its driver reads off this line — all in
+      # backticks: attribution, no mention. A rework pass starts as ⏳
+      # Reworking.
       #
       # @return [String]
       sig { returns(String) }
@@ -86,7 +88,7 @@ module Dev
         blockquote([
           headline(@job.rework ? REWORKING : BUILDING),
           "🎮 Driven by `#{@job.driver_command}` #{driven_from}",
-          "🗣️ Requested by `@#{@job.requester}`",
+          "🗣️ Requested by #{@job.requester.backticked}",
           "🪪 Driver `@#{@job.driver}`",
         ])
       end
@@ -173,7 +175,7 @@ module Dev
         lines = [
           "Implements #{issue_url(@node.ref)}.",
           "",
-          "Requested by @#{@job.requester}.",
+          "Requested by #{@job.requester.mention}.",
           "",
           *patch_lines,
           "Closes #{@node.ref}",
@@ -214,21 +216,31 @@ module Dev
         "#{mark} – #{run_or_machine} · dispatch #{@job.dispatch_id}"
       end
 
-      # @return [String] this run as a link, or the requester's machine
+      # @return [String] this run as a link, or the machine the pass ran
+      #   on — the driver's, the identity this machine drives as
       sig { returns(String) }
       def run_or_machine
         url = @job.run_url
-        url ? format(RUN_LINK, url: url) : "on #{@job.requester}'s machine"
+        url ? format(RUN_LINK, url: url) : on_machine
       end
 
       # @return [String] the plan as a link and the driver's run, or the
-      #   requester's machine for a laptop driver
+      #   driver's machine for a laptop driver
       sig { returns(String) }
       def driven_from
         url = @job.driver_run
-        return "on #{@job.requester}'s machine" if url.nil?
+        return on_machine if url.nil?
 
         "on [`#{@job.plan}`](#{issue_url(@job.plan)}) – #{format(RUN_LINK, url: url)}"
+      end
+
+      # Whose machine a pass with no run ran on: the driver's — the
+      # requester may be a human who ran nothing (dev#1298).
+      #
+      # @return [String]
+      sig { returns(String) }
+      def on_machine
+        "on #{@job.driver}'s machine"
       end
 
       sig { params(ref: IssueRef).returns(String) }

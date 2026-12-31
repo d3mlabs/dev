@@ -49,6 +49,7 @@ require_relative "provenance"
 require_relative "pull_request"
 require_relative "reach_mirror"
 require_relative "read_meter"
+require_relative "requester"
 require_relative "resumable_mark"
 require_relative "rework_ledger"
 require_relative "rework_rule"
@@ -1080,14 +1081,16 @@ module Dev
       # checkout's repo (NodePass, dev#1143): the brief from the node's
       # body, its blockers' Provides and PR diffs, the parent's TL;DR and
       # Key decisions, its siblings' titles and the base refs; the result
-      # a PR on `ai/<n>-…` with the requester as reviewer, or the node
+      # a PR on `ai/<n>-…` with the requester's humans as reviewers
+      # (dev#1298: a machine user is never asked), or the node
       # closed as completed under the agent's `Complete:` reason
       # (dev#1244), the worktree removed; a pass that leaves neither
       # fails, and a failed pass keeps the worktree and names it in its
       # mark. Inside the plan workflow's job the dispatch inputs are read
       # from the environment the stub set (`DEV_PLAN_*`) — the identity the
       # driver drove as among them, recorded in the mark beside the
-      # requester (plans#139); `local` runs the same pass for the operator,
+      # requester the driver derived (plans#139); `local` runs the same
+      # pass for the operator,
       # who is then the requester and drives as this machine's identity
       # (`plan.driver`, else the token's login), with the bases read off
       # the blockers' open PRs and the node as typed on the start
@@ -1125,7 +1128,8 @@ module Dev
             # The identity before the requester: a token with no login fails naming the setting, not on the bare read.
             identity = driver_identity(@ui)
             NodeJob.local(
-              plan: plan_ref, node: node_ref, requester: viewer_login(@ui), driver: identity, driver_ref: node, model: model, rework: rework,
+              plan: plan_ref, node: node_ref, requester: Requester.new(logins: [viewer_login(@ui)]), driver: identity,
+              driver_ref: node, model: model, rework: rework,
             )
           else
             NodeJob.from_environment(plan: plan_ref, node: node_ref, model: model, rework: rework, env: environment)
@@ -1157,14 +1161,16 @@ module Dev
       # mark made by hand on GitHub reaches the stream within it
       # (dev#1178); a driver
       # of the ref already running on GitHub is a refusal naming its run.
-      # In a job, the requester is the dispatch's and the run is this
-      # one's. The driver drives as one identity (plans#139,
+      # In a job, the run is this one's and the dispatch's `requester`
+      # input, when set, is the ticking event's sender — one fallback of
+      # each node's requester (dev#1298), which the driver derives per
+      # node from its human assignees, else its plan's, else that sender,
+      # else itself. The driver drives as one identity (plans#139,
       # DriverIdentity): this machine's `plan.driver`, else the token's
-      # login — read once, the same read that names a laptop's requester
-      # — and every dispatch carries it beside the requester; a job whose
-      # App token has no login and no setting is refused before anything
-      # is lifted. `json` is the plumbing form: the NDJSON stream alone on
-      # `out`, the verb's own lines on `err`.
+      # login — read once — and every dispatch carries it beside the
+      # requester; a job whose App token has no login and no setting is
+      # refused before anything is lifted. `json` is the plumbing form:
+      # the NDJSON stream alone on `out`, the verb's own lines on `err`.
       #
       # Under `watch` — on a laptop, not in a job, not `dry` — the driver
       # is a process of its own (dev#1213): `dev plan drive
@@ -1204,7 +1210,6 @@ module Dev
       # @raise [UsageError] a malformed ref
       # @raise [Dev::Settings::MissingSettingError] no pool configured to dispatch to
       # @raise [Dev::Settings::InvalidSettingError] a `plan.watch_tick` that is not a positive count of seconds
-      # @raise [DriverJob::IncompleteDispatchError] a job the stub set up without a requester
       # @raise [DriverIdentity::NotAssignableError] no identity to drive as: `plan.driver` unset under an App or bot token
       # @raise [ChecksFailedError] the validity rules found a failure
       # @raise [DriverRunningError] a driver of the ref is running on GitHub
@@ -1239,15 +1244,13 @@ module Dev
           graph = check_before_build(issue, listener, ui)
           executor = @executor_factory.call(false, nil, err, ui, nil)
           refuse_running_driver(graph, executor, ui) if !dry && !driver.hosted?
-          # Who drives is settled before anything is lifted — a refusal leaves the marks as they were — and before
-          # who asked: a token with no login fails the identity with the setting to fix, not the requester's bare read.
+          # Who drives is settled before anything is lifted — a refusal leaves the marks as they were.
           identity = driver_identity(ui)
-          requester = driver.requester || viewer_login(ui)
           lift_marks(issue, ui, dry:)
           orchestrator = Orchestrator.new(
-            graph_reader: @graph_reader, executor: executor, listener: listener, requester: requester, driver: identity,
+            graph_reader: @graph_reader, executor: executor, listener: listener, driver: identity,
             runner: runner, watch_tick: watch_tick, reach: reach, model: model, dry: dry,
-            driver_run: driver.run_url, meter: @meter, sleeper: @sleeper, tick_lock: tick_lock(ui),
+            driver_run: driver.run_url, meter: @meter, sleeper: @sleeper, tick_lock: tick_lock(ui), sender: driver.sender,
           )
           note_departures(orchestrator, issue, ui) if reach
           orchestrator.run(issue, watch: !dry && watch)
@@ -1322,7 +1325,6 @@ module Dev
       # @raise [Dev::Settings::InvalidSettingError] a `plan.jobs` that is not a positive count, or a
       #   `plan.watch_tick` that is not a positive count of seconds
       # @raise [ProjectPolicy::MalformedPolicyError] a local driver over a dev.yml whose `plan:` block it cannot read
-      # @raise [DriverJob::IncompleteDispatchError] a job the stub set up without a requester
       # @raise [DriverIdentity::NotAssignableError] no identity to drive as: `plan.driver` unset under an App or bot token
       # @raise [ChecksFailedError] the validity rules found a failure, and the driver is not paused
       # @raise [HoldError] the hold did not lift
@@ -1347,12 +1349,12 @@ module Dev
         watch_tick = @settings.plan_watch_tick
         cap = jobs_cap(jobs)
         runner = dispatched ? @settings.plan_runner : LOCAL_RUNNER
-        # Who drives is settled before the record is written and before who asked: a token with no login fails the
-        # identity with the setting to fix, not the requester's bare read (plans#139).
+        # Who drives is settled before the record is written: a token with no login fails the identity with the
+        # setting to fix (plans#139).
         identity = driver_identity(@ui)
-        # The requester is one of the record's facts (dev#1338): the rework rule names whose commits are its own.
-        requester = driver.requester || viewer_login(@ui)
-        rework_rule = dispatched ? nil : ReworkRule.new(cap: ProjectPolicy.load(@project_root).rework_cap, identity: requester)
+        # The identity is one of the record's facts (dev#1338): the rework rule names whose commits are its own —
+        # the driver's, as its passes' `Driver` trailer names it (dev#1298).
+        rework_rule = dispatched ? nil : ReworkRule.new(cap: ProjectPolicy.load(@project_root).rework_cap, identity: identity.login)
         sweep_records
         facts = BuildRecord::Driver.new(
           ref: issue, pid: Process.pid, command: build_command(issue, local: !dispatched, reach:, dry:, jobs:, model:, paused:),
@@ -1378,7 +1380,7 @@ module Dev
           # The opener lifts nothing: a held plan opens held, for the operator to resume by key or by verb.
           lift_marks(issue, @ui, dry:) unless paused
           orchestrator = Orchestrator.new(
-            graph_reader: @graph_reader, executor: executor, listener: listener, requester: requester, driver: identity,
+            graph_reader: @graph_reader, executor: executor, listener: listener, driver: identity,
             runner: runner, watch_tick: watch_tick, reach: reach, model: model,
             dry: dry, driver_run: driver.run_url, paused: -> { written.paused? }, attended: attended, meter: @meter,
             refresh: pass_refresh(dry), sleeper: @sleeper, wake: -> { written.woken_at },
@@ -1787,8 +1789,8 @@ module Dev
       end
 
       # The token's login, read from GitHub once per process under a spinner
-      # — the one read that names a laptop driver's requester and, under
-      # no `plan.driver`, the identity it drives as.
+      # — the one read that names a `build-node --local` pass's requester
+      # and, under no `plan.driver`, the identity this machine drives as.
       #
       # @param ui [Dev::Ui]
       # @return [String]

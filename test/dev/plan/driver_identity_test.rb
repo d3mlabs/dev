@@ -109,4 +109,20 @@ class Dev::Plan::DriverIdentityTest < Minitest::Test
     Then
     raises Dev::Plan::DriverIdentity::NotAssignableError
   end
+
+  # dev#1298: a machine login — the build user, any `[bot]` — is never a
+  # requester's human and never asked for review.
+  test "#{login.inspect} is #{machine ? "a machine's" : "a human's"} login" do
+    Expect
+    Dev::Plan::DriverIdentity.machine?(login) == machine
+
+    Where
+    login                                         | machine
+    "JPDuchesne"                                  | false
+    "d3mlabs-buildhost"                           | true
+    Dev::Plan::DriverIdentity::BUILD_USER_LOGIN   | true
+    "ai-flow-d3m[bot]"                            | true
+    "github-actions[bot]"                         | true
+    "bot"                                         | false
+  end
 end

@@ -42,6 +42,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
   # assignee — the driver every node inherits (plans#139, dev#1295).
   DRIVER = Dev::Plan::DriverIdentity.new(login: "d3mlabs-buildhost")
   DRIVEN = [DRIVER.login].freeze
+  Requester = Dev::Plan::Requester
 
   # A plan of two nodes in one repo, the second waiting on the first.
   def linear_store
@@ -97,7 +98,6 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
       graph_reader: Dev::Plan::GraphReader.new(store: store),
       executor: executor,
       listener: ->(event) { events << event },
-      requester: "operator",
       driver: DRIVER,
       runner: "local",
       **{ watch_tick: TICK }.merge(options),
@@ -1291,11 +1291,40 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     When
     orchestrator.reconcile(ref("plans#95"))
 
-    Then
+    Then "a tree with no human assignee and no sender is requested by the driver itself"
     executor.dispatches.size == 2
     executor.dispatches.all? { |dispatch| dispatch.model == "opus" && dispatch.driver_run == "https://github.com/d3mlabs/plans/actions/runs/7" }
-    executor.dispatches.all? { |dispatch| dispatch.requester == "operator" && dispatch.driver == DRIVER && dispatch.runner == "local" }
+    executor.dispatches.all? { |dispatch| dispatch.requester == Requester.new(logins: DRIVEN) && dispatch.driver == DRIVER && dispatch.runner == "local" }
     executor.dispatches.all? { |dispatch| dispatch.inputs.fetch("driver") == "d3mlabs-buildhost" }
+  end
+
+  # dev#1298, plans#139's *three roles on a dispatch*: the requester is the
+  # node's human assignees, else its plan's, else the ticking event's
+  # sender, else the driver — derived per node from the reach; a machine
+  # login is never one of the humans.
+  test "a dispatch's requester is #{label}" do
+    Given
+    executor = FakePlanExecutor.new
+    store = FakePlanStore.new
+      .add("plans#1", title: "Plan", assignees: plan_assignees)
+      .add("dev#10", title: "Base", parent: "plans#1", assignees: node_assignees)
+    orchestrator, _events = build(store, executor, sender: sender)
+
+    When
+    orchestrator.reconcile(ref("plans#1"))
+
+    Then
+    executor.dispatches.map { |dispatch| [dispatch.node, dispatch.requester] } == [[ref("dev#10"), Requester.new(logins: requester)]]
+
+    Where
+    label                                                                                     | plan_assignees              | node_assignees                     | sender             | requester
+    "the node's human assignees, the driver set aside"                                        | DRIVEN                      | ["d3mlabs-buildhost", "pat", "al"] | "sam"              | ["pat", "al"]
+    "the node's humans over its plan's"                                                       | ["d3mlabs-buildhost", "jp"] | ["d3mlabs-buildhost", "pat"]       | "sam"              | ["pat"]
+    "its plan's human assignees when the node names none"                                     | ["d3mlabs-buildhost", "jp"] | []                                 | "sam"              | ["jp"]
+    "its plan's humans when the node's is the driver alone"                                   | ["jp", "d3mlabs-buildhost"] | ["d3mlabs-buildhost"]              | "sam"              | ["jp"]
+    "the ticking event's sender when no human is assigned"                                    | DRIVEN                      | []                                 | "sam"              | ["sam"]
+    "the sender as sent, a bot's login included — its review is what `build-node` never asks" | DRIVEN                      | []                                 | "ai-flow-d3m[bot]" | ["ai-flow-d3m[bot]"]
+    "the driver when there is no human and no sender"                                         | DRIVEN                      | ["d3mlabs-buildhost"]              | nil                | ["d3mlabs-buildhost"]
   end
 
   test "the stream is NDJSON: every event one line, each carrying the schema and its kind" do
@@ -1408,7 +1437,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     events = []
     orchestrator = Dev::Plan::Orchestrator.new(
       graph_reader: Dev::Plan::GraphReader.new(store: store), executor: executor, listener: ->(event) { events << event },
-      requester: "operator", driver: DRIVER, runner: "local", watch_tick: TICK, refresh: ->(reach) { refreshed << [reach, events.size] },
+      driver: DRIVER, runner: "local", watch_tick: TICK, refresh: ->(reach) { refreshed << [reach, events.size] },
     )
     bare, bare_events = build(linear_store, FakePlanExecutor.new)
 
@@ -1691,9 +1720,9 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
   # is 💥/❌ derives `rework` and is dispatched as a `ready` one is, its
   # pass the `--rework` one, counted on the PR before it dispatches;
   # the cap spent is said on the PR once and the node stays built; a
-  # hand's commit on the branch leaves it theirs.
-  RULE = Dev::Plan::ReworkRule.new(cap: 2, identity: "operator")
-  OWN_PASS = Dev::Plan::HeadCommit.new(author: "operator", pass: true)
+  # hand's commit on the branch leaves it theirs. The rule's identity is
+  # the driver's login, what a pass's `Driver` trailer names (dev#1298).
+  OWN_PASS = Dev::Plan::HeadCommit.new(author: DRIVER.login, pass: true)
   RED_URL = "https://github.com/d3mlabs/dev/pull/110"
 
   # dev#10's ❌ PR with the rework facts the store reads: the head commit and the count.
@@ -1713,7 +1742,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
 
   # The orchestrator options a local driver hands: the rule, and a ledger over the issues given.
   def ruled(issues, cap: 2)
-    { rework_rule: Dev::Plan::ReworkRule.new(cap: cap, identity: "operator"), rework_ledger: Dev::Plan::ReworkLedger.new(issues: issues) }
+    { rework_rule: Dev::Plan::ReworkRule.new(cap: cap, identity: DRIVER.login), rework_ledger: Dev::Plan::ReworkLedger.new(issues: issues) }
   end
 
   test "under the rule, a built node whose PR is ❌ and the driver's derives rework and is dispatched as one — the count written on the PR before the dispatch, #{label}" do
@@ -1730,7 +1759,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     pass.state(ref("dev#10")) == State::Rework
     states(events, "dev#10").values_at("state", "glyph", "reason", "rework") ==
       ["rework", "🔁", "rework #{(passes || 0) + 1} of 2 — PR ❌ red", { "outcome" => "due", "passes" => passes || 0, "cap" => 2, "author" => nil }]
-    executor.dispatches.map { |dispatch| [dispatch.node, dispatch.rework, dispatch.requester] } == [[ref("dev#10"), true, "operator"]]
+    executor.dispatches.map { |dispatch| [dispatch.node, dispatch.rework, dispatch.requester] } == [[ref("dev#10"), true, Requester.new(logins: DRIVEN)]]
     count = Dev::Plan::ReworkCount.find(issues.comments(pull_request.ref))
     count.passes == (passes || 0) + 1
     !count.spent?
@@ -1804,10 +1833,11 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     issues.writes.empty?
 
     Where
-    label                        | head_commit                                                 | author
-    "a hand's"                   | Dev::Plan::HeadCommit.new(author: "pathand", pass: false)   | "pathand"
-    "the requester's own hand"   | Dev::Plan::HeadCommit.new(author: "operator", pass: false)  | "operator"
-    "another driver's pass"      | Dev::Plan::HeadCommit.new(author: "other", pass: true)      | "other"
+    label                             | head_commit                                                  | author
+    "a hand's"                        | Dev::Plan::HeadCommit.new(author: "pathand", pass: false)    | "pathand"
+    "the requester's own hand"        | Dev::Plan::HeadCommit.new(author: "pat", pass: false)        | "pat"
+    "a hand under the driver's login" | Dev::Plan::HeadCommit.new(author: DRIVER.login, pass: false) | "d3mlabs-buildhost"
+    "another driver's pass"           | Dev::Plan::HeadCommit.new(author: "other", pass: true)       | "other"
   end
 
   test "a hand's request (dev#1334) on a built node whose cap is spent dispatches one more rework pass, counted past the cap" do
