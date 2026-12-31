@@ -9,6 +9,7 @@ require_relative "build_stamp"
 require_relative "completion"
 require_relative "derivation"
 require_relative "github_pull_requests"
+require_relative "head_commit"
 require_relative "graph_reader"
 require_relative "issues"
 require_relative "node"
@@ -419,7 +420,7 @@ module Dev
         worktree.stage_changes
         patch = withhold_workflows(job, worktree)
         @ui.spin("Pushing #{node.branch} back under #{detail.html_url}") do
-          worktree.commit("#{format(REWORK_COMMIT_SUBJECT, title: node.title)}\n\nRequested by @#{job.requester}") if worktree.staged?
+          worktree.commit("#{format(REWORK_COMMIT_SUBJECT, title: node.title)}\n\n#{HeadCommit.trailer(job.requester)}") if worktree.staged?
           worktree.push(lease: worktree.base.sha)
           @pull_requests.update_body(node.repo, detail.number, body: marks.pull_request_body(stamp, patch_comment_url: patch && comment.url))
         end
@@ -616,7 +617,7 @@ module Dev
       def publish(job, node, marks, worktree, stamp, comment, patch)
         # A pass whose every change was withheld still commits, empty: the
         # PR is what carries the label and the patch's claim on the node.
-        worktree.commit("#{format(COMMIT_SUBJECT, title: node.title)}\n\nRequested by @#{job.requester}", allow_empty: !patch.nil?)
+        worktree.commit("#{format(COMMIT_SUBJECT, title: node.title)}\n\n#{HeadCommit.trailer(job.requester)}", allow_empty: !patch.nil?)
         worktree.push
         body = marks.pull_request_body(stamp, patch_comment_url: patch && comment.url)
         existing = @pull_requests.find_open(node.repo, head: node.branch)

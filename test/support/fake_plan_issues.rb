@@ -62,8 +62,12 @@ class FakePlanIssues < Dev::Plan::Issues
 
   # A comment as posted before the test (a previous pass's ⏳), its id
   # growing GitHub-wide.
+  #
+  # @return [Dev::Plan::Issues::Comment] the comment as seeded
   def seed_comment(ref, body)
-    @comments[ref.to_s] << new_comment(ref, body)
+    comment = new_comment(ref, body)
+    @comments[ref.to_s] << comment
+    comment
   end
 
   # Make every placement write fail, as gh does for an issue the token cannot write.

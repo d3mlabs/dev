@@ -2,7 +2,9 @@
 # frozen_string_literal: true
 
 require "dev/value_equality"
+require_relative "head_commit"
 require_relative "issue_ref"
+require_relative "rework_count"
 
 module Dev
   module Plan
@@ -23,6 +25,14 @@ module Dev
     # pass's comment for `dev plan apply-workflows`. Until an operator
     # pushes it the PR is incomplete: no base, whatever GitHub says of its
     # head.
+    #
+    # A 💥 or ❌ PR carries two more facts the `rework` derivation reads
+    # (dev#1338): the last commit on its branch (`head_commit` — whose it
+    # is, and whether a pass made it: a hand's commit takes the PR from
+    # the driver) and the rework passes the driver spent on it (`rework`,
+    # the count comment as read). The store reads both with such a PR
+    # alone; on any other they are nil, and so they are on a PR read by
+    # a dev before them.
     class PullRequest
       extend T::Sig
       include Dev::ValueEquality::Derived
@@ -157,6 +167,16 @@ module Dev
       sig { returns(T.nilable(String)) }
       attr_reader :patch_comment
 
+      # @return [HeadCommit, nil] the last commit on the branch — whose,
+      #   and whether a pass made it; nil when not read
+      sig { returns(T.nilable(HeadCommit)) }
+      attr_reader :head_commit
+
+      # @return [ReworkCount, nil] the rework passes spent on the PR, as
+      #   its count comment says; nil without one, or when not read
+      sig { returns(T.nilable(ReworkCount)) }
+      attr_reader :rework
+
       # @param url [String]
       # @param ref [IssueRef] the PR's `owner/repo#n`
       # @param head [String] the head branch
@@ -166,13 +186,15 @@ module Dev
       # @param checks [Checks] the check rollup on the head commit
       # @param labels [Array<String>] the PR's label names
       # @param patch_comment [String, nil] the comment the body points at for the workflow patch
+      # @param head_commit [HeadCommit, nil] the last commit on the branch, read with a 💥/❌ PR
+      # @param rework [ReworkCount, nil] the count comment, read with a 💥/❌ PR
       sig do
         params(
           url: String, ref: IssueRef, head: String, title: String, merged: T::Boolean, mergeable: Mergeability, checks: Checks,
-          labels: T::Array[String], patch_comment: T.nilable(String),
+          labels: T::Array[String], patch_comment: T.nilable(String), head_commit: T.nilable(HeadCommit), rework: T.nilable(ReworkCount),
         ).void
       end
-      def initialize(url:, ref:, head:, title:, merged:, mergeable:, checks:, labels:, patch_comment: nil)
+      def initialize(url:, ref:, head:, title:, merged:, mergeable:, checks:, labels:, patch_comment: nil, head_commit: nil, rework: nil)
         @url = url
         @ref = ref
         @head = head
@@ -182,6 +204,8 @@ module Dev
         @checks = checks
         @labels = labels
         @patch_comment = patch_comment
+        @head_commit = head_commit
+        @rework = rework
       end
 
       class << self
@@ -207,8 +231,33 @@ module Dev
             # A record a dev before dev#1181 wrote has neither key: no patch.
             labels: hash.fetch("workflows_patch", false) ? [WORKFLOWS_PATCH_LABEL] : [],
             patch_comment: hash["patch_comment"]&.to_s,
+            # A record a dev before dev#1338 wrote has neither key: not read.
+            head_commit: hash["head_commit"].nil? ? nil : HeadCommit.from_h(hash.fetch("head_commit")),
+            rework: hash["rework"].nil? ? nil : ReworkCount.from_h(hash.fetch("rework")),
           )
         end
+      end
+
+      # The passes spent on the PR: none without a count comment.
+      #
+      # @return [Integer]
+      sig { returns(Integer) }
+      def rework_passes
+        @rework&.passes || 0
+      end
+
+      # The same PR with the facts the `rework` derivation reads — what
+      # the store adds once it has read them for a 💥/❌ PR.
+      #
+      # @param head_commit [HeadCommit] the last commit on the branch
+      # @param rework [ReworkCount, nil] the count comment, if one
+      # @return [PullRequest]
+      sig { params(head_commit: HeadCommit, rework: T.nilable(ReworkCount)).returns(PullRequest) }
+      def with_rework_facts(head_commit:, rework:)
+        PullRequest.new(
+          url: @url, ref: @ref, head: @head, title: @title, merged: @merged, mergeable: @mergeable, checks: @checks, labels: @labels,
+          patch_comment: @patch_comment, head_commit: head_commit, rework: rework,
+        )
       end
 
       sig { returns(T::Boolean) }
@@ -281,7 +330,8 @@ module Dev
       # (dev#1180): its coordinate, page, head and title, the facts GitHub
       # read (mergeability, checks, whether a workflow patch waits), and
       # the standing they make with its glyph — so a surface prints what
-      # it is handed and keeps no table of its own.
+      # it is handed and keeps no table of its own — and the rework facts
+      # (dev#1338), null on a PR they were not read for.
       #
       # @return [Hash] JSON-ready
       sig { returns(T::Hash[String, T.untyped]) }
@@ -297,6 +347,8 @@ module Dev
           "patch_comment" => @patch_comment,
           "standing" => standing.serialize,
           "glyph" => standing.glyph,
+          "head_commit" => @head_commit&.to_h,
+          "rework" => @rework&.to_h,
         }
       end
 
@@ -312,7 +364,7 @@ module Dev
 
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [url, ref, head, title, @merged, mergeable, checks, labels, patch_comment]
+        [url, ref, head, title, @merged, mergeable, checks, labels, patch_comment, head_commit, rework]
       end
 
       private

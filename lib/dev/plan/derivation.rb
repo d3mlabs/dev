@@ -6,6 +6,7 @@ require_relative "closure"
 require_relative "issue_ref"
 require_relative "node"
 require_relative "reach"
+require_relative "rework_rule"
 require_relative "run"
 require_relative "state"
 
@@ -18,7 +19,12 @@ module Dev
     #
     # A leaf's state, first rule that holds: closed as completed or PR
     # merged → done; closed as not planned → no changes; an open PR →
-    # built; a run in progress / queued → running / queued; the `held`
+    # built — or, under a rework rule (dev#1338), `rework` when the PR
+    # is 💥 or ❌, nothing holds or fails the node, the last commit on
+    # its branch is the driver's own and the passes spent are under the
+    # cap: the driver's next pass reworks it; the cap spent, or a commit
+    # by anyone else, leaves it `built` with the verdict as its reason
+    # (*cap spent*, *taken by*) — then a run in progress / queued → running / queued; the `held`
     # label on it or its plan's root → held; the `failed` label on it
     # (plans#133, *the failure is a mark on the node*) or a run that
     # failed without exiting / exited busy → failed / busy; a run that
@@ -40,10 +46,12 @@ module Dev
     # does; a `built` one only through a PR that is a base — mergeable,
     # checks green, no workflow patch awaiting its push (dev#1181) — and
     # a built sub-plan through every node's. A built node whose PR
-    # conflicts, is red or carries `workflows-patch` stays `built`: the
-    # PR is the dependent's wait, named in its reason, never a state of
-    # the node. A PR merged with the label still on is `done` with a
-    # caveat on its row: the patch never reached the tree.
+    # conflicts, is red or carries `workflows-patch` is no base: the PR
+    # is the dependent's wait, named in its reason; the node stays
+    # `built`, or reads `rework` under a rule that has the driver rework
+    # it (dev#1338) — either way no state of the PR's. A PR merged with
+    # the label still on is `done` with a caveat on its row: the patch
+    # never reached the tree.
     class Derivation
       extend T::Sig
 
@@ -102,17 +110,29 @@ module Dev
         sig { returns(T.nilable(String)) }
         attr_reader :caveat
 
-        sig { params(state: State, hold: T.nilable(String), waits_on: T::Array[Wait], caveat: T.nilable(String)).void }
-        def initialize(state:, hold: nil, waits_on: [], caveat: nil)
+        # @return [ReworkRule::Verdict, nil] the rework rule's verdict on
+        #   a built node's 💥/❌ PR (dev#1338): due — the node is `rework`
+        #   — or why it stays `built`; nil for any other node
+        sig { returns(T.nilable(ReworkRule::Verdict)) }
+        attr_reader :rework
+
+        sig do
+          params(state: State, hold: T.nilable(String), waits_on: T::Array[Wait], caveat: T.nilable(String), rework: T.nilable(ReworkRule::Verdict))
+            .void
+        end
+        def initialize(state:, hold: nil, waits_on: [], caveat: nil, rework: nil)
           @state = state
           @hold = hold
           @waits_on = waits_on
           @caveat = caveat
+          @rework = rework
         end
 
         # The reason in words: `held by its plan`, `blocked by a (held by
         # its plan), b (ready)` — refs spelled from `from` when given —
-        # the unmarked leaf's unseen mark, or the done node's caveat.
+        # the unmarked leaf's unseen mark, the rework verdict (`rework 1
+        # of 3 — PR ❌ red`, `rework cap spent — 3 of 3, PR still ❌ red`,
+        # `taken by `login``), or the done node's caveat.
         #
         # @param from [String, nil] "owner/repo" to shorten refs against
         # @return [String, nil] nil when the state needs no reason
@@ -120,6 +140,9 @@ module Dev
         def reason(from: nil)
           return hold if hold
           return UNSEEN_MARK if state == State::Unmarked
+
+          verdict = rework
+          return verdict.reason if verdict
           return caveat if waits_on.empty?
 
           "blocked by " + waits_on.map { |wait| "#{from ? wait.ref.relative_to(from) : wait.ref} (#{wait.why})" }.join(", ")
@@ -130,11 +153,16 @@ module Dev
       # @param runs [Hash{IssueRef => Run}] each node's latest run, from the executor
       # @param placeholders [Set<IssueRef>] the nodes whose repo the executor
       #   cannot run — its verdict, not the store's
-      sig { params(reach: Reach, runs: T::Hash[IssueRef, Run], placeholders: T::Set[IssueRef]).void }
-      def initialize(reach:, runs: {}, placeholders: Set.new)
+      # @param rework [ReworkRule, nil] what governs `rework` (dev#1338):
+      #   the driver's cap and identity; nil derives no `rework` — a
+      #   built node on a 💥/❌ PR stays `built`, as for `graph` and for
+      #   a driver whose passes are not this machine's
+      sig { params(reach: Reach, runs: T::Hash[IssueRef, Run], placeholders: T::Set[IssueRef], rework: T.nilable(ReworkRule)).void }
+      def initialize(reach:, runs: {}, placeholders: Set.new, rework: nil)
         @reach = reach
         @runs = runs
         @placeholders = placeholders
+        @rework = rework
         @derived = T.let({}, T::Hash[IssueRef, Derived])
         @visiting = T.let(Set.new, T::Set[IssueRef])
       end
@@ -187,7 +215,9 @@ module Dev
       def of_leaf(node)
         finished = finished_state(node)
         return finished if finished
-        return Derived.new(state: State::Built) if node.pull_request
+
+        pull_request = node.pull_request
+        return built_state(node, pull_request) if pull_request
 
         run = @runs[node.ref]
         return Derived.new(state: State::Running) if run&.status == Run::Status::InProgress
@@ -205,6 +235,31 @@ module Dev
         return Derived.new(state: State::Placeholder) if @placeholders.include?(node.ref)
 
         Derived.new(state: State::Ready)
+      end
+
+      # A node on an open PR: `built`, or under a rework rule (dev#1338)
+      # the rule's verdict on a 💥/❌ PR — `rework` when due, `built`
+      # with the verdict as its reason when the cap is spent or a hand's
+      # commit took the PR; a rework pass in flight on it is the run's
+      # state, as any node's. A node the hold or the `failed` label marks
+      # is nobody's rework: the hold is a human's "not now", the label a
+      # pass's failure `resume` lifts — it stays `built`, the PR a row
+      # under it.
+      #
+      # @param node [Node]
+      # @param pull_request [PullRequest] its open PR
+      # @return [Derived]
+      sig { params(node: Node, pull_request: PullRequest).returns(Derived) }
+      def built_state(node, pull_request)
+        rule = @rework
+        return Derived.new(state: State::Built) if rule.nil? || !pull_request.standing.reworkable? || hold_of(node) || node.failed?
+
+        run = @runs[node.ref]
+        return Derived.new(state: State::Running) if run&.status == Run::Status::InProgress
+        return Derived.new(state: State::Queued) if run&.status == Run::Status::Queued
+
+        verdict = rule.verdict(pull_request)
+        Derived.new(state: verdict.due? ? State::Rework : State::Built, rework: verdict)
       end
 
       sig { params(node: Node, plan: Plan).returns(Derived) }
@@ -269,6 +324,9 @@ module Dev
         return State::Queued if states.include?(State::Queued)
         return State::Failed if states.include?(State::Failed)
         return State::Busy if states.include?(State::Busy)
+        # A node due a rework (dev#1338) reads on the sub-plan's row as a
+        # running one does: the one driver of the tree reworks it (plans#139).
+        return State::Rework if states.include?(State::Rework)
         return State::Built if states.all? { |state| state.finished? || state == State::Built }
 
         State::Ready
@@ -300,25 +358,27 @@ module Dev
       end
 
       # Why a loaded blocker is not yet a base: its hold, its state, or —
-      # built — what its PR waits on with the PR's page, so the reason
-      # names the PR a hand must mend (dev#1180). A built sub-plan's is
-      # the first node's that is not a base.
+      # built, or due a rework of its PR — what its PR waits on with the
+      # PR's page, so the reason names the PR a hand must mend
+      # (dev#1180). A built sub-plan's is the first node's that is not a
+      # base.
       #
       # @param ref [IssueRef] a loaded blocker that does not satisfy its dependents
       # @return [String]
       sig { params(ref: IssueRef).returns(String) }
       def holdup_of(ref)
         derived = of(ref)
-        return derived.hold || derived.state.serialize unless derived.state == State::Built
+        state = derived.state
+        return derived.hold || state.serialize unless [State::Built, State::Rework].include?(state)
 
         node = @reach.node(ref)
         plan = @reach.plans[ref]
         if node.plan? && plan
           child = T.must(plan.nodes.find { |candidate| !satisfies_dependents?(candidate.ref) })
-          "built, #{child.ref}: #{holdup_of(child.ref)}"
+          "#{state.serialize}, #{child.ref}: #{holdup_of(child.ref)}"
         else
           pull_request = T.must(node.pull_request)
-          "built, PR #{pull_request.holdups.join(" and ")} — #{pull_request.url}"
+          "#{state.serialize}, PR #{pull_request.holdups.join(" and ")} — #{pull_request.url}"
         end
       end
     end

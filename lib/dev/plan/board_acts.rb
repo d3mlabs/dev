@@ -8,6 +8,7 @@ require_relative "issue_ref"
 require_relative "issues"
 require_relative "node"
 require_relative "resumable_mark"
+require_relative "rework_ledger"
 require_relative "store"
 
 module Dev
@@ -40,6 +41,11 @@ module Dev
     # 💥 conflicting or ❌ red — run on this machine by a local driver,
     # dispatched to the pools by a dispatched one (dev#1339). Nothing of
     # it goes to GitHub.
+    #
+    # A resume also resets the rework count on the node's PR (dev#1338):
+    # the one comment the driver counts its passes in, edited back to
+    # none, so the `rework` derivation starts the passes over — the one
+    # exit from a cap spent, as from a hold and from a failure.
     class BoardActs
       extend T::Sig
 
@@ -87,13 +93,19 @@ module Dev
         const :written, T::Boolean
         # The marks a resume lifted, in the order said; empty otherwise.
         const :lifted, T::Array[ResumableMark], default: []
+        # Whether a resume reset the rework count on the node's PR (dev#1338).
+        const :count_reset, T::Boolean, default: false
+
+        # What a resume says of the count it reset.
+        COUNT_RESET = "reset the rework count"
 
         # What the readback says: `held demo#10`, `demo#10 is already
         # held`, `resumed demo#10 — lifted held and cleared failed`,
-        # `demo#10 is neither held nor failed`, `paused the driver of
-        # plans#1`, `set the driver of plans#1 driving`, `rework asked for
-        # demo#10 — the row follows at the driver's next pass`, `a rework
-        # of demo#10 is already asked`.
+        # `resumed demo#10 — cleared failed and reset the rework count`,
+        # `demo#10 is neither held nor failed, and carries no rework
+        # count`, `paused the driver of plans#1`, `set the driver of
+        # plans#1 driving`, `rework asked for demo#10 — the row follows at
+        # the driver's next pass`, `a rework of demo#10 is already asked`.
         #
         # @param from [String, nil] "owner/repo" the ref is shortened against; nil spells it whole
         # @return [String]
@@ -103,7 +115,7 @@ module Dev
           kind = act
           case kind
           when Act::Hold then written ? "held #{subject}" : "#{subject} is already held"
-          when Act::Resume then written ? "resumed #{subject} — #{lifted.map(&:resumed).join(" and ")}" : "#{subject} is neither held nor failed"
+          when Act::Resume then written ? "resumed #{subject} — #{resumed_words}" : "#{subject} is neither held nor failed, and carries no rework count"
           when Act::Pause then "paused #{subject}"
           when Act::Drive then "set #{subject} driving"
           when Act::Rework then written ? "rework asked for #{subject} — the row follows at the driver's next pass" : "a rework of #{subject} is already asked"
@@ -113,7 +125,15 @@ module Dev
 
         sig { override.returns(T::Array[T.anything]) }
         def equality_members
-          [act, ref, written, lifted]
+          [act, ref, written, lifted, count_reset]
+        end
+
+        private
+
+        # @return [String] what a written resume did: the marks lifted, the count reset, joined by `and`
+        sig { returns(String) }
+        def resumed_words
+          (lifted.map(&:resumed) + (count_reset ? [COUNT_RESET] : [])).join(" and ")
         end
       end
 
@@ -165,11 +185,12 @@ module Dev
       end
 
       # @param issues [Issues] the port the label writes and their readbacks go through
-      # @param store [Store] the port a rework reads the node's PR through
+      # @param store [Store] the port a rework and a resume read the node's PR through
       sig { params(issues: Issues, store: Store).void }
       def initialize(issues:, store:)
         @issues = issues
         @store = store
+        @ledger = T.let(ReworkLedger.new(issues: issues), ReworkLedger)
       end
 
       # `held` onto an issue — nothing written when its labels already
@@ -195,7 +216,11 @@ module Dev
       # `held` and `failed` off an issue, whichever it carries, one
       # readback each in `ResumableMark::ALL`'s order — the first mark
       # the store still answers after its removal is the refusal, the
-      # marks after it untouched. Nothing written when it carries neither.
+      # marks after it untouched — then the rework count on its open PR
+      # back to none (dev#1338), when one stands. The PR is read before
+      # anything is written, so a store that refuses the read refuses the
+      # act whole. Nothing written when it carries neither mark and no
+      # count.
       #
       # @param ref [IssueRef]
       # @param model [BoardModel, nil] the board's model the readback is applied to; none from a verb
@@ -203,19 +228,22 @@ module Dev
       # @return [Acted, Refused]
       sig { params(ref: IssueRef, model: T.nilable(BoardModel), record: T.nilable(BuildRecord)).returns(Result) }
       def resume(ref, model: nil, record: nil)
+        pull_request = @store.fetch_leaf(ref).pull_request
         after = @issues.labels(ref)
         marks = ResumableMark::ALL.select { |mark| after.include?(mark.label) }
-        return Acted.new(act: Act::Resume, ref: ref, written: false) if marks.empty?
-
         stuck = marks.find do |mark|
           after = @issues.remove_label(ref, mark.label)
           after.include?(mark.label)
         end
         return Refused.new(act: Act::Resume, ref: ref, reason: "still carries `#{stuck.label}` after the write") if stuck
 
+        count_reset = !pull_request.nil? && !pull_request.merged? && @ledger.reset(pull_request, node: ref)
+        return Acted.new(act: Act::Resume, ref: ref, written: false) if marks.empty? && !count_reset
+
+        # The labels as the store answers them — unchanged when only the count was reset — and the driver woken either way.
         apply_labels(ref, after, model, record)
-        Acted.new(act: Act::Resume, ref: ref, written: true, lifted: marks)
-      rescue Issues::Error, SystemCallError => e
+        Acted.new(act: Act::Resume, ref: ref, written: true, lifted: marks, count_reset: count_reset)
+      rescue Issues::Error, Store::UnreadableError, Store::RateLimitedError, SystemCallError => e
         Refused.new(act: Act::Resume, ref: ref, reason: not_done(Act::Resume, e))
       end
 

@@ -132,7 +132,7 @@ module Dev
       # @return [Array<Row>] the rows a driver would dispatch now
       sig { returns(T::Array[Row]) }
       def ready
-        rows.select { |row| row.state == State::Ready }
+        rows.select { |row| row.state.startable? }
       end
 
       # @return [Boolean] whether any check failed

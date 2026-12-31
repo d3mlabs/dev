@@ -63,7 +63,7 @@ class Dev::Plan::BuildRecordTest < Minitest::Test
     created.stream_path.read == ""
     JSON.parse((created.dir / "driver.json").read) == {
       "ref" => "#{REPO}#1", "pid" => Process.pid, "command" => "dev plan build #{REPO}#1 --local",
-      "started_at" => "2026-12-23T15:00:00Z", "checkout" => "/src/demo", "attended" => false, "reach" => false, "local" => false,
+      "started_at" => "2026-12-23T15:00:00Z", "checkout" => "/src/demo", "attended" => false, "reach" => false, "local" => false, "rework" => nil,
     }
     opened.driver.to_h == driver.to_h
     opened.log_path(7) == Pathname(dir) / "builds" / ID / "7.log"
@@ -276,6 +276,53 @@ class Dev::Plan::BuildRecordTest < Minitest::Test
     "`dev plan open … --local`"      | "dev plan open d3mlabs/demo#1 --local"   | true
     "`--watch`: a dispatched driver" | "dev plan build d3mlabs/demo#1 --watch"  | false
     "a bare command"                 | "c"                                      | false
+  end
+
+  # dev#1338: the rework rule the driver derives by is the record's, so a
+  # board over it derives the same verdict; a record from before the
+  # field, or a dispatched driver's, carries none.
+  test "driver.json keeps the driver's rework rule — cap and identity — read back as the rule; a record without one reads none" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-record-")
+    records = Dev::Plan::BuildRecords.new(root: Pathname(dir))
+    rule = Dev::Plan::ReworkRule.new(cap: 2, identity: "JPDuchesne")
+    local = Dev::Plan::BuildRecord::Driver.new(
+      ref: ref("demo#1"), pid: Process.pid, command: "dev plan build #{REPO}#1 --local", started_at: Time.utc(2026, 12, 23, 15),
+      checkout: Pathname("/src/demo"), local: true, rework: rule,
+    )
+    older = Pathname(dir) / "older"
+    older.mkpath
+    (older / "driver.json").write(JSON.generate("ref" => "d3mlabs/demo#1", "pid" => 1, "command" => "c", "started_at" => "2026-12-23T15:00:00Z", "checkout" => "/c"))
+    (older / "stream.ndjson").write("")
+
+    When
+    created = records.create(id: ID, driver: local)
+
+    Then
+    JSON.parse((created.dir / "driver.json").read).fetch("rework") == { "cap" => 2, "identity" => "JPDuchesne" }
+    Dev::Plan::BuildRecord.open(created.dir).driver.rework == rule
+    Dev::Plan::BuildRecord.open(older).driver.rework.nil?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a driver.json whose rework rule is not one — a cap of none — is MissingDriverError, not a raise of the rule's" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-record-")
+    record = Pathname(dir) / ID
+    record.mkpath
+    (record / "driver.json").write(JSON.generate(
+      "ref" => "d3mlabs/demo#1", "pid" => 1, "command" => "c", "started_at" => "2026-12-23T15:00:00Z", "checkout" => "/c",
+      "rework" => { "cap" => 0, "identity" => "JPDuchesne" },
+    ))
+    (record / "stream.ndjson").write("")
+
+    Expect
+    assert_raises(Dev::Plan::BuildRecord::MissingDriverError) { Dev::Plan::BuildRecord.open(record) }.message.include?("count of passes")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   test "a rework request is the `rework/<node number>` file (dev#1334): absent until asked — a record from before the requests has none — present and empty once asked, read by another process, gone once cleared, clearing twice harmless; the status is running throughout" do

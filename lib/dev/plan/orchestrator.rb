@@ -13,6 +13,8 @@ require_relative "node"
 require_relative "pacing"
 require_relative "reach"
 require_relative "read_meter"
+require_relative "rework_ledger"
+require_relative "rework_rule"
 require_relative "run"
 require_relative "state"
 
@@ -79,6 +81,17 @@ module Dev
     # board derives from the directory what the driver derived from
     # GitHub. Nothing is read back from it: the refresh is a write of
     # the nodes the pass already holds, never a second read.
+    #
+    # Under a rework rule (dev#1338; plans#128's phase 1) a built node
+    # whose PR is 💥 or ❌ derives `rework` while the rule allows — the
+    # passes spent under the checkout's `plan: rework:` cap, the last
+    # commit on the branch the driver's own — and is started as a `ready`
+    # one is, its pass the `--rework` one; each such pass is counted on
+    # the PR through the ledger before it dispatches, and the cap spent
+    # is said there once, the node staying `built` with the verdict as
+    # its reason. A hand's request (dev#1334) still dispatches a rework
+    # whatever the verdict, and counts the same. A driver without the
+    # rule — a job's, a dry one in tests — derives no `rework`.
     class Orchestrator
       extend T::Sig
 
@@ -254,6 +267,12 @@ module Dev
       #   driver's record's; a driver without a record is asked none
       # @param clear_rework [Proc] the node's request taken back — as its
       #   rework pass dispatches, or when its PR is no rework's anymore
+      # @param rework_rule [ReworkRule, nil] what governs the `rework`
+      #   derivation (dev#1338): the cap and this driver's identity — a
+      #   local driver's; nil derives no `rework`
+      # @param rework_ledger [ReworkLedger, nil] where a rework pass is
+      #   counted on its PR and the cap spent said — a local driver's,
+      #   beside the rule; nil counts nothing
       sig do
         params(
           graph_reader: GraphReader,
@@ -275,12 +294,14 @@ module Dev
           wake: T.nilable(Wake),
           rework_requested: ReworkRequested,
           clear_rework: ClearRework,
+          rework_rule: T.nilable(ReworkRule),
+          rework_ledger: T.nilable(ReworkLedger),
         ).void
       end
       def initialize(graph_reader:, executor:, listener:, requester:, runner:, watch_tick:, reach: false, model: nil, dry: false,
         driver_run: nil, clock: DEFAULT_CLOCK, sleeper: DEFAULT_SLEEPER, paused: DEFAULT_PAUSED, attended: false,
         meter: ReadMeter.new, refresh: DEFAULT_REFRESH, wake: nil, rework_requested: DEFAULT_REWORK_REQUESTED,
-        clear_rework: DEFAULT_CLEAR_REWORK)
+        clear_rework: DEFAULT_CLEAR_REWORK, rework_rule: nil, rework_ledger: nil)
         @graph_reader = graph_reader
         @executor = executor
         @listener = listener
@@ -300,6 +321,8 @@ module Dev
         @wake = wake
         @rework_requested = rework_requested
         @clear_rework = clear_rework
+        @rework_rule = rework_rule
+        @rework_ledger = rework_ledger
         # The wake as the pass under way read it at its start: a wake
         # that differs after the pass is what ends the wait. Read once
         # per pass, so several touches during one pass are one more
@@ -342,7 +365,10 @@ module Dev
       # this pass. A rework request (dev#1334) on a node whose PR is no
       # rework's anymore — a base, merged, gone — is dropped before the
       # states are said, and said itself; one on a 💥 or ❌ PR makes the
-      # built node startable, as a rework.
+      # built node startable, as a rework. A node the rule derives
+      # `rework` (dev#1338) is startable as a `ready` one is; one whose
+      # cap the rule finds spent has the cap said on its PR, once, before
+      # the states are said.
       #
       # @param plan [IssueRef] the ref the build stands on
       # @return [Pass]
@@ -359,10 +385,13 @@ module Dev
         refuse_blocked_leaf(reach, derived)
         paused = @paused.call
         say_paused(reach, paused)
-        drop_stale_reworks(reach, derived) unless paused || @dry
+        unless paused || @dry
+          drop_stale_reworks(reach, derived)
+          say_spent_reworks(reach, derived)
+        end
         members.each { |ref| emit_state(reach, ref, derived.fetch(ref), runs[ref]) }
         ready = paused ? [] : scheduled(reach).select { |ref| startable?(reach, ref, derived, runs) }
-        started = ready.to_h { |ref| [ref, start(reach, ref, rework: derived.fetch(ref).state == State::Built)] }
+        started = ready.to_h { |ref| [ref, start(reach, ref, rework: rework_of?(derived.fetch(ref).state))] }
         report_started(reach, runs, derived, started.transform_values(&:last).compact)
         say_budget(reach)
         @refresh.call(reach)
@@ -705,7 +734,7 @@ module Dev
       sig { params(reach: Reach, runs: T::Hash[IssueRef, Run]).returns(Derivation) }
       def derivation_of(reach, runs)
         placeholders = reach.nodes.values.select { |node| node.open? && !node.plan? && !@executor.runnable?(node.repo) }
-        Derivation.new(reach: reach, runs: runs, placeholders: placeholders.map(&:ref).to_set)
+        Derivation.new(reach: reach, runs: runs, placeholders: placeholders.map(&:ref).to_set, rework: @rework_rule)
       end
 
       # @param reach [Reach]
@@ -743,9 +772,12 @@ module Dev
 
       # Ready — the state alone: a leaf whose pass succeeded and whose
       # mark the store has yet to show derives `unmarked`, not ready, so
-      # nothing of a run's outcome is read here (dev#1291). Or built on a
-      # 💥 or ❌ PR with a rework asked of this driver (dev#1334) and no
-      # pass of the node in flight: the rework is its pass.
+      # nothing of a run's outcome is read here (dev#1291). Or `rework`
+      # (dev#1338) with no pass of the node in flight: the rule has
+      # judged the PR the driver's to rework, and a pass that pushed
+      # moves the PR's standing off 💥/❌ before the next read. Or built
+      # on a 💥 or ❌ PR with a rework asked of this driver (dev#1334)
+      # and no pass of the node in flight: the rework is its pass.
       #
       # @param reach [Reach]
       # @param ref [IssueRef]
@@ -756,14 +788,28 @@ module Dev
         params(reach: Reach, ref: IssueRef, derived: T::Hash[IssueRef, Derivation::Derived], runs: T::Hash[IssueRef, Run]).returns(T::Boolean)
       end
       def startable?(reach, ref, derived, runs)
-        return true if derived.fetch(ref).state == State::Ready
+        state = derived.fetch(ref).state
+        return true if state == State::Ready
+        return !(runs[ref]&.in_flight?) if state == State::Rework
 
         reworkable?(reach, ref, derived) && @rework_requested.call(ref) && !(runs[ref]&.in_flight?)
       end
 
+      # Whether a pass started from the state is a rework of the node's
+      # PR: a `built` node is started only as one (on a hand's request),
+      # a `rework` node always is.
+      #
+      # @param state [State]
+      # @return [Boolean]
+      sig { params(state: State).returns(T::Boolean) }
+      def rework_of?(state)
+        [State::Built, State::Rework].include?(state)
+      end
+
       # Whether a rework pass mends the node as it stands (dev#1334):
-      # built on an open PR that is 💥 conflicting or ❌ red. A base, a
-      # merged PR, a node with none is no rework's.
+      # built — or due a rework (dev#1338) — on an open PR that is 💥
+      # conflicting or ❌ red. A base, a merged PR, a node with none is
+      # no rework's.
       #
       # @param reach [Reach]
       # @param ref [IssueRef]
@@ -771,10 +817,51 @@ module Dev
       # @return [Boolean]
       sig { params(reach: Reach, ref: IssueRef, derived: T::Hash[IssueRef, Derivation::Derived]).returns(T::Boolean) }
       def reworkable?(reach, ref, derived)
-        return false unless derived.fetch(ref).state == State::Built
+        return false unless rework_of?(derived.fetch(ref).state)
 
         pull_request = reach.node(ref).pull_request
         !pull_request.nil? && !pull_request.merged? && pull_request.standing.reworkable?
+      end
+
+      # The cap spent on a PR said there (dev#1338): for each node this
+      # driver starts whose verdict is `spent` and whose count comment
+      # does not say so yet, the ledger edits the comment to name the
+      # last failure — once, the marker keeping the next pass from
+      # writing it again. Nothing without a ledger.
+      #
+      # @param reach [Reach]
+      # @param derived [Hash{IssueRef => Derivation::Derived}]
+      # @return [void]
+      sig { params(reach: Reach, derived: T::Hash[IssueRef, Derivation::Derived]).void }
+      def say_spent_reworks(reach, derived)
+        ledger = @rework_ledger
+        return if ledger.nil?
+
+        scheduled(reach).each do |ref|
+          verdict = derived.fetch(ref).rework
+          next unless verdict&.spent?
+
+          pull_request = T.must(reach.node(ref).pull_request)
+          next if pull_request.rework&.spent?
+
+          ledger.spend(pull_request, node: ref, cap: verdict.cap)
+        end
+      end
+
+      # One more rework pass counted on the node's PR (dev#1338), before
+      # the pass dispatches: the count is GitHub's before the work is.
+      # Nothing without a ledger and a rule.
+      #
+      # @param node [Node] the leaf whose rework pass is about to dispatch
+      # @return [void]
+      sig { params(node: Node).void }
+      def count_rework(node)
+        ledger = @rework_ledger
+        rule = @rework_rule
+        pull_request = node.pull_request
+        return if ledger.nil? || rule.nil? || pull_request.nil?
+
+        ledger.count(pull_request, node: node.ref, cap: rule.cap)
       end
 
       # The rework requests this driver's nodes carry that no rework mends
@@ -800,8 +887,9 @@ module Dev
       # builds it first — a `reach` build runs the blocker instead. A
       # blocker that is built but whose PR is no base (conflicting, red;
       # dev#1180) is refused naming the PR: no selection mends it — a
-      # rework does, and the driver dispatches one only for the request a
-      # hand wrote into its record (`startable?`, dev#1334; plans#128).
+      # rework does, the driver's own under its rule (dev#1338) or the
+      # one a hand asked of it (dev#1334), never a fresh pass of the leaf
+      # (`startable?`; plans#128).
       #
       # @param reach [Reach]
       # @param derived [Hash{IssueRef => Derivation::Derived}]
@@ -816,7 +904,7 @@ module Dev
         return unless state.state == State::Blocked
 
         remedy =
-          if state.waits_on.all? { |wait| derived[wait.ref]&.state == State::Built }
+          if state.waits_on.all? { |wait| (blocker = derived[wait.ref]) && rework_of?(blocker.state) }
             "a blocker whose PR is no base until it merges cleanly and green"
           else
             "a blocker with no PR to stack on; `--reach` builds it first"
@@ -825,8 +913,9 @@ module Dev
       end
 
       # Start one ready leaf's pass through the executor and say so. A
-      # rework's request is cleared as it dispatches (dev#1334): one
-      # request is one pass. A dry run dispatches nothing and so clears
+      # rework is counted on its PR before it dispatches (dev#1338), and
+      # its request is cleared as it does (dev#1334): one request is one
+      # pass. A dry run dispatches nothing and so counts and clears
       # nothing.
       #
       # @param reach [Reach]
@@ -836,7 +925,9 @@ module Dev
       #   executor answered; no run under `dry`
       sig { params(reach: Reach, ref: IssueRef, rework: T::Boolean).returns([Dispatch, T.nilable(Run)]) }
       def start(reach, ref, rework:)
-        dispatch = dispatch_of(reach, reach.node(ref), rework: rework)
+        node = reach.node(ref)
+        dispatch = dispatch_of(reach, node, rework: rework)
+        count_rework(node) if rework && !@dry
         run = @dry ? nil : @executor.dispatch(dispatch)
         @clear_rework.call(ref) if rework && !@dry
         emit(BuildEvent::Dispatched.new(dispatch: dispatch, run: run, dry: @dry))

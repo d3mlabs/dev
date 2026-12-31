@@ -43,11 +43,14 @@ require_relative "node_draft"
 require_relative "node_facts"
 require_relative "node_worktree"
 require_relative "orchestrator"
+require_relative "project_policy"
 require_relative "provenance"
 require_relative "pull_request"
 require_relative "reach_mirror"
 require_relative "read_meter"
 require_relative "resumable_mark"
+require_relative "rework_ledger"
+require_relative "rework_rule"
 require_relative "screen"
 require_relative "split_prompt"
 require_relative "split_proposal"
@@ -1290,6 +1293,7 @@ module Dev
       # @raise [UsageError] a malformed ref, or `attended` with `dispatched`
       # @raise [Dev::Settings::InvalidSettingError] a `plan.jobs` that is not a positive count, or a
       #   `plan.watch_tick` that is not a positive count of seconds
+      # @raise [ProjectPolicy::MalformedPolicyError] a local driver over a dev.yml whose `plan:` block it cannot read
       # @raise [DriverJob::IncompleteDispatchError] a job the stub set up without a requester
       # @raise [ChecksFailedError] the validity rules found a failure, and the driver is not paused
       # @raise [HoldError] the hold did not lift
@@ -1314,10 +1318,13 @@ module Dev
         watch_tick = @settings.plan_watch_tick
         cap = jobs_cap(jobs)
         runner = dispatched ? @settings.plan_runner : LOCAL_RUNNER
+        # The driver's identity is one of its record's facts (dev#1338): the rework rule names whose commits are its own.
+        requester = driver.requester || @ui.spin("Reading who you are on GitHub") { @issues.viewer_login }
+        rework_rule = dispatched ? nil : ReworkRule.new(cap: ProjectPolicy.load(@project_root).rework_cap, identity: requester)
         sweep_records
         facts = BuildRecord::Driver.new(
           ref: issue, pid: Process.pid, command: build_command(issue, local: !dispatched, reach:, dry:, jobs:, model:, paused:),
-          started_at: Time.now, checkout: @project_root, attended: attended, reach: reach, local: !dispatched,
+          started_at: Time.now, checkout: @project_root, attended: attended, reach: reach, local: !dispatched, rework: rework_rule,
         )
         written = build_records.create(id: record, driver: facts)
         written.pause if paused
@@ -1339,12 +1346,12 @@ module Dev
           # The opener lifts nothing: a held plan opens held, for the operator to resume by key or by verb.
           lift_marks(issue, @ui, dry:) unless paused
           orchestrator = Orchestrator.new(
-            graph_reader: @graph_reader, executor: executor, listener: listener,
-            requester: driver.requester || @ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
+            graph_reader: @graph_reader, executor: executor, listener: listener, requester: requester,
             runner: runner, watch_tick: watch_tick, reach: reach, model: model,
             dry: dry, driver_run: driver.run_url, paused: -> { written.paused? }, attended: attended, meter: @meter,
             refresh: pass_refresh(dry), sleeper: @sleeper, wake: -> { written.woken_at },
             rework_requested: ->(node) { written.rework_requested?(node) }, clear_rework: ->(node) { written.clear_rework(node) },
+            rework_rule: rework_rule, rework_ledger: rework_rule && ReworkLedger.new(issues: @issues),
           )
           note_departures(orchestrator, issue, @ui) if reach
           orchestrator.run(issue, watch: !dry)

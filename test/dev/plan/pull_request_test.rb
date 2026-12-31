@@ -103,11 +103,34 @@ class Dev::Plan::PullRequestTest < Minitest::Test
     hash == {
       "ref" => "d3mlabs/dev#30", "url" => URL, "head" => "ai/10-base", "title" => "Base",
       "mergeable" => "conflicting", "checks" => "pending", "workflows_patch" => false, "patch_comment" => nil,
-      "standing" => "conflicting", "glyph" => "💥",
+      "standing" => "conflicting", "glyph" => "💥", "head_commit" => nil, "rework" => nil,
     }
     PullRequest.from_h(JSON.parse(JSON.generate(hash))) == pr
     !PullRequest.from_h(hash).merged?
     pr.detail_page == URL
+  end
+
+  # dev#1338: the rework facts ride the object once read — the head
+  # commit and the count — and a record a dev before them wrote reads
+  # back without them.
+  test "to_h carries the rework facts read with a 💥/❌ PR, from_h reads them back, and an object without the keys reads none" do
+    Given
+    head_commit = Dev::Plan::HeadCommit.new(author: "JPDuchesne", pass: true)
+    count = Dev::Plan::ReworkCount.new(passes: 2, spent: false, comment_id: 77, comment_url: "#{URL}#issuecomment-77")
+    pr = pull_request(PullRequest::Mergeability::Mergeable, PullRequest::Checks::Failure).with_rework_facts(head_commit: head_commit, rework: count)
+
+    When
+    hash = pr.to_h
+    older = hash.reject { |key, _| %w[head_commit rework].include?(key) }
+
+    Then
+    hash.values_at("head_commit", "rework") == [{ "author" => "JPDuchesne", "pass" => true }, { "passes" => 2, "spent" => false, "comment_id" => 77, "comment_url" => "#{URL}#issuecomment-77" }]
+    PullRequest.from_h(JSON.parse(JSON.generate(hash))) == pr
+    pr.rework_passes == 2
+    PullRequest.from_h(older).head_commit.nil?
+    PullRequest.from_h(older).rework.nil?
+    PullRequest.from_h(older).rework_passes.zero?
+    pr != pull_request(PullRequest::Mergeability::Mergeable, PullRequest::Checks::Failure)
   end
 
   test "to_h carries `workflows_patch: true` and the patch comment under the label, from_h reads them back, and the detail page is the comment" do

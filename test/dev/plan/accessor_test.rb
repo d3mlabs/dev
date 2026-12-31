@@ -2743,7 +2743,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Then "both nodes ran on the agent pool, the second on the first's head; the frame holds each pass's rows and the tally"
     executor.dispatches.map { |dispatch| [dispatch.node, dispatch.bases, dispatch.requester, dispatch.runner, dispatch.driver_run] } ==
       [[demo_ref(10), [], "operator", "ai-build", nil], [demo_ref(11), ["ai/10-base"], "operator", "ai-build", nil]]
-    ui.rows.fetch(0) == [:frame, "Building #{REPO}#1 (the subtree)", 0]
+    ui.rows.fetch(1) == [:frame, "Building #{REPO}#1 (the subtree)", 0]
     ui.rows.none? { |_kind, text, _depth| text.include?("beyond its subtree") }
     notes(ui).none? { |text| text.include?("implies --watch") }
     notes(ui).include?("🟢 ready       demo#10  Base")
@@ -2751,7 +2751,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
     notes(ui).include?("                        ↳ blocked by demo#10 (ready)")
     notes(ui).include?("{{v}} dispatched demo#11 of demo#1 on ai/10-base — #{executor.dispatches.fetch(1).id}")
     notes(ui).last == "tally — built: demo#10, demo#11"
-    ui.rows.include?([:spin, "Reading who you are on GitHub", 1])
+    # The driver's identity is read before its record is written (dev#1338), so before the frame opens.
+    ui.rows.include?([:spin, "Reading who you are on GitHub", 0])
     ui.rows.include?([:spin, "Reading #{REPO}#1's reach off GitHub", 1])
     ui.rows.none? { |_kind, text, _depth| text.include?("a driver of") }
 
@@ -2875,9 +2876,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
     executor.dispatches.map(&:runner) == ["ai-build"]
     notes(ui).none? { |note| note.include?("implies --watch") }
     notes(ui).last == "tally — failed: demo#10"
-    ui.rows.include?([:spin, "Reading who you are on GitHub", 1])
+    ui.rows.include?([:spin, "Reading who you are on GitHub", 0])
     record.status == Dev::Plan::BuildRecord::Status::Finished
     record.driver.command == "dev plan build #{REPO}#1 --watch"
+    # A dispatched driver reworks nothing (dev#1334): its record keeps no rework rule (dev#1338).
+    record.driver.rework.nil?
     record.events.map { |event| event.fetch("event") }.last(2) == ["state", "tally"]
 
     Cleanup
@@ -3723,7 +3726,10 @@ class Dev::Plan::AccessorTest < Minitest::Test
     record.status == Dev::Plan::BuildRecord::Status::Finished
     record.log_path(10).read == "Building node 10\nbundle install in the worktree\n"
     record.log_path(11).read == "Building node 11\nbundle install in the worktree\n"
-    ui.rows.fetch(0) == [:frame, "Building #{REPO}#1 (the subtree)", 0]
+    # The local driver keeps its rework rule in the record (dev#1338): the checkout's cap, the requester its identity.
+    record.driver.rework == Dev::Plan::ReworkRule.new(cap: 3, identity: "operator")
+    ui.rows.fetch(0) == [:spin, "Reading who you are on GitHub", 0]
+    ui.rows.fetch(1) == [:frame, "Building #{REPO}#1 (the subtree)", 0]
     ui.rows.select { |kind, _text, depth| kind == :frame && depth == 1 } == [[:frame, "demo#10  Base", 1], [:frame, "demo#11  Dependent", 1]]
     ui.rows.select { |kind, _text, _depth| kind == :echo } == [
       [:echo, "Building node 10", 2], [:echo, "bundle install in the worktree", 2],
@@ -4981,7 +4987,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       [:note, "{{v}} resumed #{REPO}#1 — #{lifted}.", 1],
       [:frame, "Resuming #{REPO}#1", 0],
       [:spin, "Lifting the marks on #{REPO}#1", 1],
-      [:note, "{{v}} #{REPO}#1 is neither held nor failed.", 1],
+      [:note, "{{v}} #{REPO}#1 is neither held nor failed, and carries no rework count.", 1],
     ]
 
     Cleanup

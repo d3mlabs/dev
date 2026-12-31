@@ -7,6 +7,7 @@ require "pathname"
 require "tmpdir"
 require "test_helper"
 require "dev/plan"
+require "support/fake_plan_issues"
 require "support/fake_plan_store"
 require "support/fake_plan_executor"
 require "support/plan_pull_requests"
@@ -1213,7 +1214,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     parsed.map { |object| object.fetch("event") } == ["state", "state", "dispatch", "state", "tally"]
     parsed.fetch(0).keys == [
       "schema", "event", "ref", "plan", "title", "state", "glyph", "reason", "pr", "pull_request", "run", "external", "sub_plan", "nodes",
-      "rework_requested",
+      "rework_requested", "rework",
     ]
     parsed.fetch(0).values_at("state", "glyph") == ["ready", "🟢"]
     parsed.fetch(3).values_at("ref", "state", "glyph") == ["d3mlabs/dev#10", "running", "⏳"]
@@ -1585,6 +1586,226 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     Then
     executor.dispatches.empty?
     states(events, "dev#10").fetch("rework_requested") == false
+  end
+
+  # dev#1338 (plans#128's phase 1): under the rule, a built node whose PR
+  # is 💥/❌ derives `rework` and is dispatched as a `ready` one is, its
+  # pass the `--rework` one, counted on the PR before it dispatches;
+  # the cap spent is said on the PR once and the node stays built; a
+  # hand's commit on the branch leaves it theirs.
+  RULE = Dev::Plan::ReworkRule.new(cap: 2, identity: "operator")
+  OWN_PASS = Dev::Plan::HeadCommit.new(author: "operator", pass: true)
+  RED_URL = "https://github.com/d3mlabs/dev/pull/110"
+
+  # dev#10's ❌ PR with the rework facts the store reads: the head commit and the count.
+  def red_pr(head_commit: OWN_PASS, rework: nil, mergeable: Dev::Plan::PullRequest::Mergeability::Mergeable)
+    PlanPullRequests.pull_request(
+      url: RED_URL, head: "ai/10-base", mergeable: mergeable, checks: Dev::Plan::PullRequest::Checks::Failure, head_commit: head_commit,
+      rework: rework,
+    )
+  end
+
+  # The count comment as a previous pass left it on dev#10's PR, seeded
+  # on the issues and read back as the store would read it.
+  def seeded_count(issues, passes:, spent: false)
+    issues.seed_comment(ref("dev#110"), "#{Dev::Plan::ReworkCount.marker(passes: passes, spent: spent)}\n🔁 rework #{passes}")
+    Dev::Plan::ReworkCount.find(issues.comments(ref("dev#110")))
+  end
+
+  # The orchestrator options a local driver hands: the rule, and a ledger over the issues given.
+  def ruled(issues, cap: 2)
+    { rework_rule: Dev::Plan::ReworkRule.new(cap: cap, identity: "operator"), rework_ledger: Dev::Plan::ReworkLedger.new(issues: issues) }
+  end
+
+  test "under the rule, a built node whose PR is ❌ and the driver's derives rework and is dispatched as one — the count written on the PR before the dispatch, #{label}" do
+    Given
+    issues = FakePlanIssues.new
+    pull_request = red_pr(rework: passes && seeded_count(issues, passes: passes))
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(built_store(pull_request), executor, **ruled(issues))
+
+    When
+    pass = orchestrator.reconcile(ref("plans#1"))
+
+    Then "the state said rework with the verdict; the dispatch is a rework; the comment counts one more pass"
+    pass.state(ref("dev#10")) == State::Rework
+    states(events, "dev#10").values_at("state", "glyph", "reason", "rework") ==
+      ["rework", "🔁", "rework #{(passes || 0) + 1} of 2 — PR ❌ red", { "outcome" => "due", "passes" => passes || 0, "cap" => 2, "author" => nil }]
+    executor.dispatches.map { |dispatch| [dispatch.node, dispatch.rework, dispatch.requester] } == [[ref("dev#10"), true, "operator"]]
+    count = Dev::Plan::ReworkCount.find(issues.comments(pull_request.ref))
+    count.passes == (passes || 0) + 1
+    !count.spent?
+    issues.comments(pull_request.ref).size == 1
+    issues.comments(pull_request.ref).fetch(0).body.include?("🔁 rework #{(passes || 0) + 1} of 2 — `dev plan build-node --rework` on this ❌ red PR (checks failed).")
+    issues.comments(pull_request.ref).fetch(0).body.include?("`dev plan resume d3mlabs/dev#10` resets the count.")
+    # The dependent waits on the rework, the state named.
+    states(events, "dev#11").values_at("state", "reason") == ["blocked", "blocked by d3mlabs/dev#10 (rework, PR checks failed — #{RED_URL})"]
+
+    Where
+    label                                 | passes
+    "the first pass posts the comment"    | nil
+    "the second edits it"                 | 1
+  end
+
+  test "the count is written before the executor is asked: an executor that refuses leaves the pass counted, the count the fact of the attempt" do
+    Given "an executor whose dispatch raises"
+    issues = FakePlanIssues.new
+    executor = FakePlanExecutor.new
+    executor.define_singleton_method(:dispatch) { |_dispatch| raise Dev::Plan::InProcessExecutor::NoCheckoutError, "the pool is gone" }
+    orchestrator, _events = build(built_store(red_pr), executor, **ruled(issues))
+
+    When
+    error = assert_raises(Dev::Plan::InProcessExecutor::NoCheckoutError) { orchestrator.reconcile(ref("plans#1")) }
+
+    Then
+    error.message == "the pool is gone"
+    Dev::Plan::ReworkCount.find(issues.comments(ref("dev#110"))).passes == 1
+  end
+
+  test "the cap spent: the node stays built with the verdict as its reason, nothing is dispatched, and the PR's comment says it once — #{label}" do
+    Given
+    issues = FakePlanIssues.new
+    pull_request = red_pr(rework: seeded_count(issues, passes: 2, spent: marked), mergeable: Dev::Plan::PullRequest::Mergeability::Conflicting)
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(built_store(pull_request), executor, **ruled(issues))
+
+    When
+    pass = orchestrator.reconcile(ref("plans#1"))
+
+    Then
+    pass.state(ref("dev#10")) == State::Built
+    states(events, "dev#10").values_at("state", "reason", "rework") ==
+      ["built", "rework cap spent — 2 of 2, PR still 💥 conflicting", { "outcome" => "spent", "passes" => 2, "cap" => 2, "author" => nil }]
+    executor.dispatches.empty?
+    issues.comments(pull_request.ref).size == 1
+    Dev::Plan::ReworkCount.find(issues.comments(pull_request.ref)) == Dev::Plan::ReworkCount.new(passes: 2, spent: true, comment_id: 1, comment_url: issues.comments(pull_request.ref).fetch(0).url)
+    issues.comments(pull_request.ref).fetch(0).body.include?("rework cap spent — 2 of 2 passes, the PR still 💥 conflicting (conflicting and checks failed).") == !marked
+    issues.comments(pull_request.ref).fetch(0).body.include?("`dev plan resume d3mlabs/dev#10` resets the count, `dev plan rework d3mlabs/dev#10` asks one more pass.") == !marked
+    issues.writes.size == (marked ? 0 : 1)
+
+    Where
+    label                          | marked
+    "the comment not yet marked"   | false
+    "the comment already marked"   | true
+  end
+
+  test "a commit by anyone else on the branch — #{label} — leaves the node built, `taken by` its reason, nothing dispatched and nothing written" do
+    Given
+    issues = FakePlanIssues.new
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(built_store(red_pr(head_commit: head_commit)), executor, **ruled(issues))
+
+    When
+    pass = orchestrator.reconcile(ref("plans#1"))
+
+    Then
+    pass.state(ref("dev#10")) == State::Built
+    states(events, "dev#10").values_at("state", "reason", "rework") == ["built", "taken by `#{author}`", { "outcome" => "taken", "passes" => 0, "cap" => 2, "author" => author }]
+    executor.dispatches.empty?
+    issues.writes.empty?
+
+    Where
+    label                        | head_commit                                                 | author
+    "a hand's"                   | Dev::Plan::HeadCommit.new(author: "pathand", pass: false)   | "pathand"
+    "the requester's own hand"   | Dev::Plan::HeadCommit.new(author: "operator", pass: false)  | "operator"
+    "another driver's pass"      | Dev::Plan::HeadCommit.new(author: "other", pass: true)      | "other"
+  end
+
+  test "a hand's request (dev#1334) on a built node whose cap is spent dispatches one more rework pass, counted past the cap" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-orch-")
+    record = record_in(dir)
+    record.request_rework(ref("dev#10"))
+    issues = FakePlanIssues.new
+    pull_request = red_pr(rework: seeded_count(issues, passes: 2, spent: true))
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(built_store(pull_request), executor, **ruled(issues), **rework_over(record))
+
+    When
+    pass = orchestrator.reconcile(ref("plans#1"))
+
+    Then
+    pass.state(ref("dev#10")) == State::Built
+    executor.dispatches.map { |dispatch| [dispatch.node, dispatch.rework] } == [[ref("dev#10"), true]]
+    !record.rework_requested?(ref("dev#10"))
+    Dev::Plan::ReworkCount.find(issues.comments(pull_request.ref)) == Dev::Plan::ReworkCount.new(passes: 3, spent: false, comment_id: 1, comment_url: issues.comments(pull_request.ref).fetch(0).url)
+    states(events, "dev#10").fetch("rework_requested") == true
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a rework pass in flight is the run's state: nothing dispatched again, nothing counted" do
+    Given
+    issues = FakePlanIssues.new
+    executor = FakePlanExecutor.new.seed(ref("dev#10"), run_of(Run::Status::InProgress))
+    orchestrator, events = build(built_store(red_pr), executor, **ruled(issues))
+
+    When
+    pass = orchestrator.reconcile(ref("plans#1"))
+
+    Then
+    pass.state(ref("dev#10")) == State::Running
+    states(events, "dev#10").fetch("rework").nil?
+    executor.dispatches.empty?
+    issues.writes.empty?
+  end
+
+  test "#{label} dispatches no rework and writes nothing: a ❌ PR of the driver's own derives #{expected.serialize}" do
+    Given
+    issues = FakePlanIssues.new
+    executor = FakePlanExecutor.new
+    options = ruled ? { paused: -> { true } }.merge(ruled(issues)) : {}
+    orchestrator, events = build(built_store(red_pr), executor, **options)
+
+    When
+    pass = orchestrator.reconcile(ref("plans#1"))
+
+    Then
+    pass.state(ref("dev#10")) == expected
+    executor.dispatches.empty?
+    issues.writes.empty?
+    states(events, "dev#10").fetch("rework").nil? == !ruled
+
+    Where
+    label                        | ruled | expected
+    "a driver without the rule"  | false | State::Built
+    "a paused driver"            | true  | State::Rework
+  end
+
+  test "a dry pass says what it would dispatch and counts nothing on the PR" do
+    Given
+    issues = FakePlanIssues.new
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(built_store(red_pr), executor, dry: true, **ruled(issues))
+
+    When
+    orchestrator.reconcile(ref("plans#1"))
+
+    Then
+    executor.dispatches.empty?
+    issues.writes.empty?
+    events.find { |event| event.kind == "dispatch" }.line(from: "d3mlabs/dev") == "would dispatch dev#10 of plans#1"
+  end
+
+  test "a sub-plan with a rework node derives rework, and the one driver of the tree reworks the node itself (plans#139): the leaf's rework dispatched for the sub-plan, the count written on its PR" do
+    Given
+    issues = FakePlanIssues.new
+    store = FakePlanStore.new
+      .add("plans#1", title: "Plan")
+      .add("plans#2", title: "Sub-plan", parent: "plans#1")
+      .add("dev#10", title: "Base", parent: "plans#2", pull_request: red_pr)
+    executor = FakePlanExecutor.new
+    orchestrator, _events = build(store, executor, **ruled(issues))
+
+    When
+    pass = orchestrator.reconcile(ref("plans#1"))
+
+    Then
+    pass.state(ref("plans#2")) == State::Rework
+    pass.state(ref("dev#10")) == State::Rework
+    executor.dispatches.map { |dispatch| [dispatch.plan, dispatch.node, dispatch.rework] } == [[ref("plans#2"), ref("dev#10"), true]]
+    Dev::Plan::ReworkCount.find(issues.comments(ref("dev#110"))).passes == 1
   end
 
   # The state event of the node on the stream, its fields.

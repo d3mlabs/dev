@@ -6,11 +6,14 @@ require "time"
 require_relative "body"
 require_relative "closure"
 require_relative "command_line"
+require_relative "head_commit"
 require_relative "issue_ref"
+require_relative "issues"
 require_relative "node"
 require_relative "plan"
 require_relative "pull_request"
 require_relative "read_meter"
+require_relative "rework_count"
 require_relative "store"
 require_relative "workflows_patch"
 
@@ -42,8 +45,10 @@ module Dev
     # connection that overflows its page is read on page by page until
     # `hasNextPage` is false, so the plan read is the same whatever the
     # sizes — only its price moves. A plan costs 4 points, a leaf read
-    # through `fetch_leaf` 1; the recipe for sizing the pages again is
-    # *The read budget* in docs/agents.md.
+    # through `fetch_leaf` 1, and each open PR that is 💥 conflicting or
+    # ❌ red one more for the facts the `rework` derivation reads off it
+    # (dev#1338); the recipe for sizing the pages again is *The read
+    # budget* in docs/agents.md.
     class GitHubStore < Store
       extend T::Sig
 
@@ -191,6 +196,23 @@ module Dev
           repository(owner: $owner, name: $name) {
             pullRequest(number: $number) {
               labels(first: #{PULL_REQUEST_LABELS_PAGE}, after: $after) { #{PAGE_INFO} nodes { name } }
+            }
+          }
+        }
+      GRAPHQL
+
+      # The facts the `rework` derivation reads off a 💥 or ❌ PR
+      # (dev#1338): who made the head commit, and the PR's comments for
+      # the count the driver keeps there. Read for such a PR alone — one
+      # point each, a page of comments and no other connection — so a
+      # plan with no PR to rework costs what it did.
+      REWORK_QUERY = T.let(<<~GRAPHQL.freeze, String)
+        query($owner: String!, $name: String!, $number: Int!) {
+          #{RATE_LIMIT_FIELDS}
+          repository(owner: $owner, name: $name) {
+            pullRequest(number: $number) {
+              commits(last: 1) { nodes { commit { message author { name email user { login } } } } }
+              comments(last: #{PAGE}) { nodes { databaseId url body } }
             }
           }
         }
@@ -509,8 +531,39 @@ module Dev
             patch_comment: WorkflowsPatch.pointed_comment(data["body"].to_s),
           )
         end
-        candidates.find { |pr| pr.head.start_with?("#{Node::BRANCH_PREFIX}#{ref.number}-") } ||
+        chosen = candidates.find { |pr| pr.head.start_with?("#{Node::BRANCH_PREFIX}#{ref.number}-") } ||
           candidates.find(&:merged?) || candidates.first
+        chosen && !chosen.merged? && chosen.standing.reworkable? ? with_rework_facts(chosen) : chosen
+      end
+
+      # The PR with what the `rework` derivation reads (dev#1338): the
+      # head commit — its author as git recorded it, the login GitHub
+      # ties to it, its message — and the driver's count comment among
+      # the PR's comments, if one.
+      #
+      # @param pull_request [PullRequest] an open 💥 or ❌ PR
+      # @return [PullRequest]
+      # @raise [Store::UnreadableError] a PR that resolves to nothing, or one with no commit
+      # @raise [KeyError, TypeError] an answer of another shape
+      sig { params(pull_request: PullRequest).returns(PullRequest) }
+      def with_rework_facts(pull_request)
+        data = graphql(REWORK_QUERY, variables(pull_request.ref)).dig("repository", "pullRequest")
+        raise Store::UnreadableError, "#{pull_request.url} cannot be read" if data.nil?
+
+        commit = data.dig("commits", "nodes", 0, "commit")
+        raise Store::UnreadableError, "#{pull_request.url} has no commit on its head" if commit.nil?
+
+        comments = data.dig("comments", "nodes").map do |comment|
+          Issues::Comment.new(id: Integer(comment.fetch("databaseId")), url: comment.fetch("url").to_s, body: comment.fetch("body").to_s)
+        end
+        author = commit.fetch("author")
+        pull_request.with_rework_facts(
+          head_commit: HeadCommit.of(
+            login: author.dig("user", "login")&.to_s, name: author.fetch("name").to_s, email: author.fetch("email").to_s,
+            message: commit.fetch("message").to_s,
+          ),
+          rework: ReworkCount.find(comments),
+        )
       end
 
       # @param data [Hash] a PR object with `commits(last: 1)`

@@ -29,12 +29,20 @@ class Dev::Plan::StateTest < Minitest::Test
     State::Unmarked    | "⌛"
     State::Placeholder | "⚠️"
     State::Ready       | "🟢"
+    State::Rework      | "🔁"
   end
 
   test "every member of the enum has a glyph, one emoji with its variation selector where the table writes one" do
     Expect
-    State.values.size == 13
+    State.values.size == 14
     State.values.all? { |state| state.glyph.match?(/\A\p{Emoji}\u{FE0F}?\z/) }
     State.values.select { |state| state.glyph.end_with?("\u{FE0F}") } == [State::Built, State::Held, State::Placeholder]
+  end
+
+  # dev#1338: `rework` is dispatched as `ready` is — the one other state
+  # a driver starts a pass from.
+  test "startable? is true of ready and rework alone" do
+    Expect
+    State.values.select(&:startable?) == [State::Rework, State::Ready]
   end
 end

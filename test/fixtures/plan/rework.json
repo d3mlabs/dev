@@ -1,0 +1,48 @@
+{
+  "captured_at": "2026-12-31T18:05:41Z",
+  "command": "gh api graphql --input -",
+  "request": {
+    "query": "query($owner: String!, $name: String!, $number: Int!) {\n  rateLimit { cost remaining resetAt }\n  repository(owner: $owner, name: $name) {\n    pullRequest(number: $number) {\n      commits(last: 1) { nodes { commit { message author { name email user { login } } } } }\n      comments(last: 100) { nodes { databaseId url body } }\n    }\n  }\n}\n",
+    "variables": {
+      "owner": "d3mlabs",
+      "name": "dev",
+      "number": 1172
+    }
+  },
+  "response": {
+    "data": {
+      "rateLimit": {
+        "cost": 1,
+        "remaining": 4143,
+        "resetAt": "2026-12-31T18:49:04Z"
+      },
+      "repository": {
+        "pullRequest": {
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "message": "dev plan build-node: A dispatched node's row reads `ready` until another pass finishes: the driver emits each node's `state` before `start` and not again until the next reconcile — re-derive and emit the dispatched nodes after `start`\n\nRequested by @JPDuchesne",
+                  "author": {
+                    "name": "dev",
+                    "email": "dev@d3mlabs",
+                    "user": null
+                  }
+                }
+              }
+            ]
+          },
+          "comments": {
+            "nodes": [
+              {
+                "databaseId": 8020848769,
+                "url": "https://github.com/d3mlabs/dev/pull/1172#issuecomment-8020848769",
+                "body": "/build fix merge conflicts\n\n> ✅ **/build** — rebased onto `main` — 1 conflict resolved (docs/DECISIONS.md); head is [`a723792`](https://github.com/d3mlabs/dev/commit/a723792c46259bdd8dbb0e87a9cfd9e50fa52d0d).\n>\n> Merge conflict in `docs/DECISIONS.md` resolved by keeping both sides' notes; full suite passes. No learnings captured — the conflict was a diff-local append collision, not a generalizable lesson.\n\n---\n\n> ⚙️ [workflow run](https://github.com/d3mlabs/dev/actions/runs/51511517965) · model: `claude-fable-5-1`"
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

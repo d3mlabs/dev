@@ -145,7 +145,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
   test "resume lifts #{label}, `held` first, and names what it lifted; an issue carrying neither has nothing written" do
     Given
     issues = FakeLabelStore.new.seed(ref("demo#10"), *carried)
-    acts = Acts.new(issues: issues, store: FakePlanStore.new)
+    acts = Acts.new(issues: issues, store: store_with)
 
     When
     result = acts.resume(ref("demo#10"))
@@ -161,13 +161,76 @@ class Dev::Plan::BoardActsTest < Minitest::Test
     "`held`"   | ["held", "ai"]     | ["held"]           | [HELD]         | ["ai"] | "resumed demo#10 — lifted held"
     "`failed`" | ["failed"]         | ["failed"]         | [FAILED]       | []     | "resumed demo#10 — cleared failed"
     "both"     | ["failed", "held"] | ["held", "failed"] | [HELD, FAILED] | []     | "resumed demo#10 — lifted held and cleared failed"
-    "neither"  | ["ai"]             | []                 | []             | ["ai"] | "demo#10 is neither held nor failed"
+    "neither"  | ["ai"]             | []                 | []             | ["ai"] | "demo#10 is neither held nor failed, and carries no rework count"
+  end
+
+  # dev#1338: the resume is the one exit from a cap spent — the count
+  # comment on the node's open PR edited back to none, read back.
+  test "resume resets the rework count on the node's open PR — #{label} — and says so; the labels' lifting stands beside it" do
+    Given
+    issues = FakeLabelStore.new.seed(ref("demo#10"), *carried)
+    pull_request = pr_of(standing)
+    counted = issues.seed_comment(pull_request.ref, "#{Dev::Plan::ReworkCount.marker(passes: 2, spent: spent)}\n🔁 rework 2 of 2")
+    acts = Acts.new(issues: issues, store: store_with(pull_request: pull_request))
+
+    When
+    result = acts.resume(ref("demo#10"))
+
+    Then "the comment reads no passes; the line names the reset"
+    result == Acts::Acted.new(act: Acts::Act::Resume, ref: ref("demo#10"), written: true, lifted: marks, count_reset: true)
+    result.line(from: REPO) == line
+    Dev::Plan::ReworkCount.find(issues.comments(pull_request.ref)) ==
+      Dev::Plan::ReworkCount.new(passes: 0, spent: false, comment_id: counted.id, comment_url: counted.url)
+    issues.comments(pull_request.ref).fetch(0).body.include?("rework count reset by `dev plan resume #{REPO}#10`")
+
+    Where
+    label                                    | carried  | standing   | spent | marks  | line
+    "a count spent on a ❌ red PR, no mark"   | []       | :red       | true  | []     | "resumed demo#10 — reset the rework count"
+    "a count under the cap, held"            | ["held"] | :red       | false | [HELD] | "resumed demo#10 — lifted held and reset the rework count"
+    "a count on a PR mergeable now, no mark" | []       | :mergeable | false | []     | "resumed demo#10 — reset the rework count"
+  end
+
+  test "resume has no count to reset when #{label}: the comments are left as they are" do
+    Given
+    issues = FakeLabelStore.new.seed(ref("demo#10"), "held")
+    pull_request = pr_of(standing)
+    issues.seed_comment(pull_request.ref, comment) if pull_request && comment
+    acts = Acts.new(issues: issues, store: store_with(pull_request: pull_request))
+
+    When
+    result = acts.resume(ref("demo#10"))
+
+    Then
+    result == Acts::Acted.new(act: Acts::Act::Resume, ref: ref("demo#10"), written: true, lifted: [HELD])
+    result.line(from: REPO) == "resumed demo#10 — lifted held"
+    issues.writes == [[:remove, "#{REPO}#10", "held"]]
+
+    Where
+    label                               | standing | comment
+    "the node has no PR"                | :none    | nil
+    "the PR merged"                     | :merged  | "#{Dev::Plan::ReworkCount.marker(passes: 1)}\n🔁 rework 1 of 3"
+    "the PR carries no count"           | :red     | "a review"
+    "the count already reads no passes" | :red     | "#{Dev::Plan::ReworkCount.marker(passes: 0)}\n🔁 reset"
+  end
+
+  test "a resume whose node the store cannot read is refused before any write" do
+    Given
+    issues = FakeLabelStore.new.seed(ref("demo#10"), "held")
+    store = store_with.refuse_next(Dev::Plan::Store::UnreadableError.new("demo#10 cannot be read: HTTP 403"))
+    acts = Acts.new(issues: issues, store: store)
+
+    When
+    result = acts.resume(ref("demo#10"))
+
+    Then
+    result == Acts::Refused.new(act: Acts::Act::Resume, ref: ref("demo#10"), reason: "could not be resumed — demo#10 cannot be read: HTTP 403")
+    issues.writes == []
   end
 
   test "a label write whose readback disagrees is refused by what the store answers, never by what was asked: #{label}" do
     Given "a store whose writes change nothing"
     issues = FakeLabelStore.new.seed(ref("demo#10"), *carried).stick!
-    acts = Acts.new(issues: issues, store: FakePlanStore.new)
+    acts = Acts.new(issues: issues, store: store_with)
 
     When
     result = acts.public_send(act, ref("demo#10"))
@@ -188,7 +251,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
   test "a resume whose first mark sticks stops there: the marks after it are not written" do
     Given
     issues = FakeLabelStore.new.seed(ref("demo#10"), "held", "failed").stick!
-    acts = Acts.new(issues: issues, store: FakePlanStore.new)
+    acts = Acts.new(issues: issues, store: store_with)
 
     When
     result = acts.resume(ref("demo#10"))
@@ -201,7 +264,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
   test "a write the store refuses is a Refused with the store's words, never a raise: #{label}" do
     Given
     issues = FakeLabelStore.new.seed(ref("demo#10"), *carried).refuse!
-    acts = Acts.new(issues: issues, store: FakePlanStore.new)
+    acts = Acts.new(issues: issues, store: store_with)
 
     When
     result = acts.public_send(act, ref("demo#10"))
@@ -307,7 +370,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
     dir = Dir.mktmpdir("dev-plan-acts-")
     record = record_in(dir)
     model = model_of(labels: carried)
-    acts = Acts.new(issues: FakeLabelStore.new.seed(ref("demo#10"), *carried), store: FakePlanStore.new)
+    acts = Acts.new(issues: FakeLabelStore.new.seed(ref("demo#10"), *carried), store: store_with)
 
     When
     result = acts.resume(ref("demo#10"), model: model, record: record)
@@ -335,7 +398,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
     model = model_of(labels: carried)
     issues = FakeLabelStore.new.seed(ref("demo#10"), *carried)
     posture.call(issues)
-    acts = Acts.new(issues: issues, store: FakePlanStore.new)
+    acts = Acts.new(issues: issues, store: store_with)
     before = derived(model)
 
     When
@@ -434,7 +497,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
   test "the verbs hand no model and no record: a hold and a resume act on the store alone" do
     Given
     issues = FakeLabelStore.new.seed(ref("demo#10"), "held")
-    acts = Acts.new(issues: issues, store: FakePlanStore.new)
+    acts = Acts.new(issues: issues, store: store_with)
 
     When
     resumed = acts.resume(ref("demo#10"))
