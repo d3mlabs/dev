@@ -220,8 +220,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
     When "creating a plan"
     accessor.new_plan("Carve system", blank: false, org: false)
 
-    Then "the issue body is the H1 plus dev's bundled template, the file is linked, and the verb is one frame: " \
-         "the gh create as a spin, the result and the file as notes, no staleness warning"
+    Then "the issue body is the H1 plus dev's bundled template, the file is linked, the plan unheld — no label written " \
+         "(plans#139, dev#1297) — and the verb is one frame: the gh create as a spin, the result and the file as notes, no staleness warning"
     issues.get(REPO, 1).body.start_with?("# Carve system\n")
     issues.get(REPO, 1).body.include?("## Problem / Opportunity")
     issues.get(REPO, 1).body.include?("## Tech design")
@@ -229,12 +229,12 @@ class Dev::Plan::AccessorTest < Minitest::Test
     header.issue_ref == "#{REPO}#1"
     header.synced_at == issues.get(REPO, 1).updated_at
     body == issues.get(REPO, 1).body
-    issues.labels(Dev::Plan::IssueRef.new(owner_repo: REPO, number: 1)) == [Dev::Plan::Node::HELD_LABEL]
+    issues.labels(Dev::Plan::IssueRef.new(owner_repo: REPO, number: 1)) == []
+    issues.writes.none? { |write| write.first == :add_labels }
     ui.rows == [
       [:frame, "Creating \"Carve system\" at #{REPO}", 0],
       [:spin, "Creating the issue at #{REPO}", 1],
-      [:spin, "Holding it (`held`)", 1],
-      [:note, "{{v}} created #{REPO}#1 (https://github.com/#{REPO}/issues/1) — held", 1],
+      [:note, "{{v}} created #{REPO}#1 (https://github.com/#{REPO}/issues/1)", 1],
       [:note, "plan file: #{root / ".cursor" / "plans" / "gh-1-carve-system.plan.md"}", 1],
     ]
 
@@ -350,6 +350,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     issues.get("d3mlabs/plans", 1).title == "Org roadmap"
     issues.get("d3mlabs/plans", 1).body.include?("Target repos:")
     issues.get("d3mlabs/plans", 1).body.include?("## Problem / Opportunity")
+    issues.writes.none? { |write| write.first == :add_labels }
     ui.rows.find { |kind, _text, _depth| kind == :spin } == [:spin, "Creating the issue at d3mlabs/plans", 1]
     header, body = read_plan(root, "gh-plans-1-org-roadmap.plan.md")
     header.owner_repo == "d3mlabs/plans"
@@ -372,19 +373,19 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor.new_plan("Port lane", blank: true, org: false, parent: "1", blocked_by: ["#2", "d3mlabs/dev#993"])
 
     Then "the issue exists and is linked locally as before; it was added under the parent by its id, each blocker became " \
-         "an edge on it, the frame spun each write, and the confirmation names the placement"
+         "an edge on it, no label was written, the frame spun each write, and the confirmation names the placement"
     issues.get(REPO, 3).title == "Port lane"
     read_plan(root, "gh-3-port-lane.plan.md").fetch(0).issue_ref == "#{REPO}#3"
     issues.sub_issue_adds == [["#{REPO}#1", 1003]]
     issues.blocked_by_adds == [["#{REPO}#3", "#{REPO}#2"], ["#{REPO}#3", "d3mlabs/dev#993"]]
+    issues.writes.none? { |write| write.first == :add_labels }
     ui.rows == [
       [:frame, "Creating \"Port lane\" at #{REPO}", 0],
       [:spin, "Creating the issue at #{REPO}", 1],
       [:spin, "Adding it under #{REPO}#1", 1],
       [:spin, "Blocking it on #{REPO}#2", 1],
       [:spin, "Blocking it on d3mlabs/dev#993", 1],
-      [:spin, "Holding it (`held`)", 1],
-      [:note, "{{v}} created #{REPO}#3 (https://github.com/#{REPO}/issues/3) — sub-issue of #{REPO}#1 — blocked by #{REPO}#2, d3mlabs/dev#993 — held", 1],
+      [:note, "{{v}} created #{REPO}#3 (https://github.com/#{REPO}/issues/3) — sub-issue of #{REPO}#1 — blocked by #{REPO}#2, d3mlabs/dev#993", 1],
       [:note, "plan file: #{root / ".cursor" / "plans" / "gh-3-port-lane.plan.md"}", 1],
     ]
 
@@ -424,6 +425,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     issues.get("d3mlabs/ai-flow", 2).body.include?("## Problem / Opportunity")
     issues.get("d3mlabs/ai-flow", 2).body.lines.none? { |line| line.start_with?("Target repos:") }
     issues.sub_issue_adds == [["d3mlabs/ai-flow#1", 1002]]
+    issues.writes.none? { |write| write.first == :add_labels }
     header, _body = read_plan(root, "gh-ai-flow-2-re-homed-node.plan.md")
     header.issue_ref == "d3mlabs/ai-flow#2"
     ui.rows.take(2) == [
@@ -1634,9 +1636,10 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor.link("2", file: (plans / "a.plan.md").to_s, org: false, parent: "1", blocked_by: ["https://github.com/#{REPO}/issues/1"])
     accessor.link((plans / "b.plan.md").to_s, file: nil, org: false, parent: "1", blocked_by: [])
 
-    Then "the existing issue was placed by its own id, the new one by its; the edge reads the URL form"
+    Then "the existing issue was placed by its own id, the new one by its; the edge reads the URL form; neither was labelled"
     issues.sub_issue_adds == [["#{REPO}#1", 1002], ["#{REPO}#1", 1003]]
     issues.blocked_by_adds == [["#{REPO}#2", "#{REPO}#1"]]
+    issues.writes.none? { |write| write.first == :add_labels }
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -1726,8 +1729,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
     When "canonizing it into another repo"
     accessor.link(draft.to_s, file: nil, org: false, repo: "ai-flow")
 
-    Then "the issue is ai-flow's and the file is prefixed with the repo"
+    Then "the issue is ai-flow's, unlabelled, and the file is prefixed with the repo"
     issues.get("d3mlabs/ai-flow", 1).title == "Fresh node"
+    issues.writes.none? { |write| write.first == :add_labels }
     header, _body = read_plan(root, "gh-ai-flow-1-fresh-node.plan.md")
     header.issue_ref == "d3mlabs/ai-flow#1"
     ui.rows.first == [:frame, "Creating an issue from #{draft} at d3mlabs/ai-flow", 0]
@@ -1748,16 +1752,18 @@ class Dev::Plan::AccessorTest < Minitest::Test
     When "canonizing it"
     accessor.link(draft.to_s, file: nil, org: false)
 
-    Then "the issue is created from the H1 title with the draft's body; one frame, the create spun, the result and the file noted"
+    Then "the issue is created from the H1 title with the draft's body, unheld — no label written (plans#139, dev#1297); " \
+         "one frame, the create spun, the result and the file noted"
     issues.get(REPO, 1).title == "Fresh plan"
     issues.get(REPO, 1).body == "# Fresh plan\n\nContent.\n"
     header, _body = read_plan(root, "gh-1-fresh-plan.plan.md")
     header.issue_ref == "#{REPO}#1"
+    issues.labels(Dev::Plan::IssueRef.new(owner_repo: REPO, number: 1)) == []
+    issues.writes.none? { |write| write.first == :add_labels }
     ui.rows == [
       [:frame, "Creating an issue from #{draft} at #{REPO}", 0],
       [:spin, "Creating the issue at #{REPO}", 1],
-      [:spin, "Holding it (`held`)", 1],
-      [:note, "{{v}} created #{REPO}#1 from #{draft} (https://github.com/#{REPO}/issues/1) — held", 1],
+      [:note, "{{v}} created #{REPO}#1 from #{draft} (https://github.com/#{REPO}/issues/1)", 1],
       [:note, "plan file: #{root / ".cursor" / "plans" / "gh-1-fresh-plan.plan.md"}", 1],
     ]
 
