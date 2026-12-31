@@ -1,7 +1,9 @@
 # typed: strict
 # frozen_string_literal: true
 
+require_relative "../value_equality"
 require_relative "derivation"
+require_relative "driver_identity"
 require_relative "issue_ref"
 require_relative "node"
 require_relative "pull_request"
@@ -39,8 +41,47 @@ module Dev
     # files were the model — no row for a plan's root, which the stream
     # never speaks a `state` for; and with no reach, a readback of labels
     # has nothing to derive over and changes no row.
+    #
+    # The model derives as the driver's pass derives (plans#139, *the
+    # driver is the assignee*; dev#1300): under the identity the record
+    # names, so a leaf another identity drives, or nobody does, is a
+    # `driven-by` row naming them, as the stream says it — and the same
+    # fact read at the ref the build stands on is the board's `standing`:
+    # driving the plan, observing another identity's, or looking at
+    # nobody's. Observe mode is no flag — it is what every pass does when
+    # the plan's driver is not the identity, and the footer reads it off
+    # the model.
     class BoardModel
       extend T::Sig
+
+      # How the board's driver stands to the plan it was opened on
+      # (plans#139, *driving is claiming*; dev#1300), read off the driver
+      # the reach derives for the ref the build stands on — its own
+      # driving assignee, else its nearest ancestor's — against the
+      # identity the driver drives as.
+      class Standing < T::Struct
+        extend T::Sig
+        include Dev::ValueEquality::Derived
+
+        # The plan's driver; nil when nobody drives it — no driving
+        # assignee on the ref or up its lineage — and `b` claims it.
+        const :driver, T.nilable(DriverIdentity)
+        # Whether the driver is another identity: the board observes —
+        # every pass derives and draws the plan, lists the runs its
+        # relays started, and starts nothing; `b` is theirs.
+        const :observing, T::Boolean
+
+        # @return [Boolean] whether nobody drives the plan
+        sig { returns(T::Boolean) }
+        def unowned?
+          driver.nil?
+        end
+
+        sig { override.returns(T::Array[T.anything]) }
+        def equality_members
+          [driver, observing]
+        end
+      end
 
       # One node as the board draws it: the fields a `state` event carries
       # (`BuildEvent::NodeState#fields`), so a row derived here and a row
@@ -181,22 +222,37 @@ module Dev
         # @param rework [ReworkRule, nil] the rule the driver derives `rework`
         #   by (dev#1338), as its record keeps it — so the board reads
         #   the same verdict; nil for a driver without one
+        # @param identity [DriverIdentity, nil] the identity the driver
+        #   drives as (dev#1300), as its record keeps it — a leaf another
+        #   identity drives, or nobody does, derives `driven-by` as the
+        #   pass derives it; nil for a record from before the identity
+        #   was kept, which applies no driver rule
         # @return [BoardModel]
         sig do
-          params(reach: Reach, runs: T::Hash[IssueRef, Run], upstream: T::Boolean, paused: T::Boolean, rework: T.nilable(ReworkRule)).returns(BoardModel)
+          params(
+            reach: Reach, runs: T::Hash[IssueRef, Run], upstream: T::Boolean, paused: T::Boolean, rework: T.nilable(ReworkRule),
+            identity: T.nilable(DriverIdentity),
+          ).returns(BoardModel)
         end
-        def derive(reach:, runs:, upstream:, paused: false, rework: nil)
-          new(rows: rows_of(reach, runs, upstream, rework), paused: paused, reach: reach, runs: runs, upstream: upstream, rework: rework)
+        def derive(reach:, runs:, upstream:, paused: false, rework: nil, identity: nil)
+          new(
+            rows: rows_of(reach, runs, upstream, rework, identity), paused: paused, reach: reach, runs: runs, upstream: upstream, rework: rework,
+            identity: identity,
+          )
         end
 
         # @param reach [Reach] the graph as the store now reads it
         # @param runs [Hash{IssueRef => Run}] each node's latest run
         # @param upstream [Boolean] whether the build is a `--reach` one, its members the upstream too
         # @param rework [ReworkRule, nil] the driver's rework rule, if one
+        # @param identity [DriverIdentity, nil] the identity the driver drives as, if the record keeps one
         # @return [Array<Row>] a row per member of the build, in the reach's order
-        sig { params(reach: Reach, runs: T::Hash[IssueRef, Run], upstream: T::Boolean, rework: T.nilable(ReworkRule)).returns(T::Array[Row]) }
-        def rows_of(reach, runs, upstream, rework = nil)
-          derived = Derivation.new(reach: reach, runs: runs, rework: rework).call
+        sig do
+          params(reach: Reach, runs: T::Hash[IssueRef, Run], upstream: T::Boolean, rework: T.nilable(ReworkRule), identity: T.nilable(DriverIdentity))
+            .returns(T::Array[Row])
+        end
+        def rows_of(reach, runs, upstream, rework = nil, identity = nil)
+          derived = Derivation.new(reach: reach, runs: runs, rework: rework, identity: identity).call
           members = reach.members(upstream: upstream)
           tops = members.filter_map { |ref| reach.node(ref).parent }.uniq.select { |plan| reach.include?(plan) } - members
           reach.nodes.keys.select { |ref| members.include?(ref) || tops.include?(ref) }.map do |ref|
@@ -225,19 +281,41 @@ module Dev
       # @param runs [Hash{IssueRef => Run}] each node's latest run, for the rows to derive again over
       # @param upstream [Boolean] whether the build is a `--reach` one
       # @param rework [ReworkRule, nil] the driver's rework rule, for the rows to derive again under
+      # @param identity [DriverIdentity, nil] the identity the driver drives as, for the rows to derive again under
       sig do
         params(
           rows: T::Array[Row], paused: T::Boolean, reach: T.nilable(Reach), runs: T::Hash[IssueRef, Run], upstream: T::Boolean,
-          rework: T.nilable(ReworkRule),
+          rework: T.nilable(ReworkRule), identity: T.nilable(DriverIdentity),
         ).void
       end
-      def initialize(rows:, paused: false, reach: nil, runs: {}, upstream: false, rework: nil)
+      def initialize(rows:, paused: false, reach: nil, runs: {}, upstream: false, rework: nil, identity: nil)
         @rows = T.let(index(rows), T::Hash[IssueRef, Row])
         @paused = paused
         @reach = reach
         @runs = runs
         @upstream = upstream
         @rework = rework
+        @identity = identity
+      end
+
+      # How the board's driver stands to the plan (dev#1300): the driver
+      # of the ref the build stands on, as the reach derives it, against
+      # the identity — another identity's is observed, nobody's is
+      # unowned, the identity's own is driven. Nothing to read it from
+      # without a reach (rows read off the stream) or an identity (a
+      # record from before it was kept): the driver rule then applies to
+      # no row either, and the board stands as it did before the rule.
+      #
+      # @return [Standing, nil] nil when the model cannot read it
+      sig { returns(T.nilable(Standing)) }
+      def standing
+        reach = @reach
+        identity = @identity
+        root = reach&.root
+        return nil if reach.nil? || identity.nil? || root.nil?
+
+        driver = reach.driver_of(root)
+        Standing.new(driver: driver, observing: !driver.nil? && driver != identity)
       end
 
       # The store's readback of a node's labels applied (dev#1281): the
@@ -257,7 +335,7 @@ module Dev
 
         applied = reach.with_node(reach.node(ref).with_labels(labels))
         @reach = applied
-        @rows = index(self.class.rows_of(applied, @runs, @upstream, @rework))
+        @rows = index(self.class.rows_of(applied, @runs, @upstream, @rework, @identity))
       end
 
       # The store's readback of a node's assignees applied (plans#139,
@@ -276,7 +354,7 @@ module Dev
 
         applied = reach.with_node(reach.node(ref).with_assignees(assignees))
         @reach = applied
-        @rows = index(self.class.rows_of(applied, @runs, @upstream, @rework))
+        @rows = index(self.class.rows_of(applied, @runs, @upstream, @rework, @identity))
       end
 
       # The record's readback of the driver's flag applied (dev#1281).

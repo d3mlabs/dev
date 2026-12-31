@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require_relative "check"
+require_relative "driver_identity"
 require_relative "issue_ref"
 require_relative "snapshot"
 require_relative "state_column"
@@ -24,8 +25,6 @@ module Dev
 
       # What a line says when the snapshot has no node to show.
       EMPTY = "no nodes"
-      # What a row says of a node nobody drives: no assignee on it or any ancestor.
-      NO_DRIVER = "no driver"
       # What the ready row opens with; its continuations hang under the refs.
       READY_PREFIX = "ready: "
       # Where a check row's continuations hang: under the word after its glyph.
@@ -75,14 +74,15 @@ module Dev
 
       # Whose the node is (plans#139, *the driver is the assignee*;
       # dev#1295): every row says, so a reader sees which relay each node
-      # waits on — and that nobody drives one — without asking GitHub.
+      # waits on — and that nobody drives one — without asking GitHub, in
+      # the words the board's footer names the plan's driver by (dev#1300).
       #
       # @param row [Snapshot::Row]
       # @return [String] `driver <login>` or `no driver`
       sig { params(row: Snapshot::Row).returns(String) }
       def driver_of(row)
         driver = row.driver
-        driver ? "driver #{driver.login}" : NO_DRIVER
+        driver ? driver.caption : DriverIdentity::NO_DRIVER
       end
 
       sig { params(snapshot: Snapshot, from: String).returns(TerminalRow) }
