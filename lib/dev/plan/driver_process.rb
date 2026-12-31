@@ -8,7 +8,7 @@ require_relative "build_record"
 module Dev
   module Plan
     # A local driver as a process of its own (dev#1161): `dev plan
-    # build-driver`, started by the watcher `build --local` becomes in a
+    # drive`, started by the watcher `build --local` becomes in a
     # process group the driver leads, its stdin the null device and its
     # stdout and stderr the record's `driver.log` — so the terminal's
     # Ctrl-C and hangup reach the watcher alone, and the watcher gone
@@ -35,7 +35,7 @@ module Dev
         # Start the driver: its record directory made, its log opened
         # fresh, the process spawned into a group of its own.
         #
-        # @param argv [Array<String>] the whole command line, `dev plan build-driver …`
+        # @param argv [Array<String>] the whole command line, `dev plan drive …`
         # @param env [Hash{String => String, nil}] what the child's environment gets on top of this process's
         # @param dir [Pathname] the record's directory, named by the dispatch id
         # @param chdir [Pathname] where the driver runs: the checkout
@@ -52,9 +52,9 @@ module Dev
 
         # Stop a driver by pid: the interrupt to the group it leads — an
         # operator's driver, its passes with it — or to the driver alone
-        # when it leads none: a sub-plan's driver is its parent's child,
-        # in the parent build's group, and stopping it must not stop the
-        # parent.
+        # when it leads none: a record from before plans#139 may name a
+        # sub-plan's driver, its parent's child in the parent build's
+        # group, and stopping it must not stop the parent.
         #
         # @param pid [Integer] the driver's pid, as its record holds it
         # @return [void]

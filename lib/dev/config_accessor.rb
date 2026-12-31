@@ -30,6 +30,8 @@ module Dev
     class UnsetKeyError < RuntimeError; end
 
     USAGE = T.let("usage: dev config list | get <key> | set <key> <value>", String)
+    # What a retired key's row ends with when it is set: nothing reads it.
+    UNUSED_MARK = "  unused"
 
     # @param settings [Dev::Settings]
     sig { params(settings: Dev::Settings).void }
@@ -38,7 +40,8 @@ module Dev
     end
 
     # `dev config list`: every known key with its resolved value and source
-    # layer.
+    # layer — a retired key set somewhere marked `unused`, and said in
+    # full after the rows (Settings#unused_aliases).
     #
     # @param out [IO]
     # @return [void]
@@ -48,8 +51,10 @@ module Dev
       Dev::Settings::KNOWN_KEYS.each_key do |key|
         value, source = @settings.lookup(key)
         rendered = (source == :unset) ? "(unset)" : "#{value}  (#{source})"
+        rendered += UNUSED_MARK if source != :unset && Dev::Settings::DEPRECATED_KEYS.key?(key)
         out.puts "#{key.ljust(width)}  #{rendered}"
       end
+      @settings.unused_aliases.each { |unused| out.puts unused.line }
     end
 
     # `dev config get <key>`: print the key's resolved value.

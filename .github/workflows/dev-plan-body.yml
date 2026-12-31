@@ -7,10 +7,11 @@
 # d3mlabs/dev/.github/workflows/dev-plan-body.yml@v0` — `v0` being dev's
 # gh channel's series head, moved by `dev deploy gh` from each release and
 # by nothing else. A `dev plan build` driver dispatches the stub on the
-# node repo's default branch, once per ready node of a plan that lands
-# there and once per sub-plan whose driver it delegates, and finds the run
-# by the name the stub computes from the inputs (`workflow_dispatch`
-# returns no run id).
+# node repo's default branch, once per ready leaf of a plan that lands
+# there, at any depth — one driver drives the whole tree, and a sub-plan
+# is derived, never started (plans#139) — and finds the run by the name
+# the stub computes from the inputs (`workflow_dispatch` returns no run
+# id).
 #
 # The body is not at the stub's path, unlike the lifecycle body, because
 # dev is an adopter of its own plan workflow (plans#110; dev#1081): the
@@ -20,12 +21,13 @@
 #
 # The job runs on the self-hosted runners carrying the `runner` label —
 # the agent role's pool serving the repo — and runs one verb: `dev plan
-# build-node <plan> <node>` for a node, `dev plan build <plan> --watch`
-# when `node` is empty (a sub-plan's driver: the one long orchestrator
-# job of its plan, alive while its nodes have successors to dispatch,
-# building its subtree and nothing beyond — the selection was the
-# operator's, once, at the root). `rework: true` (dev#1339; plans#128's
-# dispatched rework pass) runs the node's verb as `build-node --rework`:
+# build-node <plan> <node>`. An empty `node` is the spelling a stub from
+# before plans#139 could send for a sub-plan's own driver; this release
+# still runs it as `dev plan build <plan> --watch` under a deprecation
+# warning, and the next refuses it — the stub dev ships now declares
+# `node` required, so a dispatch without one cannot be built. `rework:
+# true` (dev#1339; plans#128's dispatched rework pass) runs the node's
+# verb as `build-node --rework`:
 # the pass on the node's existing PR branch, rebased onto its base and
 # pushed back under the same PR as the App — so the node's open PR is
 # that pass's input, and not the sign of work underway it is for a
@@ -48,16 +50,16 @@ on:
   workflow_call:
     inputs:
       plan:
-        description: "the plan being built, as `owner/repo#n`"
+        description: "the plan the node is a node of, as `owner/repo#n` (the node itself for a leaf built alone)"
         required: true
         type: string
       node:
-        description: "the node to build, as `owner/repo#n`; empty dispatches the plan's own driver (a sub-plan)"
+        description: "the node to build, as `owner/repo#n` — a leaf, always; empty is deprecated (a stub from before plans#139) and refused next release"
         required: false
         type: string
         default: ""
       bases:
-        description: "the node's base refs — its dependencies' PR heads — comma-separated; empty for a root node or a driver"
+        description: "the node's base refs — its dependencies' PR heads — comma-separated; empty for a root node"
         required: false
         type: string
         default: ""
@@ -116,7 +118,7 @@ jobs:
 
       # The driver's derivation made once more, here, before anything is
       # minted or marked: the concurrency group queued this run behind an
-      # earlier dispatch of the same node (or the same plan's driver) and
+      # earlier dispatch of the same node and
       # cancelled neither, so the earlier one may have finished into a PR
       # or still be running. An open PR on the node's branch (`ai/<n>-…`)
       # or an earlier in-progress run of this workflow with this run's
@@ -171,7 +173,9 @@ jobs:
       # verb's writes to the forge are the App's: `GH_TOKEN` is the minted
       # token, on this step and no other. A rework names `--rework`: the
       # one flag the dispatch carries, since the verb reads the rest off
-      # the environment.
+      # the environment. An empty node — a sub-plan's driver, as a stub
+      # from before plans#139 dispatched one — still runs this release,
+      # under the warning; the next release refuses it.
       - name: Run the verb
         if: ${{ steps.underway.outputs.underway != 'true' }}
         shell: bash
@@ -188,6 +192,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$DEV_PLAN_NODE" ]; then
+            echo "::warning::deprecated: a dispatch without a node is a sub-plan's driver, which plans#139 retired — one driver drives the whole tree; run \`dev plan init\` to refresh the stub. Refused next release."
             dev plan build "$DEV_PLAN_PLAN" --watch
           elif [ "$DEV_PLAN_REWORK" = true ]; then
             dev plan build-node "$DEV_PLAN_PLAN" "$DEV_PLAN_NODE" --rework

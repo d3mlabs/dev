@@ -238,16 +238,18 @@ class Dev::Plan::DerivationTest < Minitest::Test
     "failed once every node is done"    | ["failed"]      | [[Dev::Plan::Closure::Completed, nil, false]]                                               | State::Done
   end
 
-  test "a sub-plan labelled failed whose own driver is in flight derives running: the driver running is the one that clears it" do
+  test "a sub-plan labelled failed derives failed whatever its leaves run: a sub-plan has no run of its own, and one recorded against its ref is nobody's (plans#139)" do
     Given
     store = FakePlanStore.new
       .add("plans#1", title: "Plan")
       .add("plans#2", title: "Sub-plan", parent: "plans#1", labels: ["failed"])
       .add("dev#10", title: "Node", parent: "plans#2")
-    runs = { ref("plans#2") => Run.new(status: Run::Status::InProgress, outcome: nil, url: "https://github.com/d3mlabs/dev/actions/runs/3") }
+    leaf_running = { ref("dev#10") => Run.new(status: Run::Status::InProgress, outcome: nil, url: "https://github.com/d3mlabs/dev/actions/runs/2") }
+    stale_own = { ref("plans#2") => Run.new(status: Run::Status::InProgress, outcome: nil, url: "https://github.com/d3mlabs/dev/actions/runs/3") }
 
     Expect
-    state_of(store, "plans#1", "plans#2", runs: runs) == State::Running
+    state_of(store, "plans#1", "plans#2", runs: leaf_running) == State::Failed
+    state_of(store, "plans#1", "plans#2", runs: stale_own) == State::Failed
     state_of(store, "plans#1", "plans#2") == State::Failed
   end
 

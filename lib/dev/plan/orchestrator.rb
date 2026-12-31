@@ -22,9 +22,12 @@ module Dev
     # readiness-driven*, *the driver holds nothing GitHub does not*): one
     # `reconcile` reads the ref's reach off the store, asks the executor
     # for the runs it knows, derives every node's state, reports each as a
-    # `state` event, and starts — through the executor — every node of
-    # the reach whose blockers are done or built, as a node's pass for a
-    # leaf and as its own driver for a sub-plan. Nothing is stored between
+    # `state` event, and starts — through the executor — every leaf of
+    # the reach whose blockers are done or built, at any depth, as the
+    # node's pass. A sub-plan is derived from its nodes and never started
+    # (plans#139, *one driver per tree*): one driver drives the whole
+    # tree, so no child driver, no child stream and no run is ever
+    # recorded against a sub-plan. Nothing is stored between
     # passes: a restarted driver derives the same answer, and two drivers
     # on one node converge through the executor's lock. `run` is the loop
     # plans#121 runs once per event: reconcile, wait for a run to finish
@@ -34,15 +37,14 @@ module Dev
     # ends for it, so a derivation repeated only at a pass's end would
     # hold the last pass's answer until an unrelated node finished.
     #
-    # What a pass schedules is the ref's subtree — a leaf itself, a plan's
-    # direct nodes — an external blocker waiting in place; under `reach`
-    # (plans#104, *a build is the ref's subtree; `--reach` is the selection
-    # that follows blockers into other plans*) every upstream blocker the
-    # reach followed is scheduled too, a sub-plan blocker as a driver. A
-    # sub-plan's descendants are derived and reported on every pass, never
-    # scheduled here: its driver schedules them. A held node is never
-    # started and never lifted; a node whose repo the executor cannot run
-    # is a placeholder; a manual node waits for a human.
+    # What a pass schedules is every leaf of the ref's subtree — a leaf
+    # itself, a plan's nodes and its sub-plans' nodes however deep — an
+    # external blocker waiting in place; under `reach` (plans#104, *a
+    # build is the ref's subtree; `--reach` is the selection that follows
+    # blockers into other plans*) every upstream leaf the reach followed
+    # is scheduled too, a sub-plan blocker through its leaves. A held node
+    # is never started and never lifted; a node whose repo the executor
+    # cannot run is a placeholder; a manual node waits for a human.
     #
     # A driver can be paused (dev#1225): the `paused` reader it is built
     # with — a local driver's is its build record's flag — is asked once
@@ -228,8 +230,6 @@ module Dev
       # @param model [String, nil] `--model`, passed to every node built
       # @param dry [Boolean] derive and report, start nothing
       # @param driver_run [String, nil] this driver's run URL; nil on a laptop
-      # @param driver_runner [String, nil] the runner label a sub-plan's
-      #   driver dispatch carries — the orchestrator pool; the node's label when nil
       # @param clock [Proc] the instant now — what a hold measures its remainder against
       # @param sleeper [Proc] how the loop holds still for seconds with no run in flight
       # @param paused [Proc] whether the driver is paused, asked once per
@@ -266,7 +266,6 @@ module Dev
           model: T.nilable(String),
           dry: T::Boolean,
           driver_run: T.nilable(String),
-          driver_runner: T.nilable(String),
           clock: Clock,
           sleeper: Sleeper,
           paused: Paused,
@@ -279,7 +278,7 @@ module Dev
         ).void
       end
       def initialize(graph_reader:, executor:, listener:, requester:, runner:, watch_tick:, reach: false, model: nil, dry: false,
-        driver_run: nil, driver_runner: nil, clock: DEFAULT_CLOCK, sleeper: DEFAULT_SLEEPER, paused: DEFAULT_PAUSED, attended: false,
+        driver_run: nil, clock: DEFAULT_CLOCK, sleeper: DEFAULT_SLEEPER, paused: DEFAULT_PAUSED, attended: false,
         meter: ReadMeter.new, refresh: DEFAULT_REFRESH, wake: nil, rework_requested: DEFAULT_REWORK_REQUESTED,
         clear_rework: DEFAULT_CLEAR_REWORK)
         @graph_reader = graph_reader
@@ -292,7 +291,6 @@ module Dev
         @model = model
         @dry = dry
         @driver_run = driver_run
-        @driver_runner = T.let(driver_runner || runner, String)
         @clock = clock
         @sleeper = sleeper
         @paused = paused
@@ -316,7 +314,7 @@ module Dev
       end
 
       # The plans a `reach` build enters beyond the ref's subtree, each
-      # with the nodes it runs there — what the CLI says before the first
+      # with the leaves it runs there — what the CLI says before the first
       # pass, as information. Empty without `reach`: a bare build never
       # leaves the subtree.
       #
@@ -328,7 +326,7 @@ module Dev
 
         reach = @graph_reader.reach(plan)
         _runs, derivation = derive(reach)
-        pending = upstream_scheduled(reach).reject { |ref| derivation.satisfies_dependents?(ref) }
+        pending = upstream_leaves(reach).reject { |ref| derivation.satisfies_dependents?(ref) }
         pending.group_by { |ref| reach.plan_root_of(ref).ref }
       end
 
@@ -365,7 +363,7 @@ module Dev
         members.each { |ref| emit_state(reach, ref, derived.fetch(ref), runs[ref]) }
         ready = paused ? [] : scheduled(reach).select { |ref| startable?(reach, ref, derived, runs) }
         started = ready.to_h { |ref| [ref, start(reach, ref, rework: derived.fetch(ref).state == State::Built)] }
-        report_started(reach, runs, started.transform_values(&:last).compact)
+        report_started(reach, runs, derived, started.transform_values(&:last).compact)
         say_budget(reach)
         @refresh.call(reach)
         Pass.new(reach: reach, derived: derived, runs: runs, members: members, dispatched: started.values.map(&:first), paused: paused)
@@ -656,35 +654,43 @@ module Dev
 
       # The nodes this pass started, derived again over the runs the
       # executor answered for them: `running` for a pass in this process,
-      # `queued` or `running` for one dispatched. Nothing under `dry`,
-      # which starts nothing and so has no run to say.
+      # `queued` or `running` for one dispatched — and with them every
+      # plan in the reach the start moved, a sub-plan reading `running`
+      # off its leaf the pass it starts (plans#139): the one stream is
+      # what the board reads, so a row never lags the leaf under it.
+      # Nothing under `dry`, which starts nothing and so has no run to say.
       #
       # @param reach [Reach]
       # @param runs [Hash{IssueRef => Run}] the runs the pass derived from
+      # @param derived [Hash{IssueRef => Derivation::Derived}] the pass's derivation before the starts
       # @param started [Hash{IssueRef => Run}] each started node's run
       # @return [void]
-      sig { params(reach: Reach, runs: T::Hash[IssueRef, Run], started: T::Hash[IssueRef, Run]).void }
-      def report_started(reach, runs, started)
+      sig do
+        params(
+          reach: Reach, runs: T::Hash[IssueRef, Run], derived: T::Hash[IssueRef, Derivation::Derived], started: T::Hash[IssueRef, Run],
+        ).void
+      end
+      def report_started(reach, runs, derived, started)
         return if started.empty?
 
         derivation = derivation_of(reach, runs.merge(started))
         started.each { |ref, run| emit_state(reach, ref, derivation.of(ref), run) }
+        moved_plans = members_of(reach).select { |ref| reach.node(ref).plan? && derivation.of(ref).state != derived.fetch(ref).state }
+        moved_plans.each { |ref| emit_state(reach, ref, derivation.of(ref), nil) }
       end
 
-      # The executor's runs and the derivation over them. A plan's own run
-      # is a driver of it, so the executor is asked about the plans this
-      # driver starts — a sub-plan blocker — and every node, never about
-      # the plan being driven or one above it: that run is this driver's
-      # own, when dispatched, and would keep it watching itself.
+      # The executor's runs and the derivation over them. The executor is
+      # asked about every leaf the reach loaded and no plan: a run is a
+      # pass's, and a plan has none (plans#139) — the plan being driven
+      # least of all, whose run on the forge is this driver's own and
+      # would keep it watching itself.
       #
       # @param reach [Reach]
       # @return [Array(Hash{IssueRef => Run}, Derivation)] the runs and the
       #   derivation over them, every loaded node derived
       sig { params(reach: Reach).returns([T::Hash[IssueRef, Run], Derivation]) }
       def derive(reach)
-        started_here = scheduled(reach)
-        asked = reach.nodes.keys.select { |ref| !reach.plans.key?(ref) || started_here.include?(ref) }
-        runs = @executor.status(asked)
+        runs = @executor.status(reach.leaves)
         derivation = derivation_of(reach, runs)
         derivation.call
         [runs, derivation]
@@ -711,41 +717,35 @@ module Dev
         reach.members(upstream: @reach)
       end
 
-      # What this driver starts: the leaf itself or the plan's direct
-      # nodes, then, under `reach`, the upstream's top-level blockers.
+      # What this driver starts (plans#139, *one driver per tree*): every
+      # leaf among the members — the leaf itself, or every leaf under the
+      # plan at any depth, and under `reach` every upstream leaf the reach
+      # followed. A sub-plan is a member and a row, derived from its
+      # nodes, and never started.
       #
       # @param reach [Reach]
       # @return [Array<IssueRef>]
       sig { params(reach: Reach).returns(T::Array[IssueRef]) }
       def scheduled(reach)
-        root = T.must(reach.root)
-        own = reach.leaf? ? [root] : T.must(reach.plans[root]).nodes.map(&:ref)
-        @reach ? own + upstream_scheduled(reach) : own
+        reach.leaves(members_of(reach))
       end
 
-      # The upstream blockers this driver would start: each followed ref
-      # whose parent the reach did not follow too — a sub-plan blocker
-      # itself, never its nodes.
+      # The upstream leaves this driver starts under `reach`: what the
+      # reach followed out of the subtree, a sub-plan blocker through its
+      # nodes.
       #
       # @param reach [Reach]
       # @return [Array<IssueRef>]
       sig { params(reach: Reach).returns(T::Array[IssueRef]) }
-      def upstream_scheduled(reach)
-        reach.nodes.keys.select do |ref|
-          next false unless reach.upstream.include?(ref)
-
-          parent = reach.node(ref).parent
-          parent.nil? || !reach.upstream.include?(parent)
-        end
+      def upstream_leaves(reach)
+        reach.leaves(reach.nodes.keys.select { |ref| reach.upstream.include?(ref) })
       end
 
       # Ready — the state alone: a leaf whose pass succeeded and whose
       # mark the store has yet to show derives `unmarked`, not ready, so
-      # nothing of a run's outcome is read here (dev#1291; a sub-plan
-      # whose driver ended is ready again while a leaf under it is). Or
-      # built on a 💥 or ❌ PR with a rework asked of this driver
-      # (dev#1334) and no pass of the node in flight: the rework is its
-      # pass.
+      # nothing of a run's outcome is read here (dev#1291). Or built on a
+      # 💥 or ❌ PR with a rework asked of this driver (dev#1334) and no
+      # pass of the node in flight: the rework is its pass.
       #
       # @param reach [Reach]
       # @param ref [IssueRef]
@@ -824,10 +824,10 @@ module Dev
         raise BlockedLeafError, "#{root} is #{state.reason(from: root.owner_repo)} — #{remedy}"
       end
 
-      # Start one ready node through the executor — its pass for a leaf,
-      # its driver for a sub-plan — and say so. A rework's request is
-      # cleared as it dispatches (dev#1334): one request is one pass. A
-      # dry run dispatches nothing and so clears nothing.
+      # Start one ready leaf's pass through the executor and say so. A
+      # rework's request is cleared as it dispatches (dev#1334): one
+      # request is one pass. A dry run dispatches nothing and so clears
+      # nothing.
       #
       # @param reach [Reach]
       # @param ref [IssueRef]
@@ -844,21 +844,16 @@ module Dev
       end
 
       # @param reach [Reach]
-      # @param node [Node]
+      # @param node [Node] a leaf: `scheduled` never names a plan
       # @param rework [Boolean] whether the pass reworks the node's PR
-      # @return [Dispatch] a driver for a sub-plan; the node's pass, on its
-      #   blockers' open PRs, otherwise
+      # @return [Dispatch] the node's pass, on its blockers' open PRs, for
+      #   the plan it is a node of — a leaf standing alone for itself
       sig { params(reach: Reach, node: Node, rework: T::Boolean).returns(Dispatch) }
       def dispatch_of(reach, node, rework:)
-        if node.plan?
-          Dispatch.new(plan: node.ref, node: nil, requester: @requester, id: Dispatch.mint_id, model: @model,
-            driver_run: @driver_run, runner: @driver_runner, title: node.title)
-        else
-          Dispatch.new(
-            plan: node.parent || node.ref, node: node.ref, bases: bases_of(reach, node), requester: @requester,
-            id: Dispatch.mint_id, model: @model, driver_run: @driver_run, runner: @runner, title: node.title, rework: rework,
-          )
-        end
+        Dispatch.new(
+          plan: node.parent || node.ref, node: node.ref, bases: bases_of(reach, node), requester: @requester,
+          id: Dispatch.mint_id, model: @model, driver_run: @driver_run, runner: @runner, title: node.title, rework: rework,
+        )
       end
 
       # The blockers' open PR heads, in edge order — what the pass stacks on.

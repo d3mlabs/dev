@@ -1,10 +1,10 @@
 # typed: false
 # frozen_string_literal: true
 
-# A stand-in for `dev plan build-driver`, run as a child process by the
-# tests of what starts, watches and stops one (dev#1161). It is given a
-# scenario directory, then the argv dev gives a driver — `plan
-# build-driver <ref> --record <id> …` — and replays the scenario's
+# A stand-in for `dev plan drive`, run as a child process by the tests
+# of what starts, watches and stops one (dev#1161). It is given a
+# scenario directory, then the argv dev gives a driver — `plan drive
+# <ref> --record <id> …` — and replays the scenario's
 # record under that id, under the builds root on its environment, the
 # way the real driver writes its own:
 #

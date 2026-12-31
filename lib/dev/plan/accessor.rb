@@ -1127,8 +1127,9 @@ module Dev
       # plans it enters and what it runs there — as information, never a
       # question (dev#1163). The nodes run through the dispatched
       # executor — each a `workflow_dispatch` of the plan workflow stub in
-      # its repo, to the `plan.runner` pool (a sub-plan's driver to
-      # `plan.driver_runner`) — and the driver exits after the pass, the
+      # its repo, to the `plan.runner` pool; every leaf of the tree at
+      # any depth, a sub-plan derived and never started (plans#139, *one
+      # driver per tree*) — and the driver exits after the pass, the
       # runs left to GitHub, unless `watch`, which passes again as each
       # run moves and at least every tick besides — this machine's
       # `plan.watch_tick` setting, thirty seconds unset (plans#136) — so a
@@ -1140,7 +1141,7 @@ module Dev
       # `out`, the verb's own lines on `err`.
       #
       # Under `watch` — on a laptop, not in a job, not `dry` — the driver
-      # is a process of its own (dev#1213): `dev plan build-driver
+      # is a process of its own (dev#1213): `dev plan drive
       # --dispatched`, started in a group it leads with its output in the
       # record's `driver.log`, and this verb a watcher over the record it
       # writes under the state home (dev#1155) — on a terminal, not
@@ -1157,7 +1158,9 @@ module Dev
       # the passes. The driver's flags are this verb's: every ready node
       # runs at once unless `jobs` caps it — `--jobs N` first, else the
       # machine's `plan.jobs` (dev#1153) — `dry` says which cap is in
-      # effect, and `local` implies `watch`.
+      # effect, and `local` implies `watch`. A retired setting still set
+      # on this machine (`plan.driver_runner`) is said once, before
+      # anything runs, and honoured nowhere.
       #
       # @param ref [String] the plan, sub-plan or leaf, as typed
       # @param reach [Boolean] follow the subtree's blockers into other plans
@@ -1191,14 +1194,14 @@ module Dev
       def build(ref, reach: false, dry: false, local: false, jobs: nil, watch: false,
         model: nil, json: false, out: $stdout, err: $stderr, environment: ENV.to_h)
         issue = parse_ref(ref)
+        ui = json ? Dev::NoUi.new(out: err) : @ui
+        note_unused_aliases(ui)
         return watch_driver(issue, local:, reach:, dry:, jobs:, watch:, model:, json:, out:, err:, environment:, screen: board_screen(json:, dry:)) if local
 
-        ui = json ? Dev::NoUi.new(out: err) : @ui
         driver = DriverJob.from_environment(environment)
         # The settings before anything is read or lifted: no pool, or a tick that is not one, is a refusal with nothing touched.
         watch_tick = @settings.plan_watch_tick
         runner = @settings.plan_runner
-        driver_runner = @settings.plan_driver_runner
         if watch && !dry && !driver.hosted?
           refuse_running_driver(ui.spin(graph_reading(issue)) { @graph_reader.reach(issue) }, @executor_factory.call(false, nil, err, ui, nil), ui)
           return watch_driver(issue, local:, reach:, dry:, jobs:, watch:, model:, json:, out:, err:, environment:, screen: board_screen(json:, dry:))
@@ -1213,7 +1216,7 @@ module Dev
           orchestrator = Orchestrator.new(
             graph_reader: @graph_reader, executor: executor, listener: listener,
             requester: driver.requester || ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
-            runner: runner, driver_runner: driver_runner, watch_tick: watch_tick, reach: reach, model: model, dry: dry,
+            runner: runner, watch_tick: watch_tick, reach: reach, model: model, dry: dry,
             driver_run: driver.run_url, meter: @meter, sleeper: @sleeper,
           )
           note_departures(orchestrator, issue, ui) if reach
@@ -1221,19 +1224,19 @@ module Dev
         end
       end
 
-      # `dev plan build-driver <ref> --record <id> [--dispatched] [--reach]
+      # `dev plan drive <ref> --record <id> [--dispatched] [--reach]
       # [--dry] [--jobs N] [--watch] [--model <id>] [--paused]` — the
       # driver itself (dev#1161): `build`'s loop, run by the process
-      # `build` starts for it and by the in-process executor for a
-      # sub-plan, never by hand. It writes its record under `record` —
-      # the id it was dispatched by, or the one its watcher minted — its
-      # facts first, every event onto the stream and onto its own output
-      # as the log (its stdout is the record's `driver.log`, opened by
-      # whoever started it — the watcher, or the parent driver's
-      # executor). Without `dispatched` it is `build --local`'s: the
-      # nodes run on this machine, each pass's output to its log, every
-      # ready node at once unless capped (dev#1153); `watch` is implied,
-      # and said to be unless given. Stopped — Ctrl-C forwarded by its
+      # `build` starts for it, never by hand — the one driver of the
+      # whole tree, every leaf at any depth its own (plans#139); no
+      # driver ever starts another. It writes its record under `record`
+      # — the id its watcher minted — its facts first, every event onto
+      # the stream and onto its own output as the log (its stdout is the
+      # record's `driver.log`, opened by the watcher). Without
+      # `dispatched` it is `build --local`'s: the nodes run on this
+      # machine, each pass's output to its log, every ready node at once
+      # unless capped (dev#1153); `watch` is implied, and said to be
+      # unless given. Stopped — Ctrl-C forwarded by its
       # watcher, `dev plan stop` — the orchestrator ends the passes and
       # writes the tally as the last pass left it, and the driver ends on
       # it as on any tally. Under `dispatched` it is `build --watch`'s
@@ -1302,7 +1305,7 @@ module Dev
           environment: T::Hash[String, T.nilable(String)],
         ).void
       end
-      def build_driver(ref, record:, dispatched: false, reach: false, dry: false, jobs: nil, watch: false, model: nil, paused: false,
+      def drive(ref, record:, dispatched: false, reach: false, dry: false, jobs: nil, watch: false, model: nil, paused: false,
         attended: false, environment: ENV.to_h)
         issue = parse_ref(ref)
         # An unattended driver asked to idle is a driver nobody ends; the dispatched one's watcher only prints.
@@ -1312,7 +1315,6 @@ module Dev
         watch_tick = @settings.plan_watch_tick
         cap = jobs_cap(jobs)
         runner = dispatched ? @settings.plan_runner : LOCAL_RUNNER
-        driver_runner = dispatched ? @settings.plan_driver_runner : LOCAL_RUNNER
         sweep_records
         facts = BuildRecord::Driver.new(
           ref: issue, pid: Process.pid, command: build_command(issue, local: !dispatched, reach:, dry:, jobs:, model:, paused:),
@@ -1340,7 +1342,7 @@ module Dev
           orchestrator = Orchestrator.new(
             graph_reader: @graph_reader, executor: executor, listener: listener,
             requester: driver.requester || @ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
-            runner: runner, driver_runner: driver_runner, watch_tick: watch_tick, reach: reach, model: model,
+            runner: runner, watch_tick: watch_tick, reach: reach, model: model,
             dry: dry, driver_run: driver.run_url, paused: -> { written.paused? }, attended: attended, meter: @meter,
             refresh: pass_refresh(dry), sleeper: @sleeper, wake: -> { written.woken_at },
             rework_requested: ->(node) { written.rework_requested?(node) }, clear_rework: ->(node) { written.clear_rework(node) },
@@ -1459,10 +1461,10 @@ module Dev
           return
         end
 
+        note_unused_aliases(@ui)
         unless local
-          # The pools before anything is read: no pool is a refusal with nothing started.
+          # The pool before anything is read: no pool is a refusal with nothing started.
           @settings.plan_runner
-          @settings.plan_driver_runner
           refuse_running_driver(@ui.spin(graph_reading(issue)) { @graph_reader.reach(issue) }, @executor_factory.call(false, nil, $stderr, @ui, nil), @ui)
         end
         watch_driver(
@@ -1819,6 +1821,18 @@ module Dev
         end
       end
 
+      # Before a build or an open starts anything: each retired setting
+      # still set on this machine (`plan.driver_runner`, plans#139), said
+      # once as a warning through the settings port's report — honoured
+      # nowhere, dropped next release.
+      #
+      # @param ui [Dev::Ui]
+      # @return [void]
+      sig { params(ui: Dev::Ui).void }
+      def note_unused_aliases(ui)
+        @settings.unused_aliases.each { |unused| ui.note("{{!}} #{unused.line}") }
+      end
+
       # The default executor: a `workflow_dispatch` of the plan workflow
       # per node, in the node's repo, the runs read off GitHub's listing.
       #
@@ -1981,7 +1995,7 @@ module Dev
         @screen_factory.call
       end
 
-      # @return [Array<String>] `dev plan build-driver <ref> --record <id> …`, the flags given carried
+      # @return [Array<String>] `dev plan drive <ref> --record <id> …`, the flags given carried
       sig do
         params(
           issue: IssueRef, id: String, dispatched: T::Boolean, reach: T::Boolean, dry: T::Boolean, jobs: T.nilable(Integer),
@@ -1990,7 +2004,7 @@ module Dev
       end
       def driver_argv(issue, id, dispatched:, reach:, dry:, jobs:, watch:, model:, paused:, attended:)
         [
-          *@dev, "plan", "build-driver", issue.to_s, "--record", id, *("--dispatched" if dispatched),
+          *@dev, "plan", "drive", issue.to_s, "--record", id, *("--dispatched" if dispatched),
           *("--reach" if reach), *("--dry" if dry), *(["--jobs", jobs.to_s] if jobs), *("--watch" if watch),
           *(["--model", model] if model), *("--paused" if paused), *("--attended" if attended),
         ]
@@ -2071,7 +2085,7 @@ module Dev
       def sit_at_board(screen, record)
         view = TerminalBoardView.new(screen: screen)
         presenter = BoardPresenter.new(view: view, record: record, acts: @board_acts, records: build_records, drivers: @drivers)
-        BoardSession.new(presenter: presenter, view: view, records: build_records, record: record, ui: @ui, poll_interval: @poll_interval).run
+        BoardSession.new(presenter: presenter, view: view, record: record, ui: @ui, poll_interval: @poll_interval).run
       end
 
       # Wait for a stopped driver's tally: until it is written, or the
@@ -2748,7 +2762,8 @@ module Dev
         # The reader narrows what is shown, never what is read: the subtree
         # view is the same graph with its externals unshown.
         graph = issue ? @graph_reader.reach(issue, subtree: !reach, deep:) : @graph_reader.org(@settings.plans_repo, deep:)
-        runs = build_records.latest_runs(graph.nodes.keys - [graph.root].compact, &abandoned)
+        # The leaves alone: a plan has no run, so none is asked for (plans#139).
+        runs = build_records.latest_runs(graph.leaves, &abandoned)
         derived = Derivation.new(reach: graph, runs: runs).call
         checks = check ? Checks.new(reach: graph).call : []
         Snapshot.new(reach: graph, derived: derived, checks: checks, runs: runs)

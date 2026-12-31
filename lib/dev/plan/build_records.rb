@@ -16,18 +16,19 @@ module Dev
     # driver under `$XDG_STATE_HOME/dev/plan-builds`, named by its
     # dispatch id. A driver creates its own here; `dev plan watch` lists
     # them newest first and finds one by ref (its newest build) or by id;
-    # a board finds a sub-plan's record by the dispatch id the parent's
-    # stream names; the local executor and `graph` read every record's
-    # run records for a node's latest local run (dev#1179); a driver
-    # that starts prunes the stale ones (dev#1196). A directory without
-    # a readable `driver.json` is not a record and is passed over.
+    # the local executor and `graph` read every record's run records for
+    # a node's latest local run (dev#1179); a driver that starts prunes
+    # the stale ones (dev#1196). A directory without a readable
+    # `driver.json` is not a record and is passed over.
     class BuildRecords
       extend T::Sig
 
       # The directory under the state home.
       DIR_NAME = "plan-builds"
-      # What the executor sets on a sub-plan's driver, so the child's
-      # record lands beside its parent's whatever its environment says.
+      # What moves the root: set by the watcher on the driver it starts,
+      # so the driver's record lands where the watcher looks for it
+      # whatever the driver's environment says, and by a test on its
+      # drivers so they share one.
       DIR_ENV = "DEV_PLAN_BUILDS_DIR"
       # The shape of a dispatch id, by which `watch <ref>` tells an id
       # from a ref.
@@ -46,7 +47,7 @@ module Dev
         extend T::Sig
 
         # @param env [Hash{String => String, nil}] the process environment
-        # @return [Pathname] `$DEV_PLAN_BUILDS_DIR` when a parent driver set
+        # @return [Pathname] `$DEV_PLAN_BUILDS_DIR` when the watcher set
         #   it, else `$XDG_STATE_HOME/dev/plan-builds`
         sig { params(env: T::Hash[String, T.nilable(String)]).returns(Pathname) }
         def default_root(env:)
@@ -142,7 +143,7 @@ module Dev
       # the end — so it answers nothing and is told to the block, the
       # next newest standing in; a ref with no record has no entry.
       #
-      # @param refs [Array<IssueRef>] the nodes and sub-plans asked about
+      # @param refs [Array<IssueRef>] the leaves asked about
       # @yieldparam ref [IssueRef] a ref whose newest record was abandoned
       # @yieldparam record [BuildRecord] the build whose driver left it
       # @return [Hash{IssueRef => Run}]

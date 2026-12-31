@@ -8,8 +8,9 @@ require_relative "run"
 module Dev
   module Plan
     # The port the driver runs nodes through (plans#104, *two ports: the
-    # Store reads, the Executor runs*): `dispatch` starts a node's pass or
-    # a sub-plan's driver, `status` reads back the runs it knows — the
+    # Store reads, the Executor runs*): `dispatch` starts a leaf's pass —
+    # never a sub-plan's driver, which plans#139 retired: one driver
+    # drives the whole tree — `status` reads back the runs it knows — the
     # facts the derivation turns into `queued`, `running`, `failed` and
     # `busy` — `runnable?` says whether a repo's nodes can run here at all
     # (else they are placeholders in the reach), `in_flight?` / `wait`
@@ -38,8 +39,7 @@ module Dev
       # The most seconds a wait sleeps before it asks `woken` again.
       WAKE_SLICE = 1
 
-      # Start the dispatch's run: a node's pass, or — with no node — a
-      # sub-plan's own driver.
+      # Start the dispatch's run: a leaf's pass.
       #
       # @param dispatch [Dispatch] what to run, with the id the driver minted
       # @return [Run] the run as accepted: queued or in progress; the run

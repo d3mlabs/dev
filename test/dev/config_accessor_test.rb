@@ -88,6 +88,32 @@ class Dev::ConfigAccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "list marks a retired key that is set `unused` on its row and says why after the rows; unset, its row reads unset and nothing more is said (plans#139)" do
+    Given "plan.driver_runner in the system file, then no layer at all"
+    dir = Dir.mktmpdir("dev-config-acc-test-")
+    saved_env = ENV.delete("DEV_PLAN_DRIVER_RUNNER")
+    write_layer(dir, "system", "plan.driver_runner: ai-orchestrator\n")
+    set_out = StringIO.new
+    unset_out = StringIO.new
+
+    When "listing with the key set, then with its file removed"
+    build_accessor(dir).list(out: set_out)
+    FileUtils.rm_rf(File.join(dir, "system"))
+    build_accessor(dir).list(out: unset_out)
+
+    Then
+    set_out.string.match?(/^plan\.driver_runner\s+ai-orchestrator  \(system\)  unused$/)
+    set_out.string.lines.last ==
+      "plan.driver_runner is set to `ai-orchestrator` (from system) and unused: a sub-plan is derived from its nodes and never started (plans#139), " \
+      "so no driver is dispatched to any pool — remove it (or unset DEV_PLAN_DRIVER_RUNNER); the key is dropped next release.\n"
+    unset_out.string.match?(/^plan\.driver_runner\s+\(unset\)$/)
+    !unset_out.string.include?("unused")
+
+    Cleanup
+    ENV["DEV_PLAN_DRIVER_RUNNER"] = saved_env if saved_env
+    FileUtils.rm_rf(dir)
+  end
+
   test "get prints the resolved value" do
     Given "a system-layer value"
     dir = Dir.mktmpdir("dev-config-acc-test-")

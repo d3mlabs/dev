@@ -1,10 +1,11 @@
 # mirrored from dev share/workflows/dev-plan.yml — do not hand-edit; run `dev plan init` to update
 #
 # The plan workflow stub dev ships (plans#104; dev#1076): the job a `dev
-# plan build` driver dispatches on this repo, once per node of a plan that
-# lands here, and once per sub-plan whose driver it delegates. `dev plan
-# init` writes this file; a copy carrying the marker above is dev's to
-# update, one without it is the repo's. The
+# plan build` driver dispatches on this repo, once per leaf of a plan that
+# lands here, at any depth — one driver drives the whole tree, and a
+# sub-plan is derived, never started (plans#139). `dev plan init` writes
+# this file; a copy carrying the marker above is dev's to update, one
+# without it is the repo's. The
 # job is dev's generic plan workflow, by reference: `@v0` is dev's gh
 # channel's series head — the `^0` constraint in the one syntax Actions
 # resolves — moved only by `dev deploy gh` from an immutable dev release,
@@ -19,32 +20,30 @@
 #
 # `workflow_dispatch` returns no run id, so the run is named from the
 # inputs and the driver finds it by that name: `plan build-node <plan>
-# <node> <id>` for a node, `plan build <plan> <id>` when `node` is empty —
-# a sub-plan's driver. The concurrency group serialises two dispatches of
-# one node (`plan-node-<node>`) or two drivers of one plan (`plan-<plan>`)
-# and cancels neither: the later run's first step finds the earlier one,
-# or its PR, and exits. A surface that runs a driver in its own job
-# declares `plan-<plan>` on that job for the same reason (ai-flow#255).
+# <node> <id>`. The concurrency group serialises two dispatches of one
+# node (`plan-node-<node>`) and cancels neither: the later run's first
+# step finds the earlier one, or its PR, and exits. A surface that runs
+# a driver in its own job declares `plan-<plan>` on that job so two
+# drivers of one plan queue (ai-flow#255).
 #
 # The secrets are ai-flow's adoption secrets, present in every adopter; the
 # body mints the App token from them in-job. dev never holds the key.
 name: dev plan
-run-name: "${{ inputs.node != '' && format('plan build-node {0} {1} {2}', inputs.plan, inputs.node, inputs.id) || format('plan build {0} {1}', inputs.plan, inputs.id) }}"
+run-name: "${{ format('plan build-node {0} {1} {2}', inputs.plan, inputs.node, inputs.id) }}"
 
 on:
   workflow_dispatch:
     inputs:
       plan:
-        description: "the plan being built, as `owner/repo#n`"
+        description: "the plan the node is a node of, as `owner/repo#n` (the node itself for a leaf built alone)"
         required: true
         type: string
       node:
-        description: "the node to build, as `owner/repo#n`; empty dispatches the plan's own driver (a sub-plan)"
-        required: false
+        description: "the node to build, as `owner/repo#n` — a leaf, always: a dispatch without one cannot be built"
+        required: true
         type: string
-        default: ""
       bases:
-        description: "the node's base refs — its dependencies' PR heads — comma-separated; empty for a root node or a driver"
+        description: "the node's base refs — its dependencies' PR heads — comma-separated; empty for a root node"
         required: false
         type: string
         default: ""
@@ -77,7 +76,7 @@ on:
         default: ""
 
 concurrency:
-  group: "${{ inputs.node != '' && format('plan-node-{0}', inputs.node) || format('plan-{0}', inputs.plan) }}"
+  group: "${{ format('plan-node-{0}', inputs.node) }}"
   cancel-in-progress: false
 
 # The job's own token reads and writes nothing: the checkout, the open-PR

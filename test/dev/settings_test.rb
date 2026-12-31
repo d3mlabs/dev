@@ -295,7 +295,6 @@ class Dev::SettingsTest < Minitest::Test
     Where
     reader               | key                                     | env_name
     :plan_runner         | Dev::Settings::PLAN_RUNNER_KEY          | "DEV_PLAN_RUNNER"
-    :plan_driver_runner  | Dev::Settings::PLAN_DRIVER_RUNNER_KEY   | "DEV_PLAN_DRIVER_RUNNER"
   end
 
   test "an unset #{reader} is MissingSettingError naming the key, its ENV and the local way round" do
@@ -320,7 +319,44 @@ class Dev::SettingsTest < Minitest::Test
     Where
     reader               | key                                     | env_name
     :plan_runner         | Dev::Settings::PLAN_RUNNER_KEY          | "DEV_PLAN_RUNNER"
-    :plan_driver_runner  | Dev::Settings::PLAN_DRIVER_RUNNER_KEY   | "DEV_PLAN_DRIVER_RUNNER"
+  end
+
+  # plans#139 retired the sub-plan driver, so `plan.driver_runner` names
+  # a pool nothing is dispatched to: one release as a reported alias
+  # (one-release-alias), dropped the next.
+  test "plan.driver_runner set #{label} is an unused alias: reported with its value, its source and why, still a known key; nothing reads it" do
+    Given
+    dir = Dir.mktmpdir("dev-settings-test-")
+    saved_env = ENV.delete("DEV_PLAN_DRIVER_RUNNER")
+    write_system(dir, "plan.driver_runner: org-pool\n") if system
+    settings = build_settings(dir)
+    settings.set(Dev::Settings::PLAN_DRIVER_RUNNER_KEY, "my-pool") if user
+    ENV["DEV_PLAN_DRIVER_RUNNER"] = "env-pool" if env
+
+    When
+    unused = build_settings(dir).unused_aliases
+
+    Then
+    Dev::Settings::KNOWN_KEYS.fetch("plan.driver_runner") == "DEV_PLAN_DRIVER_RUNNER"
+    Dev::Settings::DEPRECATED_KEYS.keys == ["plan.driver_runner"]
+    !build_settings(dir).respond_to?(:plan_driver_runner)
+    unused.map { |alias_found| [alias_found.key, alias_found.env, alias_found.value, alias_found.source] } == reported
+    unused.map(&:line) == reported.map do |key, env_name, value, source|
+      "#{key} is set to `#{value}` (from #{source}) and unused: a sub-plan is derived from its nodes and never started (plans#139), " \
+        "so no driver is dispatched to any pool — remove it (or unset #{env_name}); the key is dropped next release."
+    end
+
+    Cleanup
+    saved_env ? ENV["DEV_PLAN_DRIVER_RUNNER"] = saved_env : ENV.delete("DEV_PLAN_DRIVER_RUNNER")
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                    | system | user  | env   | reported
+    "nowhere"                | false  | false | false | []
+    "in the system file"     | true   | false | false | [["plan.driver_runner", "DEV_PLAN_DRIVER_RUNNER", "org-pool", :system]]
+    "in the user file"       | false  | true  | false | [["plan.driver_runner", "DEV_PLAN_DRIVER_RUNNER", "my-pool", :user]]
+    "in the environment"     | false  | false | true  | [["plan.driver_runner", "DEV_PLAN_DRIVER_RUNNER", "env-pool", :env]]
+    "in every layer at once" | true   | true  | true  | [["plan.driver_runner", "DEV_PLAN_DRIVER_RUNNER", "env-pool", :env]]
   end
 
   test "plan_jobs is this machine's cap on concurrent local passes, read from the layers like every other key, DEV_PLAN_JOBS over the file (dev#1153)" do

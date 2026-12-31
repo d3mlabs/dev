@@ -27,14 +27,14 @@ class FakePlanActions
     attr_reader :repo, :id, :inputs, :name, :group
     attr_accessor :status, :conclusion, :unlisted_for
 
-    # The stub's `run-name` and `concurrency` expressions, over the inputs.
+    # The stub's `run-name` and `concurrency` expressions, over the inputs — a node always (plans#139).
     def initialize(repo:, id:, inputs:, unlisted_for:)
       @repo = repo
       @id = id
       @inputs = inputs
       plan, node, dispatch_id = inputs.values_at("plan", "node", "id")
-      @name = node.empty? ? "plan build #{plan} #{dispatch_id}" : "plan build-node #{plan} #{node} #{dispatch_id}"
-      @group = node.empty? ? "plan-#{plan}" : "plan-node-#{node}"
+      @name = "plan build-node #{plan} #{node} #{dispatch_id}"
+      @group = "plan-node-#{node}"
       @status = "queued"
       @conclusion = nil
       @unlisted_for = unlisted_for

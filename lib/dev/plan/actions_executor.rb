@@ -95,7 +95,7 @@ module Dev
 
       sig { override.params(dispatch: Dispatch).returns(Run) }
       def dispatch(dispatch)
-        ref = dispatch.node || dispatch.plan
+        ref = dispatch.node
         known = @known[ref]
         return known if known&.in_flight?
 

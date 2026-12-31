@@ -35,9 +35,15 @@ module Dev
         end
       end
 
-      # How a completed run ended. `Busy` is the node job's own exit — the
-      # workspace was locked by another pass — surfaced by the executor as
-      # a conclusion of its own so the driver never retries it as a failure.
+      # How a completed run ended: a pass's outcome and nothing else
+      # (plans#139). A run is always a leaf's pass — a sub-plan has no run,
+      # since one driver drives the whole tree and a sub-plan is derived
+      # from its nodes — so no outcome ever speaks for a driver, and a
+      # node's standing is never read off a run's outcome (dev#1291): the
+      # mark on GitHub is the fact, the outcome says how the pass went.
+      # `Busy` is the node job's own exit — the workspace was locked by
+      # another pass — surfaced by the executor as a conclusion of its own
+      # so the driver never retries it as a failure.
       class Outcome < T::Enum
         enums do
           Success = new("success")

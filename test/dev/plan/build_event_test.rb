@@ -29,7 +29,7 @@ class Dev::Plan::BuildEventTest < Minitest::Test
 
   def dispatch(node: "dev#7", bases: [])
     Dev::Plan::Dispatch.new(
-      plan: ref("plans#1"), node: node && ref(node), bases: bases, requester: "operator", id: "20261221T120000Z-abcd",
+      plan: ref("plans#1"), node: ref(node), bases: bases, requester: "operator", id: "20261221T120000Z-abcd",
       driver_run: "https://github.com/d3mlabs/plans/actions/runs/3", runner: "local",
     )
   end
@@ -56,17 +56,18 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     Given
     run = Run.new(status: Run::Status::InProgress, outcome: nil, url: "local:20261221T120000Z-abcd")
     started = Dev::Plan::BuildEvent::Dispatched.new(dispatch: dispatch(bases: ["ai/5-base"]), run: run, dry: false)
-    would = Dev::Plan::BuildEvent::Dispatched.new(dispatch: dispatch(node: nil), run: nil, dry: true)
+    would = Dev::Plan::BuildEvent::Dispatched.new(dispatch: dispatch(node: "dev#8"), run: nil, dry: true)
 
     Expect
     started.line(from: DEV) == "{{v}} dispatched dev#7 of plans#1 on ai/5-base — 20261221T120000Z-abcd"
     JSON.parse(started.json) == {
       "schema" => "dev-plan-build/1", "event" => "dispatch", "ref" => "d3mlabs/dev#7", "plan" => "d3mlabs/plans#1",
       "id" => "20261221T120000Z-abcd", "driver_run" => "https://github.com/d3mlabs/plans/actions/runs/3",
-      "run" => "local:20261221T120000Z-abcd", "sub_plan" => false, "bases" => ["ai/5-base"], "dry" => false
+      "run" => "local:20261221T120000Z-abcd", "bases" => ["ai/5-base"], "dry" => false
     }
-    would.line(from: DEV) == "would dispatch plans#1's driver"
-    JSON.parse(would.json).values_at("ref", "sub_plan", "run", "dry") == ["d3mlabs/plans#1", true, nil, true]
+    would.line(from: DEV) == "would dispatch dev#8 of plans#1"
+    JSON.parse(would.json).values_at("ref", "run", "dry") == ["d3mlabs/dev#8", nil, true]
+    !JSON.parse(would.json).key?("sub_plan")
   end
 
   test "a dispatch whose run is a page on the forge prints its link after the id (dev#1106)" do

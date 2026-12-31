@@ -26,8 +26,8 @@ module Dev
     # owns what the operator sees of a driver's record — the model
     # (`BoardModel`: the rows, derived over the plan files the driver
     # pulls and refreshes and the runs the records hold), what the
-    # streams say of the driver (`StreamFacts`: its status, the sub-plan
-    # drivers' dispatch ids, the findings, the tally — never a row), the
+    # stream says of the driver (`StreamFacts`: its status, the findings,
+    # the tally — never a row), the
     # position on the model (`Board`: folds, focus, scroll), which screen
     # is up (the board, a node's details, a pass's log) and of which
     # node, the flag as the last key set it, the notice the last key left
@@ -37,7 +37,9 @@ module Dev
     # row's page, `O` the PR's, `q` leaves. Each key handler and each
     # tick ends by showing the view the whole frame, computed here; the
     # view draws it and keeps nothing. The host (`BoardSession`) tails
-    # the streams into {#on_event}, has the model derived again through
+    # the stream into {#on_event} — the one stream the driver writes,
+    # rows at every depth in it (plans#139, *one driver per tree*) — has
+    # the model derived again through
     # {#on_snapshot} when the files moved, ticks {#on_tick}, hands keys
     # to {#on_key}, and returns the {Outcome} the presenter answers.
     #
@@ -132,9 +134,6 @@ module Dev
         # Which screen is up, and — for the details and the log — whose node.
         @screen = T.let(Frame::Screen::Board, Frame::Screen)
         @node = T.let(nil, T.nilable(IssueRef))
-        # The records whose events the host has handed over, by dispatch
-        # id: where a sub-plan node's log and run record are.
-        @followed = T.let({}, T::Hash[String, BuildRecord])
         # What the last key left for the footer, until the next key.
         @notice = T.let(nil, T.nilable(String))
         # Whether `q` stopped the driver: the sitting then lasts to its tally.
@@ -147,24 +146,16 @@ module Dev
         @stopping
       end
 
-      # @return [Hash{IssueRef => String}] each sub-plan driver's dispatch id the streams have named: what the host tails
-      sig { returns(T::Hash[IssueRef, String]) }
-      def sub_plan_dispatches
-        @stream.sub_plan_dispatches
-      end
-
-      # One event of a stream, onto what the board knows of the driver.
-      # The stream comes in ticks — a whole backlog on attach — so the
-      # frame follows at the tick, not the event: the operator sees a
-      # board whole, never half a tick's.
+      # One event of the driver's stream, onto what the board knows of
+      # the driver. The stream comes in ticks — a whole backlog on attach
+      # — so the frame follows at the tick, not the event: the operator
+      # sees a board whole, never half a tick's.
       #
       # @param event [Hash] one object of the stream
-      # @param record [BuildRecord] whose stream: the board's own driver's, or a sub-plan driver's the host follows
       # @return [void]
-      sig { params(event: T::Hash[String, T.untyped], record: BuildRecord).void }
-      def on_event(event, record:)
-        @followed[record.id] = record
-        @stream.apply(event, own: record.id == @record.id)
+      sig { params(event: T::Hash[String, T.untyped]).void }
+      def on_event(event)
+        @stream.apply(event)
       end
 
       # The model replaced whole — the rows derived over the pulled files
@@ -234,18 +225,18 @@ module Dev
 
       # The model over the pulled files: the driver's ref read through
       # the store, the members of its build derived over the reach and
-      # the machine's latest run of each node — the plan's own root left
-      # out of the runs asked, as `graph` leaves it: its run is the
-      # driver's — and the flag as the record reads it. A ref the store
-      # cannot read — no file pulled for it — is a record from before the
-      # files: the stream's rows stand.
+      # the machine's latest run of each leaf — a plan has no run, so
+      # none is asked for, as `graph` asks none (plans#139) — and the
+      # flag as the record reads it. A ref the store cannot read — no
+      # file pulled for it — is a record from before the files: the
+      # stream's rows stand.
       #
       # @return [BoardModel]
       # @raise [BuildRecord::MalformedRunError] a run record on this machine of another shape
       sig { returns(BoardModel) }
       def derive
         reach = @reader.reach(@record.driver.ref)
-        runs = @records.latest_runs(reach.nodes.keys - [reach.root].compact)
+        runs = @records.latest_runs(reach.leaves)
         @pulled = true
         BoardModel.derive(reach: reach, runs: runs, upstream: @record.driver.reach, paused: @record.paused?)
       rescue Store::UnreadableError
@@ -291,8 +282,9 @@ module Dev
         @composer.board(@model, @stream, @board, status: status, paused: paused?, notice: @notice, width: width, height: height)
       end
 
-      # The node's details: its row, its run record from the record of
-      # the driver that dispatched it, its findings.
+      # The node's details: its row, its run record from the driver's
+      # record — the one driver dispatched every pass, at any depth — its
+      # findings.
       #
       # @param ref [IssueRef] the leaf whose details are read
       # @param width [Integer]
@@ -302,9 +294,8 @@ module Dev
       def details_frame(ref, width, height)
         # Enter opened a row of the model, and a refresh that drops it closes the details: the row is there.
         row = T.must(@model.row(ref))
-        record = record_of(row)
-        run = record.runs.find { |candidate| candidate.ref == ref }
-        @composer.details(@stream, row, run: run, notice: @notice, width: width, height: height, rework_requested: record.rework_requested?(ref))
+        run = @record.runs.find { |candidate| candidate.ref == ref }
+        @composer.details(@stream, row, run: run, notice: @notice, width: width, height: height, rework_requested: @record.rework_requested?(ref))
       end
 
       # @param ref [IssueRef] the leaf whose log is viewed
@@ -314,16 +305,8 @@ module Dev
       sig { params(ref: IssueRef, width: Integer, height: Integer).returns(Frame) }
       def log_frame(ref, width, height)
         row = @model.row(ref)
-        path = record_of(row).log_path(ref.number)
+        path = @record.log_path(ref.number)
         @composer.log(ref, row, path: path, text: path.file? ? path.read : "", width: width, height: height)
-      end
-
-      # @param row [BoardModel::Row, nil] a node's row
-      # @return [BuildRecord] the record of the driver that dispatched it: its sub-plan's, else the board's own
-      sig { params(row: T.nilable(BoardModel::Row)).returns(BuildRecord) }
-      def record_of(row)
-        id = row && @stream.sub_plan_dispatches[row.plan]
-        (id && @followed[id]) || @record
       end
 
       # @param key [Key]
@@ -542,14 +525,14 @@ module Dev
       end
 
       # `x`: a rework of the focused node — the node's own row or its PR
-      # row — asked of the driver that builds it (dev#1335): the act
-      # writes the request into that driver's record, a sub-plan's node
-      # into its sub-plan driver's, and its word is the footer — the
-      # `Acted` line, or why it refused (no open PR, a PR that is a base,
-      # a plan's row, a pass in flight, a store that would not answer).
-      # No row changes here: the row follows at the driver's next pass.
-      # A driver that ended has no next pass, so nothing is written into
-      # its record and the footer says what starts one.
+      # row — asked of the board's driver, which builds every leaf of
+      # the tree (dev#1335): the act writes the request into its record,
+      # and its word is the footer — the `Acted` line, or why it refused
+      # (no open PR, a PR that is a base, a plan's row, a pass in flight,
+      # a store that would not answer). No row changes here: the row
+      # follows at the driver's next pass. A driver that ended has no
+      # next pass, so nothing is written into its record and the footer
+      # says what starts one.
       #
       # @param entry [Board::Entry, nil] the focused row
       # @return [void]
@@ -557,15 +540,14 @@ module Dev
       def rework(entry)
         return if entry.nil?
 
-        record = record_of(entry.row)
-        status = record.status
+        status = @record.status
         unless status == BuildRecord::Status::Running
-          plan = record.driver.ref.relative_to(from)
-          @notice = "no driver of #{plan} is running — build #{record.id} is #{status.serialize}; `dev plan open #{plan} --local` starts one"
+          plan = @record.driver.ref.relative_to(from)
+          @notice = "no driver of #{plan} is running — build #{@record.id} is #{status.serialize}; `dev plan open #{plan} --local` starts one"
           return
         end
 
-        @notice = @acts.rework(entry.row.ref, record: record).line(from: from)
+        @notice = @acts.rework(entry.row.ref, record: @record).line(from: from)
       end
 
       # A flag act's word for the footer: the refusal, when it was one —

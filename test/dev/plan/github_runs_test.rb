@@ -32,7 +32,7 @@ class Dev::Plan::GithubRunsTest < Minitest::Test
   LISTING = "repos/d3mlabs/dev/actions/workflows/dev-plan.yml/runs?event=workflow_dispatch&per_page=100"
 
   def run_json(subject, id:, status:, conclusion: nil, number: 1)
-    title = subject == PLAN ? "plan build #{PLAN} #{id}" : "plan build-node #{PLAN} #{subject} #{id}"
+    title = "plan build-node #{PLAN} #{subject} #{id}"
     { display_title: title, status: status, conclusion: conclusion, html_url: "https://github.com/d3mlabs/dev/actions/runs/#{number}" }
   end
 

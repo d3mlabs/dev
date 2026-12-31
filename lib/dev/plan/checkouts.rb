@@ -19,8 +19,7 @@ module Dev
       HOST = "github.com"
       SEARCH_ROOT_ENV = "DEV_CD_ROOT"
 
-      # @return [Pathname] the checkout the driver runs from — where a
-      #   sub-plan's driver runs too, its refs fully qualified
+      # @return [Pathname] the checkout the driver runs from
       sig { returns(Pathname) }
       attr_reader :project_root
 

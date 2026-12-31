@@ -14,9 +14,8 @@ require_relative "workspace"
 module Dev
   module Plan
     # What one local driver leaves under the state dir (dev#1155): a
-    # directory named by its dispatch id — the one it was dispatched
-    # under for a sub-plan's driver, one it minted for a driver an
-    # operator started — holding `driver.json` (the ref, the pid, the
+    # directory named by the dispatch id the watcher minted for it,
+    # holding `driver.json` (the ref, the pid, the
     # command, when it started, the checkout), `stream.ndjson` (the
     # driver's own `--json` stream, every event, appended as emitted),
     # one `<node number>.log` per pass, the pass's combined output — the
@@ -152,19 +151,20 @@ module Dev
         end
       end
 
-      # What `<node number>.json` holds (dev#1179): one pass the local
-      # executor dispatched — a node's, or a sub-plan driver's — as it
-      # stands. Written by the driver that dispatched it, at dispatch
-      # and at every change after (the child started, the child ended),
-      # so a reader in another process — a parent's driver, a restarted
-      # one, a board — derives the node from the same facts the driver's
-      # memory holds. Schema `dev-plan-run/1`.
+      # What `<node number>.json` holds (dev#1179): one leaf's pass the
+      # local executor dispatched, as it stands — never a sub-plan's,
+      # which is derived and never run (plans#139). Written by the driver
+      # that dispatched it, at dispatch and at every change after (the
+      # child started, the child ended), so a reader in another process
+      # — another driver, a restarted one, a board — derives the node
+      # from the same facts the driver's memory holds. Schema
+      # `dev-plan-run/1`.
       class RunRecord < T::Struct
         extend T::Sig
 
         SCHEMA = "dev-plan-run/1"
 
-        # The node the pass built, or the sub-plan the driver drove.
+        # The node the pass built.
         const :ref, IssueRef
         # The dispatch id the pass ran under — the run's `local:<id>` URL.
         const :dispatch_id, String
@@ -177,9 +177,9 @@ module Dev
         const :pid, T.nilable(Integer)
         const :dispatched_at, Time
         const :ended_at, T.nilable(Time)
-        # The worktree the pass kept, read back once it ended; nil for one that left none, or a driver's.
+        # The worktree the pass kept, read back once it ended; nil for one that left none.
         const :worktree, T.nilable(Pathname)
-        # The pass's log beside this file; a sub-plan driver's is the `driver.log` of its own record.
+        # The pass's log beside this file; nil while queued under a cap.
         const :log, T.nilable(Pathname)
 
         # @return [Boolean] whether the pass has ended
@@ -350,7 +350,7 @@ module Dev
       # Take a pass's run record back: a queued pass a stop dropped never
       # ran, and a record of it would read as abandoned once the driver exits.
       #
-      # @param ref [IssueRef] the pass's node or sub-plan
+      # @param ref [IssueRef] the pass's node
       # @return [void]
       sig { params(ref: IssueRef).void }
       def remove_run(ref)

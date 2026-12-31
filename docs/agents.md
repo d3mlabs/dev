@@ -158,7 +158,9 @@ carrying the `runner` label. dev is an adopter too: its own
 is why the body is not at the stub's path as the lifecycle body is.
 
 Inputs (`Dev::Plan::DispatchWorkflow`, nine of GitHub's ten): `plan` and
-`node` as `owner/repo#n` (`node` empty dispatches the plan's own driver),
+`node` as `owner/repo#n` (both required: a sub-plan is never dispatched,
+plans#139; a stub from before it still sends an empty `node`, which the
+body runs one release under a `::warning::` before refusing it),
 `bases` (the node's dependencies' PR heads, comma-separated),
 `requester`, `id` (the dispatch id the driver minted), `model` (passed
 through from `--model`), `driver_run` (the driver's run URL, empty from a
@@ -813,7 +815,7 @@ local and ephemeral, read by its board and by `dev plan watch` — where
 The stream says the flag as a `pause` event (`paused: true|false`)
 when its value changes between passes — a driver is driving until it
 says otherwise, so a stream without the event is a driving driver's.
-`dev plan build-driver … --paused` writes the flag before its first
+`dev plan drive … --paused` writes the flag before its first
 pass: the driver derives and reports and dispatches nothing until
 something lifts the flag (the board's `b`, dev#1226). A dispatched
 driver reads the same flag, but only a local driver has a record a
@@ -841,7 +843,7 @@ from the last pass's states. An unattended driver — off a terminal,
 under `--json`, and the dispatched driver `--watch` starts — ends at
 the lull with its tally as before: nobody sits over it to end it, so
 it must end itself. Which it is is the watcher's to say, from whether
-it has a screen: `build-driver … --attended` is written into the
+it has a screen: `drive … --attended` is written into the
 record (`driver.json`'s `attended`), so a watcher that re-attaches
 knows; a dispatched driver asked to be attended is refused.
 
@@ -975,13 +977,14 @@ copy [`dev plan init`](#the-plan-workflow-stub) installs) on the node
 repo's default branch, with the dispatch's inputs — the plan, the node,
 the id, the requester, the runner label from `plan.runner` (the org's
 `ai-build`) and the bases — and the run is found in the listing by the
-name the stub computes from them. A sub-plan's driver is dispatched the
-same way in its plan's repo, on `plan.driver_runner` (`ai-orchestrator`),
-and runs there as `dev plan build <sub> --watch`; the two labels
-come from the deployment's configuration (`DEV_PLAN_RUNNER`,
-`DEV_PLAN_DRIVER_RUNNER`), and a build without them refuses and names
-`--local`. The lock is GitHub's: the stub's concurrency group is
-`plan-node-<n>` per node and `plan-<p>` per plan's driver, the body's
+name the stub computes from them. A sub-plan is never dispatched
+(plans#139): its leaves are the one driver's, each sent as `build-node
+<sub-plan> <node>` in the sub-plan's repo, and its state is derived from
+theirs; the label comes from the deployment's configuration
+(`DEV_PLAN_RUNNER`), and a build without it refuses and names `--local`
+(`plan.driver_runner`, the retired sub-plan driver's pool, is reported
+as an unused alias this release and dropped the next). The lock is
+GitHub's: the stub's concurrency group is `plan-node-<n>` per node, the body's
 first step exits green *already underway* when an older run of the group
 is still going, and the executor keeps nothing GitHub does not — a
 driver killed after `gh workflow run` returned and before the run was
@@ -1048,7 +1051,7 @@ a ref is built as its subtree, or with `--reach` as what it needs.
 **The driver is its own process, under `--local` and under `--watch`.**
 `dev plan build <ref> --local`, and `dev plan build <ref> --watch` on a
 laptop, do not run the loop themselves: each starts the driver as `dev
-plan build-driver <ref> --record <dispatch id> [flags]` — a hidden verb
+plan drive <ref> --record <dispatch id> [flags]` — a hidden verb
 carrying `build`'s flags, `--paused` (the record's flag written
 before the first pass) and `--attended` (a board sits over the driver:
 it idles at a lull instead of ending, dev#1232; passed by a local
@@ -1059,11 +1062,10 @@ as the one-pass verb would — in a process group the driver leads, its
 stdin the null device, its stdout and stderr the record's `driver.log`
 (below), and then watches the record the driver writes. `--watch` reads
 the listing for a running driver of the plan first and refuses before
-anything is started, so a refusal leaves no record. A sub-plan's driver
-is started the same way by the in-process executor, under the id its
-parent dispatched it by, with `--jobs N` when a cap is in effect and
-without it when none is; it runs in its parent's group, so the parent's
-stop reaches it. What the command you typed does from there depends on
+anything is started, so a refusal leaves no record. A sub-plan starts
+no driver of its own (plans#139): its leaves are the one driver's to
+dispatch, each as `build-node <sub-plan> <node>`, and its state is
+derived from theirs. What the command you typed does from there depends on
 where it runs. On a terminal, not `--json`, not `--dry`, it sits at
 [the board](#the-board) over the record once the driver's first
 derivation lands (a check failure ends the driver before one, and the
@@ -1097,8 +1099,8 @@ has no tally.
 
 **The terminal, under `--local`.** The driver's terminal reads as one
 frame. A child's stdout and stderr are its log file — `<n>.log` under
-the driver's record; a sub-plan driver's the `driver.log` of its own —
-which the driver follows while it waits, and every line lands through
+the driver's record, a sub-plan's leaf like any other — which the
+driver follows while it waits, and every line lands through
 the driver's own UI, as written, one level under the driver's frame
 inside a frame titled with the node's ref and title — the child's `dev
 up`, its agent stream, its notes, none at column 0 — while the driver's
@@ -1162,7 +1164,7 @@ for byte.
 **Opening a plan.** `dev plan open <ref>` is the front door to [the
 board](#the-board) (plans#133, dev#1227): the plan on the terminal, to
 inspect and act on by key, with nothing set in motion by the opening. What it starts is
-the driver `build` would start, paused — `dev plan build-driver <ref>
+the driver `build` would start, paused — `dev plan drive <ref>
 --record <id> --dispatched --watch --paused`, a process of its own with
 a record of its own — and what it shows is the board over that record: every node of the ref's subtree with its derived state and
 reason, a built node's PR under it, the check findings as `✗` and `i`
@@ -1189,7 +1191,7 @@ dispatches nothing, and the footer reads `driving`.
 
 The driver picks its executor as `build`'s does (dev#1238). `open
 <ref>` dispatches each node `b` frees to its repo's plan workflow, on
-the pools `plan.runner` and `plan.driver_runner` name; `open <ref>
+the pool `plan.runner` names; `open <ref>
 --local` runs them on this machine, in its checkouts, as `build
 --local` does — the driver then started `--attended`, idling at a lull
 where the dispatched one ends with its tally (the dispatched driver is
@@ -1259,15 +1261,15 @@ whole (`FrameComposer`) and shows in the same call that changed the
 model or the position — a frame per refresh, per tick and per key,
 never per event. The acts are `Plan::BoardActs`, the one application
 service behind `dev plan hold`/`resume` and the board's keys (below).
-**The host** is `Plan::BoardSession`: it tails the driver's stream —
-and each sub-plan driver's the stream names, found by dispatch id
-among the records — into the presenter, watches the pulled files and
+**The host** is `Plan::BoardSession`: it tails the one driver's
+stream — one per tree (plans#139): a sub-plan's leaves are rows on
+the same stream, their logs and run records under the same record —
+into the presenter, watches the pulled files and
 has the presenter derive its model again when they moved, ticks it,
 hands it the key the view read, and returns the outcome; every rule is
 the presenter's, every line drawn the view's. The stream feeds the
-board what the files do not carry: the `check` findings, the `tally`,
-and the dispatch id each sub-plan driver runs under, by which its log
-and run records are found. A record whose driver predates the pulled
+board what the files do not carry: the `check` findings and the
+`tally`. A record whose driver predates the pulled
 files has no file to derive from; its board draws the stream's `state`
 events as rows, as the board did before the files were the model.
 
@@ -1355,10 +1357,10 @@ failures, ✗ rows`). Every written act also touches the record's
 second: its next pass is at once, and it reads the same facts the
 board already shows. `f` touches the wake alone — the driver passes
 again and refreshes the files, nothing else changes. `x` asks the
-driver that builds the focused node for a rework of its 💥 `conflicting`
+one driver for a rework of the focused node's 💥 `conflicting`
 or ❌ `red` PR (plans#128, dev#1335) — on the node's own row or on its
-PR row, a sub-plan's node asked of the sub-plan's driver: the request
-is written into that driver's record and read back, the driver woken,
+PR row, a sub-plan's node like any leaf (plans#139): the request
+is written into the driver's record and read back, the driver woken,
 and the footer says what it came to — `rework asked for ai-flow#253 —
 the row follows at the driver's next pass`, `a rework of ai-flow#253 is
 already asked`, or the refusal (`ai-flow#252 has a PR whose standing
@@ -1523,8 +1525,8 @@ failed pass kept). It is the local counterpart of a GitHub run, and it
 is what answers "what became of that pass" once the driver is gone:
 `dev plan graph`, the board and any driver on the machine asked about a
 node none of their own passes ran read the newest run record of any
-build dir here, so a sub-plan's node whose pass failed in the
-sub-plan's driver reads ❌ on the parent's graph — and still does after
+build dir here, so a sub-plan's leaf whose pass failed under an earlier
+driver reads ❌ on the parent's graph — and still does after
 a restart. Memory wins over records (a driver's own pass is the run it
 holds), and records are never read from GitHub: a dispatched pass's
 record is its GitHub run. A pass holds its node's lock itself — the

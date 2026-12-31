@@ -75,7 +75,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
 
   def dispatch(node: "demo#7", plan: "demo#1", bases: [], model: nil, title: nil, rework: false)
     Dev::Plan::Dispatch.new(
-      plan: ref(plan), node: node && ref(node), bases: bases, requester: "operator", id: Dev::Plan::Dispatch.mint_id,
+      plan: ref(plan), node: ref(node), bases: bases, requester: "operator", id: Dev::Plan::Dispatch.mint_id,
       model: model, runner: "local", title: title, rework: rework,
     )
   end
@@ -197,7 +197,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     end
   end
 
-  test "dispatch starts the node's pass in its repo's checkout as `dev plan build-node <plan> <node>`, the dispatch, the records' root and the lock's descriptor on its environment, the harness's shadowenv record removed" do
+  test "dispatch starts the node's pass in its repo's checkout as `dev plan build-node <plan> <node>`, the dispatch and the lock's descriptor on its environment — no records' root, a pass writes no record (plans#139) — the harness's shadowenv record removed" do
     Given
     executor = build_env
     dispatched = dispatch(node: "other#7", bases: ["ai/5-base"])
@@ -220,7 +220,6 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     child.env == {
       "__shadowenv_data" => nil,
       "DEV_PLAN_BASES" => "ai/5-base",
-      "DEV_PLAN_BUILDS_DIR" => builds.to_s,
       "DEV_PLAN_DISPATCH_ID" => dispatched.id,
       "DEV_PLAN_DRIVER_RUN" => "",
       "DEV_PLAN_LOCK_FD" => child.lock_fd.to_s,
@@ -251,28 +250,6 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     ]
     @ui.out_text == "other#7  Executor port\npass of d3mlabs/other#7 begins\npass of d3mlabs/other#7 ends\n"
     log_of(7).read == "pass of d3mlabs/other#7 begins\npass of d3mlabs/other#7 ends\n"
-  end
-
-  test "a sub-plan's driver writes its output to its own record's driver.log, under the id it is dispatched by — no log under the parent's record — and its run record there names it (dev#1222)" do
-    Given
-    executor = build_env
-    dispatched = dispatch(node: nil, plan: "demo#4")
-    driver_log = builds / dispatched.id / "driver.log"
-
-    When
-    executor.dispatch(dispatched)
-    child = @children.of(dispatched)
-    says(child, "pass of d3mlabs/demo#4 begins\n")
-    @children.ends(child.pid, code: 0)
-    executor.wait(timeout: TICK)
-
-    Then
-    child.log == driver_log
-    executor.status([dispatched.plan]).fetch(dispatched.plan).log == driver_log
-    (builds / BUILD_ID).children.map { |path| path.basename.to_s }.sort == ["4.json", "driver.json", "stream.ndjson"]
-    recorded_run(4).fetch("log") == driver_log.to_s
-    recorded_run(4).fetch("outcome") == "success"
-    driver_log.read == "pass of d3mlabs/demo#4 begins\n"
   end
 
   test "a pass writes its run record beside its log at dispatch — in progress, the child's pid, when — and again at its end: completed, its outcome, exit status, when it ended, the kept worktree (dev#1179)" do
@@ -419,21 +396,21 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     )
   end
 
-  test "a driver's pass is framed by the plan's ref alone when the dispatch carries no title" do
+  test "a pass is framed by the node's ref alone when the dispatch carries no title" do
     Given
     executor = build_env
-    dispatched = dispatch(node: nil, plan: "demo#4")
+    dispatched = dispatch(node: "demo#7", title: nil)
 
     When
     executor.dispatch(dispatched)
     child = @children.of(dispatched)
-    says(child, "pass of d3mlabs/demo#4 begins\npass of d3mlabs/demo#4 ends\n")
+    says(child, "pass of d3mlabs/demo#7 begins\npass of d3mlabs/demo#7 ends\n")
     @children.ends(child.pid, code: 0)
     executor.wait(timeout: TICK)
 
     Then
-    @ui.rows.first == [:frame, "demo#4", 0]
-    echoes.map { |_kind, text, _depth| text } == ["pass of d3mlabs/demo#4 begins", "pass of d3mlabs/demo#4 ends"]
+    @ui.rows.first == [:frame, "demo#7", 0]
+    echoes.map { |_kind, text, _depth| text } == ["pass of d3mlabs/demo#7 begins", "pass of d3mlabs/demo#7 ends"]
   end
 
   # A Ui that notes, at each echo, whether the child had already written
@@ -732,33 +709,19 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     executor.status([dispatched.node]).fetch(dispatched.node).worktree.nil?
   end
 
-  test "a sub-plan driver's run names no worktree at any point" do
-    Given
-    executor = build_env
-    dispatched = dispatch(node: nil, plan: "demo#4")
-
-    When
-    in_flight = executor.dispatch(dispatched)
-    @children.ends(@children.of(dispatched).pid, code: 0)
-    executor.wait(timeout: TICK)
-
-    Then
-    in_flight.worktree.nil?
-    executor.status([dispatched.plan]).fetch(dispatched.plan).worktree.nil?
-  end
-
-  test "a sub-plan's driver runs `dev plan build-driver` in the driver's own checkout under the id it was dispatched by, the cap and model carried and no selection flag (dev#1163, dev#1161)" do
+  test "a sub-plan's leaf runs `dev plan build-node <sub-plan> <node>` in the node's checkout, for the sub-plan it is a node of — the driver of the whole tree starts it, and no driver is ever a child (plans#139)" do
     Given
     executor = build_env(jobs: 3)
-    dispatched = dispatch(node: nil, plan: "demo#4", model: "opus")
+    dispatched = dispatch(node: "demo#7", plan: "demo#4", model: "opus")
 
     When
     executor.dispatch(dispatched)
     child = @children.of(dispatched)
 
     Then
-    child.argv == ["dev", "plan", "build-driver", "d3mlabs/demo#4", "--record", dispatched.id, "--jobs", "3", "--model", "opus"]
+    child.argv == ["dev", "plan", "build-node", "d3mlabs/demo#4", "d3mlabs/demo#7", "--model", "opus"]
     child.chdir == project
+    child.env.fetch("DEV_PLAN_PLAN") == "d3mlabs/demo#4"
     child.env.fetch("DEV_PLAN_MODEL") == "opus"
   end
 
@@ -772,18 +735,6 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
 
     Then
     @children.of(dispatched).argv == ["dev", "plan", "build-node", "d3mlabs/demo#1", "d3mlabs/demo#7", "--rework", "--model", "opus"]
-  end
-
-  test "a sub-plan's driver started with no cap in effect receives no --jobs: it runs its own frontier whole (dev#1153)" do
-    Given
-    executor = build_env
-    dispatched = dispatch(node: nil, plan: "demo#4")
-
-    When
-    executor.dispatch(dispatched)
-
-    Then
-    @children.of(dispatched).argv == ["dev", "plan", "build-driver", "d3mlabs/demo#4", "--record", dispatched.id]
   end
 
   test "with no cap every dispatched node starts at once: three ready nodes are three passes running together (dev#1153)" do

@@ -27,13 +27,15 @@ class FakePlanSettings
   # @param plan_jobs [Integer, nil] the machine's `plan.jobs` cap; none by default
   # @param plan_watch_tick [Integer] the machine's `plan.watch_tick`, in
   #   seconds; the unset default by default
-  def initialize(pools: true, plan_jobs: nil, plan_watch_tick: Dev::Settings::DEFAULT_PLAN_WATCH_TICK)
+  # @param unused_aliases [Array<Dev::Settings::UnusedAlias>] the retired keys set on this machine, as the real settings report them
+  def initialize(pools: true, plan_jobs: nil, plan_watch_tick: Dev::Settings::DEFAULT_PLAN_WATCH_TICK, unused_aliases: [])
     @pools = pools
     @plan_jobs = plan_jobs
     @plan_watch_tick = plan_watch_tick
+    @unused_aliases = unused_aliases
   end
 
-  attr_reader :plan_jobs, :plan_watch_tick
+  attr_reader :plan_jobs, :plan_watch_tick, :unused_aliases
 
   def plans_repo
     "d3mlabs/plans"
@@ -45,10 +47,6 @@ class FakePlanSettings
 
   def plan_runner
     pool(Dev::Settings::PLAN_RUNNER_KEY, "ai-build")
-  end
-
-  def plan_driver_runner
-    pool(Dev::Settings::PLAN_DRIVER_RUNNER_KEY, "ai-orchestrator")
   end
 
   private
@@ -2740,7 +2738,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       end
 
     When
-    accessor.build_driver("1", record: "20261223T100000Z-ab12", dispatched: true, watch: true, environment: {})
+    accessor.drive("1", record: "20261223T100000Z-ab12", dispatched: true, watch: true, environment: {})
 
     Then "both nodes ran on the agent pool, the second on the first's head; the frame holds each pass's rows and the tally"
     executor.dispatches.map { |dispatch| [dispatch.node, dispatch.bases, dispatch.requester, dispatch.runner, dispatch.driver_run] } ==
@@ -2776,7 +2774,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       .finish(demo_ref(11)) { store.add("#{REPO}#11", title: "Dependent", parent: "#{REPO}#1", blocked_by: ["#{REPO}#10"], closure: Dev::Plan::Closure::Completed) }
 
     When
-    accessor.build_driver("1", record: "20261223T100000Z-ab12", dispatched: true, watch: true, environment: {})
+    accessor.drive("1", record: "20261223T100000Z-ab12", dispatched: true, watch: true, environment: {})
 
     Then "every wait took the tick; the tick's pass said the running node again, and nothing was dispatched twice"
     executor.waits == [tick] * 3
@@ -2836,7 +2834,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "build-driver runs the nodes here through the in-process executor and says --watch is implied; with --watch it says nothing" do
+  test "drive runs the nodes here through the in-process executor and says --watch is implied; with --watch it says nothing" do
     Given
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
@@ -2844,7 +2842,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     executor.finish(demo_ref(10), Dev::Plan::Run::Outcome::Failure)
 
     When
-    accessor.build_driver("1", record: "20261223T100000Z-ab12", watch: watch, environment: {})
+    accessor.drive("1", record: "20261223T100000Z-ab12", watch: watch, environment: {})
 
     Then "the pools are never read; the dispatches are this machine's; the implication is said only when it applies"
     executor.dispatches.map(&:runner) == ["local"]
@@ -2862,7 +2860,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     true  | nil
   end
 
-  test "build-driver --dispatched runs the nodes through the pool executor and writes the record a watch reads, the command it records `build … --watch` (dev#1213)" do
+  test "drive --dispatched runs the nodes through the pool executor and writes the record a watch reads, the command it records `build … --watch` (dev#1213)" do
     Given
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
@@ -2870,7 +2868,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     executor.finish(demo_ref(10), Dev::Plan::Run::Outcome::Failure)
 
     When
-    accessor.build_driver("1", record: "20261223T100000Z-ab12", dispatched: true, watch: true, environment: {})
+    accessor.drive("1", record: "20261223T100000Z-ab12", dispatched: true, watch: true, environment: {})
     record = build_records(dir).record("20261223T100000Z-ab12")
 
     Then "the dispatch went to the pool, not this machine; nothing about --local was said; the record holds the stream to its tally"
@@ -2886,7 +2884,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "build-driver --paused writes the record's flag before its first pass and hands the orchestrator the record as its reader: nothing dispatched while the flag holds, " \
+  test "drive --paused writes the record's flag before its first pass and hands the orchestrator the record as its reader: nothing dispatched while the flag holds, " \
        "the stream saying `pause`; the flag lifted under it, the next pass dispatches (dev#1225)" do
     Given "the base's pass already in flight from another driver, so the loop waits on the executor; it ends with a PR, and the flag is lifted as a board's key would between passes"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
@@ -2905,7 +2903,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       .finish(demo_ref(11), Dev::Plan::Run::Outcome::Failure)
 
     When
-    accessor.build_driver("1", record: "20261223T100000Z-ab12", environment: {}, paused: true)
+    accessor.drive("1", record: "20261223T100000Z-ab12", environment: {}, paused: true)
     record = records.record("20261223T100000Z-ab12")
 
     Then "the flag was on the record before the first pass, said once after the checks; the dependent, ready under the flag after the base built, was dispatched only by the pass after the lift"
@@ -2926,7 +2924,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "build-driver --attended records the fact and idles at a lull — the first pass starting nothing, the loop asleep for the tick until a hand readies the plan; " \
+  test "drive --attended records the fact and idles at a lull — the first pass starting nothing, the loop asleep for the tick until a hand readies the plan; " \
        "unattended, the same lull is the tally; --attended with --dispatched is refused before any record (dev#1232)" do
     Given "a plan whose base is held, a seven-second tick, and a hand that merges both nodes' PRs as the attended driver sleeps through its first tick"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
@@ -2945,11 +2943,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
     dispatched, _issues, _executor = build_plan_env(dir, held_base_plan_store, settings: settings, sleeper: hand)
 
     When
-    accessor.build_driver("1", record: "20261223T100000Z-ab12", attended: true, environment: {})
+    accessor.drive("1", record: "20261223T100000Z-ab12", attended: true, environment: {})
     record = build_records(dir).record("20261223T100000Z-ab12")
-    unattended.build_driver("1", record: "20261223T100000Z-ab13", environment: {})
+    unattended.drive("1", record: "20261223T100000Z-ab13", environment: {})
     refused = assert_raises(Dev::Plan::Accessor::UsageError) do
-      dispatched.build_driver("1", record: "20261223T100000Z-ab14", dispatched: true, attended: true, environment: {})
+      dispatched.drive("1", record: "20261223T100000Z-ab14", dispatched: true, attended: true, environment: {})
     end
 
     Then "the attended driver slept the tick through, in the one-second slices its wake is asked at (dev#1281); its record says so; its stream holds the lull's pass, the pass after the sleep reading both done, and the tally; the unattended driver tallied its first pass; the refusal left no record"
@@ -2992,7 +2990,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "build-driver sweeps on start (dev#1196): finished and abandoned records last written past the cache TTL go, a younger one and a running one whatever " \
+  test "drive sweeps on start (dev#1196): finished and abandoned records last written past the cache TTL go, a younger one and a running one whatever " \
        "its age stay; a released node lock goes, one another process holds stays; the listing afterwards is what remains, the driver's own record among it" do
     Given "four records — finished and old, abandoned and old, finished and young, running and old — and three lock files, one held from a child"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
@@ -3018,7 +3016,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     listing, _issues, _executor = build_plan_env(dir, linear_plan_store, ui: listing_ui)
 
     When
-    accessor.build_driver("1", record: "20261223T120000Z-ab12", dry: true, environment: {})
+    accessor.drive("1", record: "20261223T120000Z-ab12", dry: true, environment: {})
     listing.watch
 
     Then "the two old finished or abandoned records are gone with the two released locks; the rest stands, the new driver's record beside it"
@@ -3055,7 +3053,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     end
 
     When
-    accessor.build_driver("1", record: "20261223T100000Z-ab12", watch: true, environment: {})
+    accessor.drive("1", record: "20261223T100000Z-ab12", watch: true, environment: {})
 
     Then "the three files stood before the first dispatch, read at the first tick; by the second pass's dispatch they carry the first pass's read — the second " \
          "tick, the base still without its PR — over the same bodies; the tally's pass refreshed last: every file read at the fourth tick, the base's merge " \
@@ -3086,7 +3084,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     now = Time.now.utc.floor
     reads = -1
     accessor, _issues, executor, plans_dir = build_plan_env(dir, store, clock: -> { now + (reads += 1) })
-    accessor.build_driver("1", record: "20261223T100000Z-0001", watch: true, environment: {})
+    accessor.drive("1", record: "20261223T100000Z-0001", watch: true, environment: {})
     path = plans_dir / "gh-1-plan.plan.md"
     pulled = plan_content(path)
     path.write(path.read.sub("A bug.\n", "A bug.\n\nMine, not yet pushed.\n"))
@@ -3094,7 +3092,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     executor.finish(demo_ref(10), Dev::Plan::Run::Outcome::Failure)
 
     When
-    accessor.build_driver("1", record: "20261223T100000Z-0002", watch: true, environment: {})
+    accessor.drive("1", record: "20261223T100000Z-0002", watch: true, environment: {})
 
     Then "the body and synced_at are the operator's; read_at is the last pass's — the pre-pull and two passes past the first driver's; the nodes' files stand beside it"
     plan_content(path).body == "# Plan\n\nA bug.\n\nMine, not yet pushed.\n"
@@ -3115,14 +3113,14 @@ class Dev::Plan::AccessorTest < Minitest::Test
     now = Time.now.utc.floor
     reads = -1
     accessor, _issues, executor, plans_dir = build_plan_env(dir, held_base_plan_store, clock: -> { now + (reads += 1) })
-    accessor.build_driver("1", record: "20261223T100000Z-0001", watch: true, environment: {})
+    accessor.drive("1", record: "20261223T100000Z-0001", watch: true, environment: {})
     path = plans_dir / "gh-10-base.plan.md"
     pulled = plan_content(path)
     path.write("<!-- 0f8fad5b-d9cb-469f-a165-70867728950e -->\n---\nname: Base\n---\n\n#{path.read}")
     decorated = plan_content(path)
 
     When
-    accessor.build_driver("1", record: "20261223T100000Z-0002", watch: true, environment: {})
+    accessor.drive("1", record: "20261223T100000Z-0002", watch: true, environment: {})
 
     Then "nothing dispatched; the base's file keeps its body, its decorations and its sync point under a newer read_at, in canonical order; the other two files stand"
     executor.dispatches.empty?
@@ -3149,7 +3147,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       .finish(demo_ref(10)) { store.add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", blocked_by: ["#{REPO}#20"], closure: Dev::Plan::Closure::Completed) }
 
     When
-    accessor.build_driver("1", record: "20261223T100000Z-ab12", watch: true, reach: true, environment: {})
+    accessor.drive("1", record: "20261223T100000Z-ab12", watch: true, reach: true, environment: {})
 
     Then
     plan_files(plans_dir).map { |file| file.basename.to_s } == %w[gh-1-plan.plan.md gh-10-base.plan.md gh-2-other-plan.plan.md gh-20-prereq.plan.md]
@@ -3165,7 +3163,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor, _issues, _executor, plans_dir = build_plan_env(dir, linear_plan_store)
 
     When
-    accessor.build_driver("1", record: "20261223T100000Z-ab12", dry: true, environment: {})
+    accessor.drive("1", record: "20261223T100000Z-ab12", dry: true, environment: {})
 
     Then
     !plans_dir.exist?
@@ -3174,14 +3172,14 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "build-driver's sweep on start takes the plan files a driver left past the cache TTL and nobody edited, and nothing else (plans#137)" do
+  test "drive's sweep on start takes the plan files a driver left past the cache TTL and nobody edited, and nothing else (plans#137)" do
     Given "a reach a driver of the held plan wrote eight days ago; one of its files edited since; one file written without a driver, so without a store: block"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     eight_days_ago = Time.now - (8 * 86_400)
     reads = [eight_days_ago, eight_days_ago]
     store = held_base_plan_store.add("#{REPO}#3", title: "Fresh leaf")
     accessor, _issues, _executor, plans_dir = build_plan_env(dir, store, clock: -> { reads.shift || Time.now })
-    accessor.build_driver("1", record: "20261215T100000Z-0001", watch: true, environment: {})
+    accessor.drive("1", record: "20261215T100000Z-0001", watch: true, environment: {})
     edited = plans_dir / "gh-11-dependent.plan.md"
     edited.write(edited.read + "\nMine.\n")
     by_hand = Dev::Plan::Header.new(owner_repo: REPO, number: 99, synced_at: "2026-12-01T00:00:00Z")
@@ -3189,7 +3187,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     before = plan_files(plans_dir).map { |file| file.basename.to_s }
 
     When "a dry driver of another ref starts — it writes no file of its own"
-    accessor.build_driver("3", record: "20261229T100000Z-0002", dry: true, environment: {})
+    accessor.drive("3", record: "20261229T100000Z-0002", dry: true, environment: {})
 
     Then "the plan's and the base's files went; the edited dependent and the hand-written file stay"
     before == %w[gh-1-plan.plan.md gh-10-base.plan.md gh-11-dependent.plan.md gh-99-by-hand.plan.md]
@@ -3217,6 +3215,36 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Cleanup
     FileUtils.rm_rf(dir)
+  end
+
+  # plans#139 retired `plan.driver_runner`: the settings report it set as
+  # an unused alias, and the verbs that used to read it say so first —
+  # before the pool check, so the note lands even on a refusal.
+  test "#{verb} says a retired `plan.driver_runner` is unused once, as the settings report it, before the pool it would have needed (plans#139)" do
+    Given "the settings reporting the alias set, and no pool"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    unused = Dev::Settings::UnusedAlias.new(
+      key: "plan.driver_runner", env: "DEV_PLAN_DRIVER_RUNNER", value: "ai-orchestrator", source: :system, reason: "no driver is dispatched to any pool",
+    )
+    settings = FakePlanSettings.new(pools: false, unused_aliases: [unused])
+    accessor = watcher_env(dir, ui: ui, screen: FakeScreen.new(keys: [], size: [10, 120]), executor: FakePlanExecutor.new, settings: settings)
+
+    When
+    error = assert_raises(Dev::Settings::MissingSettingError) { accessor.public_send(verb, "1", environment: {}) }
+
+    Then
+    error.message == "no runner label configured for `plan.runner`"
+    notes(ui) == ["{{!}} #{unused.line}"]
+    notes(ui).fetch(0).start_with?("{{!}} plan.driver_runner is set to `ai-orchestrator` (from system) and unused: ")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    verb   | _
+    :build | 0
+    :open  | 0
   end
 
   test "a hosted driver takes the requester and its run from the job, asks GitHub nothing about itself and refuses no running driver" do
@@ -3404,7 +3432,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     )
   end
 
-  test "build-driver resolves its jobs cap — #{label} — hands it to the executor, says it under --dry and records the flag alone (dev#1153)" do
+  test "drive resolves its jobs cap — #{label} — hands it to the executor, says it under --dry and records the flag alone (dev#1153)" do
     Given
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
@@ -3412,7 +3440,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor = jobs_cap_env(dir, ui: ui, settings: FakePlanSettings.new(plan_jobs: setting), received: received)
 
     When
-    accessor.build_driver("1", record: "20261223T100000Z-ab12", dry: true, jobs: flag, environment: {})
+    accessor.drive("1", record: "20261223T100000Z-ab12", dry: true, jobs: flag, environment: {})
 
     Then
     received == [expected_limit]
@@ -3439,9 +3467,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor = jobs_cap_env(dir, ui: RecordingUi.new, settings: settings, received: received)
 
     When "a driver with --jobs, then one without"
-    accessor.build_driver("1", record: "20261223T100000Z-ab12", dry: true, jobs: 2, environment: {})
+    accessor.drive("1", record: "20261223T100000Z-ab12", dry: true, jobs: 2, environment: {})
     error = assert_raises(Dev::Settings::InvalidSettingError) do
-      accessor.build_driver("1", record: "20261223T100000Z-ab13", dry: true, environment: {})
+      accessor.drive("1", record: "20261223T100000Z-ab13", dry: true, environment: {})
     end
 
     Then "the flagged build ran under its flag; the other was refused naming the key and the value, with no record left"
@@ -3471,7 +3499,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "build-driver without an injected executor drives through the in-process one over this checkout (dry: it runs nothing)" do
+  test "drive without an injected executor drives through the in-process one over this checkout (dry: it runs nothing)" do
     Given "an accessor with the default executor factory, over a store whose node is in this repo"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
@@ -3489,7 +3517,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     )
 
     When
-    accessor.build_driver("1", record: "20261223T100000Z-ab12", dry: true, environment: {})
+    accessor.drive("1", record: "20261223T100000Z-ab12", dry: true, environment: {})
 
     Then "this repo's node would run; the node in a repo with no checkout here is a placeholder; a dry local driver leaves a record too, its command saying so"
     notes(ui).include?("would dispatch demo#10 of demo#1")
@@ -3577,7 +3605,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     end
 
     When
-    accessor.build_driver("1", record: "20261223T100000Z-ab12", dispatched: true, watch: true, environment: {})
+    accessor.drive("1", record: "20261223T100000Z-ab12", dispatched: true, watch: true, environment: {})
 
     Then "two runs, one per node, named by the scheme, the second's bases the first's PR head; the lines carry each run's page"
     actions.dispatched.map { |run| [run.name.split.first(2).join(" "), run.inputs.fetch("node"), run.inputs.fetch("bases"), run.inputs.fetch("runner")] } ==
@@ -3622,7 +3650,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
   # subprocess (a fake `dev` standing in for the pass: it records how it
   # was run and leaves the node's mark), the store showing the mark on
   # the next read as GitHub would, the driver re-deriving until the tally.
-  test "build-driver over the in-process executor runs build-node per node in this checkout, the dispatch on its environment, the second stacked on the first's PR" do
+  test "drive over the in-process executor runs build-node per node in this checkout, the dispatch on its environment, the second stacked on the first's PR" do
     Given "a linear plan in this repo, a fake `dev` that marks the node it built, and a store that shows the mark"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
@@ -3663,7 +3691,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     )
 
     When
-    accessor.build_driver("1", record: "20261223T100000Z-ab12", environment: {})
+    accessor.drive("1", record: "20261223T100000Z-ab12", environment: {})
 
     Then "each node ran once as build-node in this checkout; the dependent stood on the base's PR head; both ended built; " \
          "the terminal is one frame: each pass nested under the driver's as a frame of its own, its lines one level deeper, " \
@@ -3677,7 +3705,6 @@ class Dev::Plan::AccessorTest < Minitest::Test
     env.fetch("DEV_PLAN_BASES") == "ai/10-built"
     env.fetch("DEV_PLAN_REQUESTER") == "operator"
     env.fetch("DEV_PLAN_DISPATCH_ID").match?(/\A\d{8}T\d{6}Z-\h{4}\z/)
-    env.fetch("DEV_PLAN_BUILDS_DIR") == (Pathname(dir) / "plan-builds").to_s
     notes(ui).include?("{{v}} dispatched demo#11 of demo#1 on ai/10-built — #{env.fetch("DEV_PLAN_DISPATCH_ID")}")
     notes(ui).last == "tally — built: demo#10, demo#11"
     # The driver left its record: its facts, its whole stream, one log per pass as the pipe delivered it (dev#1155).
@@ -3719,7 +3746,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     executor.finish(demo_ref(10), Dev::Plan::Run::Outcome::Failure)
 
     When
-    accessor.build_driver("1", record: "20261223T100000Z-ab12", dispatched: true, watch: true, environment: {})
+    accessor.drive("1", record: "20261223T100000Z-ab12", dispatched: true, watch: true, environment: {})
 
     Then "every stream line is an event of the schema — the check notices first, then states, dispatch, the dispatched node's state, tally"
     events = build_records(dir).record("20261223T100000Z-ab12").stream_path.readlines.map { |line| JSON.parse(line) }
@@ -3750,7 +3777,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     executor.finish(demo_ref(10), Dev::Plan::Run::Outcome::Failure)
 
     When
-    accessor.build_driver("1", record: "20261223T100000Z-ab12", dispatched: !local, watch: true, environment: {})
+    accessor.drive("1", record: "20261223T100000Z-ab12", dispatched: !local, watch: true, environment: {})
 
     Then "the bytes are the rows through the plain tier; the rows are one per streamed event plus the frame; nothing the board would add"
     expected = plain_bytes(ui.rows)
@@ -3810,7 +3837,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
   # The argv the accessor starts a driver of plan 1 with, from DEV.
   def driver_argv(id, *flags)
-    [*DEV, "plan", "build-driver", "#{REPO}#1", "--record", id, *flags]
+    [*DEV, "plan", "drive", "#{REPO}#1", "--record", id, *flags]
   end
 
   # The environment a driver is started with: the scrubbed one, the builds root on it.
@@ -3855,7 +3882,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     template_dir = Dir.mktmpdir("template-", dir)
     accessor, _issues, executor = build_plan_env(template_dir, linear_plan_store)
     executor.finish(demo_ref(10), Dev::Plan::Run::Outcome::Failure)
-    accessor.build_driver("1", record: "template", dispatched: dispatched, environment: {})
+    accessor.drive("1", record: "template", dispatched: dispatched, environment: {})
     scenario = Pathname(Dir.mktmpdir("scenario-", dir))
     FileUtils.cp_r(build_records(template_dir).record("template").dir, scenario / "record")
     stream = scenario / "record" / Dev::Plan::BuildRecord::STREAM_FILE
@@ -3939,7 +3966,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     (scenario / "pgid").read.chomp == record.driver.pid.to_s
     record.status == Dev::Plan::BuildRecord::Status::Running
     Dev::Plan::BuildRecords.id?(record.id)
-    (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{record.id} --attended\n"
+    (scenario / "argv").read == "plan drive #{REPO}#1 --record #{record.id} --attended\n"
     (scenario / "env").read.lines.include?("DEV_PLAN_BUILDS_DIR=#{build_records(dir).root}\n")
     record.driver_log_path.read.start_with?("driver #{record.driver.pid}: building #{REPO}#1\n")
     screen.opened == 1
@@ -4083,7 +4110,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     err.string == ""
     ui.rows == []
     !out.string.include?("\e[")
-    (scenario / "argv").read == "plan build-driver #{REPO}#1 --record #{record.id}\n"
+    (scenario / "argv").read == "plan drive #{REPO}#1 --record #{record.id}\n"
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -4629,7 +4656,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "build-driver --paused keeps the ref's marks — a held plan opens held — and records the opener as its command (dev#1227)" do
+  test "drive --paused keeps the ref's marks — a held plan opens held — and records the opener as its command (dev#1227)" do
     Given "a held plan whose base is in flight from another driver; the flag lifts as that pass ends, so the loop ends"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
@@ -4641,7 +4668,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       .finish(demo_ref(10), Dev::Plan::Run::Outcome::Failure) { records.record("20261223T100000Z-ab12").unpause }
 
     When
-    accessor.build_driver("1", record: "20261223T100000Z-ab12", watch: true, environment: {}, paused: true)
+    accessor.drive("1", record: "20261223T100000Z-ab12", watch: true, environment: {}, paused: true)
     record = records.record("20261223T100000Z-ab12")
 
     Then "the hold stands on the plan, nothing lifted it, the dependent derives held by its plan; the record says what verb it ran for"
@@ -4657,7 +4684,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "build-driver --paused goes on past a check failure: the finding on the stream for the board, the failure said once, nothing refused (dev#1227)" do
+  test "drive --paused goes on past a check failure: the finding on the stream for the board, the failure said once, nothing refused (dev#1227)" do
     Given "a failing plan whose base is in flight from another driver; the flag lifts as that pass ends, so the loop ends"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
@@ -4669,7 +4696,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       .finish(demo_ref(10), Dev::Plan::Run::Outcome::Failure) { records.record("20261223T100000Z-ab12").unpause }
 
     When
-    accessor.build_driver("1", record: "20261223T100000Z-ab12", watch: true, environment: {}, paused: true)
+    accessor.drive("1", record: "20261223T100000Z-ab12", watch: true, environment: {}, paused: true)
     record = records.record("20261223T100000Z-ab12")
 
     Then
@@ -4721,14 +4748,14 @@ class Dev::Plan::AccessorTest < Minitest::Test
     When "guarded, then lifted with the builds dir on the environment and stdin off the terminal"
     root_probed = assert_raises(Dev::HostProbeGuard::ProbedError) { defaults.watch }
     screen_probed = assert_raises(Dev::HostProbeGuard::ProbedError) { blind.watch("20261223T100000Z-0001") }
-    locks_probed = assert_raises(Dev::HostProbeGuard::ProbedError) { blind.build_driver("1", record: "20261223T100000Z-0002", dry: true, environment: {}) }
+    locks_probed = assert_raises(Dev::HostProbeGuard::ProbedError) { blind.drive("1", record: "20261223T100000Z-0002", dry: true, environment: {}) }
     guard = allow_host_probes
     ENV["DEV_PLAN_BUILDS_DIR"] = machine_builds.to_s
     ENV["XDG_STATE_HOME"] = machine_state.to_s
     STDIN.reopen(File::NULL)
     defaults.watch
     no_terminal = assert_raises(Dev::Plan::Accessor::NoTerminalError) { blind.watch("20261223T100000Z-0001") }
-    blind.build_driver("1", record: "20261223T100000Z-0002", dry: true, environment: {})
+    blind.drive("1", record: "20261223T100000Z-0002", dry: true, environment: {})
 
     Then "the locks default follows XDG_STATE_HOME: the driver's sweep took the released lock there"
     root_probed.message.include?("build_records:")
@@ -4845,7 +4872,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "build-driver stops at a check failure, the finding in its log and on its stream before any derivation, nothing dispatched" do
+  test "drive stops at a check failure, the finding in its log and on its stream before any derivation, nothing dispatched" do
     Given "a failing plan"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
@@ -4854,7 +4881,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     When
     check_error = assert_raises(Dev::Plan::Accessor::ChecksFailedError) do
-      checked.build_driver("1", record: "20261223T100000Z-ab12", watch: true, environment: {})
+      checked.drive("1", record: "20261223T100000Z-ab12", watch: true, environment: {})
     end
 
     Then
@@ -4875,7 +4902,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor, _issues, _executor = build_plan_env(dir, store)
 
     When
-    error = assert_raises(Dev::Plan::Accessor::BuildStoppedError) { accessor.build_driver("1", record: "20261223T100000Z-ab12", environment: {}) }
+    error = assert_raises(Dev::Plan::Accessor::BuildStoppedError) { accessor.drive("1", record: "20261223T100000Z-ab12", environment: {}) }
 
     Then
     error.message == "#{REPO}#1: stopped before its first pass — nothing ran"
