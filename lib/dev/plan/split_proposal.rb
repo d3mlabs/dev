@@ -274,10 +274,8 @@ module Dev
           where = title.empty? ? "node #{index}" : "node #{index} (#{title.inspect})"
           goal = text(node, "goal", where)
           if title != full_title
-            adjusted(
-              "node #{index}'s title was #{full_title.size} characters — cut to #{title.size} at a #{title.size == TITLE_LIMIT ? "word" : "clause"}; " \
-                "the full title opens its goal",
-            )
+            at = title.size == TITLE_LIMIT ? "word" : "clause"
+            adjusted("node #{index}'s title was #{full_title.size} characters — cut to #{title.size} at a #{at}; the full title opens its goal")
             goal = "#{full_title}\n\n#{goal}"
           end
 
