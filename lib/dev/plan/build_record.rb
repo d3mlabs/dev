@@ -31,8 +31,11 @@ module Dev
     # state another process may set (dev#1225): `paused`, a file present
     # or absent, which the orchestrator reads before it starts anything
     # on every pass — pause is this driver's, local and ephemeral, where
-    # a hold is the node's mark on GitHub. A record may be deleted any
-    # time after its tally; a driver that starts removes the finished
+    # a hold is the node's mark on GitHub — and `wake` (dev#1281), an
+    # empty file whose mtime is the one fact: touched by an act at a
+    # board, read by the waiting driver, which passes again at once when
+    # it moved. Nothing is ever written into it. A record may be deleted
+    # any time after its tally; a driver that starts removes the finished
     # and abandoned ones whose newest file is older than the cache TTL
     # (dev#1196).
     class BuildRecord
@@ -51,6 +54,8 @@ module Dev
       DRIVER_LOG_FILE = "driver.log"
       # The flag: present, the driver dispatches nothing; absent, it drives.
       PAUSED_FILE = "paused"
+      # The wake: its mtime moves when an act wants the driver's next pass now.
+      WAKE_FILE = "wake"
       LOG_SUFFIX = ".log"
       RUN_SUFFIX = ".json"
       # What names a run record among the directory's files: the node's
@@ -370,6 +375,31 @@ module Dev
       sig { void }
       def unpause
         FileUtils.rm_f(paused_path)
+      end
+
+      # @return [Pathname] `<dir>/wake`, the file whose mtime is the wake
+      sig { returns(Pathname) }
+      def wake_path
+        @dir / WAKE_FILE
+      end
+
+      # Wake the driver: the file touched — made, empty, when it is not
+      # there — so its mtime moves. A driver waiting between passes reads
+      # it within a second and passes again; a driver from before the
+      # wake never reads it, and nothing else does.
+      #
+      # @return [void]
+      sig { void }
+      def wake
+        FileUtils.touch(wake_path)
+      end
+
+      # @return [Time, nil] when the driver was last woken: the wake's mtime; nil while nothing has touched it
+      sig { returns(T.nilable(Time)) }
+      def woken_at
+        wake_path.mtime
+      rescue Errno::ENOENT
+        nil
       end
 
       # What a reader says of a run record of this build it dropped as

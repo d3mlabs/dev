@@ -61,6 +61,22 @@ module Dev
         @by_ref.fetch(ref) { raise UnknownNodeError, "#{self.ref} has no node #{ref}" }
       end
 
+      # The same plan with one node replaced by another reading of it —
+      # the root or a sub-issue, whichever carries the ref; the plan as
+      # it is when neither does.
+      #
+      # @param node [Node] the node as it now reads
+      # @return [Plan]
+      sig { params(node: Node).returns(Plan) }
+      def with_node(node)
+        return self unless root.ref == node.ref || include?(node.ref)
+
+        self.class.new(
+          root: root.ref == node.ref ? node : root,
+          nodes: nodes.map { |candidate| candidate.ref == node.ref ? node : candidate },
+        )
+      end
+
       # @return [Array<Edge>] every `blocked_by` edge of the root and its nodes
       sig { returns(T::Array[Edge]) }
       def edges

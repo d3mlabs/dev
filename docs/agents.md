@@ -775,8 +775,13 @@ the one reader the verb hands it. Under the flag a pass derives and
 reports as any pass does and starts nothing; what runs finishes and is
 reaped as usual, the loop goes on — waiting on the executor while a
 pass is in flight, asleep for the tick otherwise, the tick stretching
-as under any idle loop, so a lifted flag is read within the tick the
-loop is at, eight at most — and the pass after the flag lifts
+as under any idle loop, so a flag lifted by hand is read within the
+tick the loop is at, eight at most, and one lifted at the board — which
+touches the record's `wake` — within a second: the driver reads the
+wake's mtime at each pass's start and every second of its wait, and a
+moved one ends the wait, whichever way it is held (asleep, or on the
+executor); several touches during one pass are one more pass, not
+several — and the pass after the flag lifts
 dispatches what is ready. A paused driver stopped (Ctrl-C, `dev plan
 stop`) tallies as any other. Pause is this driver's execution state —
 local and ephemeral, read by its board and by `dev plan watch` — where
@@ -1181,17 +1186,25 @@ for the label writes `hold` and `resume` make, and the driver's record,
 for its flag — never through the driver. `h` puts `held` on the focused
 node, `r` takes `held` and `failed` off it, whichever it carries; each
 write is judged by the labels GitHub answers with, and the footer says
-what it came to (`held demo#10 — the row follows at the driver's next
-pass`) until the next key — a write GitHub refuses is that footer line,
-never a crash — and the row itself re-derives at the driver's next pass,
-not at the key. `p` sets the record's `paused` flag and `b` lifts it:
-the footer shows the pressed state at once and the stream's next
-`pause` event confirms it; `b` while a failure finding stands is refused
-(`cannot build — 2 failures, ✗ rows`). The keys line names what the
-focused row and the driver answer: `h` on a node row that is not held,
-`r` on a `held` or `failed` one, nothing of the kind on a PR row; `p`
-while a running driver drives, `b` while it is paused, neither once the
-driver ended; always `↑↓ ⏎ ←→ o q`.
+what it came to (`held demo#10`, `resumed demo#10 — lifted held`) until
+the next key — a write GitHub refuses is that footer line, never a
+crash, and no row changes. A written act applies its readback to the
+board's model in the same call: the labels GitHub answered are put on
+the node and every row is derived again over them, so `h` reads `held`
+before the key is released and `r` the state the node derives to —
+`ready`, or `blocked by …` — never what the key asked. `p` sets the
+record's `paused` flag and `b` lifts it, the footer reading the flag as
+the record read it back; `b` while a failure finding stands is refused
+(`cannot build — 2 failures, ✗ rows`). Every written act also touches
+the record's `wake`, an empty file whose mtime the waiting driver reads
+every second: its next pass is at once, and it reads the same facts the
+board already shows. `f` touches the wake alone — the driver passes
+again and refreshes the files, nothing else changes. The keys line
+names what the focused row and the driver answer: `h` on a node row
+that is not held, `r` on a `held` or `failed` one, nothing of the kind
+on a PR row; `p` while a running driver drives, `b` while it is paused,
+`f` while it runs, none of the three once the driver ended; always
+`↑↓ ⏎ ←→ o q`.
 
 ```
 plans#105 · running · 20261223T101502Z-1f3a · 2 findings (1 failure)
@@ -1209,7 +1222,7 @@ plans#105 · running · 20261223T101502Z-1f3a · 2 findings (1 failure)
                               i is opaque (no `### Scope` subsections) — no contract to check
 
 driving
-↑↓ move · ⏎ fold · ← → fold · h hold · p pause · o open link · q detach
+↑↓ move · ⏎ fold · ← → fold · h hold · p pause · f refresh · o open link · q detach
 ```
 
 **The details view.** Enter on a leaf opens the node whole, a third
@@ -1265,7 +1278,11 @@ stderr as the driver drained them, the file the failed-pass tally line
 names — and `<node number>.json`, the pass's run record; and, while the
 driver is paused, `paused` — the flag, an empty file another process
 sets and lifts, read by the driver before every pass starts anything
-(*Driving a plan*). A sub-plan's
+(*Driving a plan*); and, once a board has acted on it, `wake` — an
+empty file whose mtime is the one fact: touched by every act a board
+writes and by its `f`, read every second by the driver waiting between
+passes, which passes again at once when it moved; nothing is ever
+written into it, and a driver from before it never reads it. A sub-plan's
 driver writes its record under the id its parent dispatched it by
 (`DEV_PLAN_DISPATCH_ID` on its environment); a driver in a job on
 GitHub writes nothing. The record is not the build: delete any record

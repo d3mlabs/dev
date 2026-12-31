@@ -17,19 +17,27 @@ module Dev
     # the node as the store read it with the state derived over it and
     # its latest run — the same facts and the same derivation the
     # driver's pass reports, read off the pulled files and the run
-    # records instead of the stream. A value: built whole, replaced whole
-    # when the driver's pass refreshes the files. The rows make a
-    # containment tree by each row's `plan`, each plan's root the top of
-    # its tree (plans#135, *the plan's root is a row*; dev#1282): the
-    # ref's own plan, a sub-plan under its parent, and under `--reach`
-    # each plan the blockers led into, its nodes under it. A plan's
-    # progress and the lull's count go through its rows, never beside them.
+    # records instead of the stream — and the driver's flag, read off
+    # its record. Built whole, replaced whole when the driver's pass
+    # refreshes the files; changed in between by one thing alone
+    # (dev#1281): an act's readback — the labels the store answered
+    # after a write, the flag the record read back — applied to the node
+    # it concerns, the rows derived again over the reach as it then
+    # stands, so the row an act changed reads as the next pass will read
+    # it, in the same call. Never a guess: what is applied is what was
+    # read back, never what the write asked. The rows make a containment
+    # tree by each row's `plan`, each plan's root the top of its tree
+    # (plans#135, *the plan's root is a row*; dev#1282): the ref's own
+    # plan, a sub-plan under its parent, and under `--reach` each plan
+    # the blockers led into, its nodes under it. A plan's progress and
+    # the lull's count go through its rows, never beside them.
     #
     # A record whose driver predates the pulled files has no file to
     # derive from: its model is the stream's `state` events, each row as
     # the event carried it (`Row.from_h`), as the board drew before the
     # files were the model — no row for a plan's root, which the stream
-    # never speaks a `state` for.
+    # never speaks a `state` for; and with no reach, a readback of labels
+    # has nothing to derive over and changes no row.
     class BoardModel
       extend T::Sig
 
@@ -168,13 +176,23 @@ module Dev
         # @param reach [Reach] the graph as the store now reads it
         # @param runs [Hash{IssueRef => Run}] each node's latest run
         # @param upstream [Boolean] whether the build is a `--reach` one, its members the upstream too
+        # @param paused [Boolean] the driver's flag, as its record reads it
         # @return [BoardModel]
-        sig { params(reach: Reach, runs: T::Hash[IssueRef, Run], upstream: T::Boolean).returns(BoardModel) }
-        def derive(reach:, runs:, upstream:)
+        sig { params(reach: Reach, runs: T::Hash[IssueRef, Run], upstream: T::Boolean, paused: T::Boolean).returns(BoardModel) }
+        def derive(reach:, runs:, upstream:, paused: false)
+          new(rows: rows_of(reach, runs, upstream), paused: paused, reach: reach, runs: runs, upstream: upstream)
+        end
+
+        # @param reach [Reach] the graph as the store now reads it
+        # @param runs [Hash{IssueRef => Run}] each node's latest run
+        # @param upstream [Boolean] whether the build is a `--reach` one, its members the upstream too
+        # @return [Array<Row>] a row per member of the build, in the reach's order
+        sig { params(reach: Reach, runs: T::Hash[IssueRef, Run], upstream: T::Boolean).returns(T::Array[Row]) }
+        def rows_of(reach, runs, upstream)
           derived = Derivation.new(reach: reach, runs: runs).call
           members = reach.members(upstream: upstream)
           tops = members.filter_map { |ref| reach.node(ref).parent }.uniq.select { |plan| reach.include?(plan) } - members
-          rows = reach.nodes.keys.select { |ref| members.include?(ref) || tops.include?(ref) }.map do |ref|
+          reach.nodes.keys.select { |ref| members.include?(ref) || tops.include?(ref) }.map do |ref|
             node = reach.node(ref)
             parent = node.parent
             Row.of(
@@ -182,14 +200,54 @@ module Dev
               external: reach.external?(ref),
             )
           end
-          new(rows: rows)
         end
       end
 
+      # @return [Boolean] whether the driver is paused, as its record last read back
+      sig { returns(T::Boolean) }
+      attr_reader :paused
+
       # @param rows [Array<Row>] every row, in the order the board lists them
-      sig { params(rows: T::Array[Row]).void }
-      def initialize(rows:)
-        @rows = T.let(rows.to_h { |row| [row.ref, row] }, T::Hash[IssueRef, Row])
+      # @param paused [Boolean] the driver's flag, as its record reads it
+      # @param reach [Reach, nil] the graph the rows derive from; nil for rows read off the stream, which a readback cannot re-derive
+      # @param runs [Hash{IssueRef => Run}] each node's latest run, for the rows to derive again over
+      # @param upstream [Boolean] whether the build is a `--reach` one
+      sig { params(rows: T::Array[Row], paused: T::Boolean, reach: T.nilable(Reach), runs: T::Hash[IssueRef, Run], upstream: T::Boolean).void }
+      def initialize(rows:, paused: false, reach: nil, runs: {}, upstream: false)
+        @rows = T.let(index(rows), T::Hash[IssueRef, Row])
+        @paused = paused
+        @reach = reach
+        @runs = runs
+        @upstream = upstream
+      end
+
+      # The store's readback of a node's labels applied (dev#1281): the
+      # node carries them in the reach, and every row is derived again
+      # over it — a held node reads `held`, its dependents `blocked by
+      # …` — as the driver's next pass will read them. Nothing changes
+      # for a ref the rows do not derive over: one outside the reach, or
+      # rows read off the stream.
+      #
+      # @param ref [IssueRef] the node written
+      # @param labels [Array<String>] the labels the store answered after the write
+      # @return [void]
+      sig { params(ref: IssueRef, labels: T::Array[String]).void }
+      def apply_labels(ref, labels)
+        reach = @reach
+        return if reach.nil? || !reach.include?(ref)
+
+        applied = reach.with_node(reach.node(ref).with_labels(labels))
+        @reach = applied
+        @rows = index(self.class.rows_of(applied, @runs, @upstream))
+      end
+
+      # The record's readback of the driver's flag applied (dev#1281).
+      #
+      # @param paused [Boolean] the flag as the record read it back after the write
+      # @return [void]
+      sig { params(paused: T::Boolean).void }
+      def apply_paused(paused)
+        @paused = paused
       end
 
       # @return [Array<Row>] every row, in order
@@ -269,6 +327,13 @@ module Dev
       sig { returns(T::Array[Row]) }
       def counted
         rows.reject { |row| row.plan? && !children(row.ref).empty? }
+      end
+
+      # @param rows [Array<Row>] every row, in order
+      # @return [Hash{IssueRef => Row}] the rows by ref, in that order
+      sig { params(rows: T::Array[Row]).returns(T::Hash[IssueRef, Row]) }
+      def index(rows)
+        rows.to_h { |row| [row.ref, row] }
       end
 
       # Whether a node lets a dependent proceed, the derivation's rule

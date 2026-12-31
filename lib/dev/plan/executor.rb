@@ -31,6 +31,13 @@ module Dev
 
       abstract!
 
+      # Whether something woke the driver since its pass began (dev#1281):
+      # what `wait` asks between its looks, so an act at a board — the
+      # record's `wake` touched — ends the wait within a slice.
+      Woken = T.type_alias { T.proc.returns(T::Boolean) }
+      # The most seconds a wait sleeps before it asks `woken` again.
+      WAKE_SLICE = 1
+
       # Start the dispatch's run: a node's pass, or — with no node — a
       # sub-plan's own driver.
       #
@@ -65,16 +72,21 @@ module Dev
       sig { abstract.returns(T::Boolean) }
       def in_flight?; end
 
-      # Block until a run in flight completes or `timeout` seconds pass,
-      # whichever comes first — the wake-up a watching driver reconciles
-      # on, either way: a run's end is what it derives a built node from,
-      # the tick what it derives a hand-made mark from. Returns at once
-      # when nothing is in flight.
+      # Block until a run in flight completes, `timeout` seconds pass, or
+      # `woken` answers true, whichever comes first — the wake-up a
+      # watching driver reconciles on, any way: a run's end is what it
+      # derives a built node from, the tick what it derives a hand-made
+      # mark from, a wake what it derives an act at a board from
+      # (dev#1281). `woken` is asked at least every WAKE_SLICE seconds
+      # while the wait lasts; a driver with nothing to wake it hands
+      # none, and the wait sleeps its looks whole. Returns at once when
+      # nothing is in flight.
       #
       # @param timeout [Integer] the most seconds to wait, the driver's tick
+      # @param woken [Proc, nil] whether the driver was woken; nil when nothing can wake it
       # @return [void]
-      sig { abstract.params(timeout: Integer).void }
-      def wait(timeout:); end
+      sig { abstract.params(timeout: Integer, woken: T.nilable(Woken)).void }
+      def wait(timeout:, woken: nil); end
 
       # End every run this executor started and still has in flight — the
       # driver was stopped — and answer the nodes whose pass was running

@@ -146,6 +146,54 @@ class Dev::Plan::BuildRecordTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "wake is the `wake` file's mtime: absent until touched, moved by each touch, never written into; another process reads it back; the status is running throughout (dev#1281)" do
+    Given "a record of this process, and the same record opened as a driver would"
+    dir = Dir.mktmpdir("dev-plan-record-")
+    records = Dev::Plan::BuildRecords.new(root: Pathname(dir))
+    record = records.create(id: ID, driver: driver)
+    reader = Dev::Plan::BuildRecord.open(record.dir)
+
+    When
+    before = [record.woken_at, reader.woken_at]
+    record.wake
+    first = reader.woken_at
+    # A second touch within the first's clock tick would read as no move: the file is dated back first, as time would.
+    record.wake_path.utime(first - 10, first - 10)
+    dated_back = reader.woken_at
+    record.wake
+    second = reader.woken_at
+
+    Then "no mtime before the first touch; one both read after it; the next touch moves it on; the file empty, the record's files otherwise untouched"
+    before == [nil, nil]
+    first.is_a?(Time)
+    dated_back < first
+    second > dated_back
+    record.wake_path == record.dir / "wake"
+    record.wake_path.size.zero?
+    record.status == Dev::Plan::BuildRecord::Status::Running
+    record.dir.children.map { |path| path.basename.to_s }.sort == ["driver.json", "stream.ndjson", "wake"]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "wake refuses a record whose directory is gone with the system's error; woken_at over it is nothing (dev#1281)" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-record-")
+    record = Dev::Plan::BuildRecords.new(root: Pathname(dir)).create(id: ID, driver: driver)
+    FileUtils.rm_rf(record.dir)
+
+    When
+    error = assert_raises(Errno::ENOENT) { record.wake }
+
+    Then
+    error.message.include?(record.wake_path.to_s)
+    record.woken_at.nil?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "driver.json says whether the driver is attended: written as the facts had it, read back by a watcher; a record from before the field reads as unattended (dev#1232)" do
     Given "an attended driver's record, and a record written before `attended` was a fact"
     dir = Dir.mktmpdir("dev-plan-record-")

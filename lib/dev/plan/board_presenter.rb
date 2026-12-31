@@ -45,12 +45,14 @@ module Dev
     # (dev#1280; plans#135): `LocalStore` over the directory the driver
     # refreshes after each pass, read through the same `GraphReader` and
     # `Derivation` the pass derives with, the runs from
-    # `BuildRecords#latest_runs` — so a board attaching late draws the
-    # rows from the files, never by replaying the stream. The model
-    # changes one way here: a refresh replaces it whole. No key and no
-    # event sets a row. A record whose driver predates the files — none
-    # for its ref under the directory — draws the stream's rows as the
-    # board did before, rebuilt from the stream each tick.
+    # `BuildRecords#latest_runs`, the flag from the record — so a board
+    # attaching late draws the rows from the files, never by replaying
+    # the stream. The model changes two ways here: a refresh replaces it
+    # whole, and an act applies its readback to it (dev#1281). No key
+    # and no event sets a row from a guess. A record whose driver
+    # predates the files — none for its ref under the directory — draws
+    # the stream's rows as the board did before, rebuilt from the stream
+    # each tick.
     #
     # `q` is two keys by what is in flight (dev#1227; plans#133): with a
     # pass under way it detaches, the driver building on; with none — a
@@ -66,20 +68,18 @@ module Dev
     # service behind the verbs and the keys (dev#1278): `h` is `hold`,
     # `r` is `resume` — the store's label writes and their readbacks —
     # `p` pauses the driver and `b` sets it driving through its record,
-    # `b` refused here while a failure finding stands. The row follows
-    # at the driver's next pass; what a key did, or why it was refused,
-    # is the footer until the next key — the act's result rendered, a
-    # refused write that footer line, never a crash. Everything else is
-    # the record's.
+    # `b` refused here while a failure finding stands. Each act is
+    # handed the model and the record (dev#1281): a written act applies
+    # its readback to the model and touches the driver's wake, so the
+    # row reads its derived state — `held`, `ready`, `blocked by …` —
+    # and the footer the flag in the same frame, and the driver's next
+    # pass, at once, shows the same. What a key did, or why it was
+    # refused, is the footer until the next key — the act's result
+    # rendered, a refused write that footer line and no row changed,
+    # never a crash. `f` touches the wake alone: the driver passes again
+    # and the files follow. Everything else is the record's.
     class BoardPresenter
       extend T::Sig
-
-      # What joins a label act's line to "the row follows…" on the footer:
-      # a hold's line is bare, a resume's already carries its dash.
-      ROW_FOLLOWS_AFTER = T.let(
-        { BoardActs::Act::Hold => " — ", BoardActs::Act::Resume => "; " }.freeze,
-        T::Hash[BoardActs::Act, String],
-      )
 
       # How the sitting ended.
       class Outcome < T::Enum
@@ -130,9 +130,6 @@ module Dev
         # The records whose events the host has handed over, by dispatch
         # id: where a sub-plan node's log and run record are.
         @followed = T.let({}, T::Hash[String, BuildRecord])
-        # The flag as the last `p` or `b` set it, shown until the stream
-        # says the same; nil while the stream's word is the board's.
-        @pressed_paused = T.let(nil, T.nilable(T::Boolean))
         # What the last key left for the footer, until the next key.
         @notice = T.let(nil, T.nilable(String))
         # Whether `q` stopped the driver: the sitting then lasts to its tally.
@@ -152,10 +149,9 @@ module Dev
       end
 
       # One event of a stream, onto what the board knows of the driver.
-      # A `pause` that says what a key set ends the key's word. The
-      # stream comes in ticks — a whole backlog on attach — so the frame
-      # follows at the tick, not the event: the operator sees a board
-      # whole, never half a tick's.
+      # The stream comes in ticks — a whole backlog on attach — so the
+      # frame follows at the tick, not the event: the operator sees a
+      # board whole, never half a tick's.
       #
       # @param event [Hash] one object of the stream
       # @param record [BuildRecord] whose stream: the board's own driver's, or a sub-plan driver's the host follows
@@ -164,7 +160,6 @@ module Dev
       def on_event(event, record:)
         @followed[record.id] = record
         @stream.apply(event, own: record.id == @record.id)
-        @pressed_paused = nil if @pressed_paused == @stream.paused?
       end
 
       # The model replaced whole — the rows derived over the pulled files
@@ -236,8 +231,9 @@ module Dev
       # the store, the members of its build derived over the reach and
       # the machine's latest run of each node — the plan's own root left
       # out of the runs asked, as `graph` leaves it: its run is the
-      # driver's. A ref the store cannot read — no file pulled for it —
-      # is a record from before the files: the stream's rows stand.
+      # driver's — and the flag as the record reads it. A ref the store
+      # cannot read — no file pulled for it — is a record from before the
+      # files: the stream's rows stand.
       #
       # @return [BoardModel]
       # @raise [BuildRecord::MalformedRunError] a run record on this machine of another shape
@@ -246,16 +242,16 @@ module Dev
         reach = @reader.reach(@record.driver.ref)
         runs = @records.latest_runs(reach.nodes.keys - [reach.root].compact)
         @pulled = true
-        BoardModel.derive(reach: reach, runs: runs, upstream: @record.driver.reach)
+        BoardModel.derive(reach: reach, runs: runs, upstream: @record.driver.reach, paused: @record.paused?)
       rescue Store::UnreadableError
         @pulled = false
         stream_model
       end
 
-      # @return [BoardModel] the rows as the streams last described them
+      # @return [BoardModel] the rows as the streams last described them, the flag as the record reads it
       sig { returns(BoardModel) }
       def stream_model
-        BoardModel.new(rows: @stream.rows)
+        BoardModel.new(rows: @stream.rows, paused: @record.paused?)
       end
 
       # @return [void]
@@ -374,6 +370,7 @@ module Dev
         when Key::Resume then resume(entry)
         when Key::Pause then pause
         when Key::Build then build
+        when Key::Refresh then refresh
         else @board = @board.press(key, @model)
         end
       end
@@ -476,8 +473,8 @@ module Dev
         @view.open(entry.page) if entry
       end
 
-      # `h`: `hold` on the focused node; the row follows at the driver's
-      # next pass. Nothing on a PR row.
+      # `h`: `hold` on the focused node — the readback onto the model,
+      # the driver woken — its word the footer. Nothing on a PR row.
       #
       # @param entry [Board::Entry, nil] the focused row
       # @return [void]
@@ -485,11 +482,11 @@ module Dev
       def hold(entry)
         return if entry.nil? || entry.pull_request?
 
-        @notice = footer_of(@acts.hold(entry.row.ref))
+        @notice = @acts.hold(entry.row.ref, model: @model, record: @record).line(from: from)
       end
 
-      # `r`: `resume` on the focused node; the row follows at the
-      # driver's next pass. Nothing on a PR row.
+      # `r`: `resume` on the focused node — the readback onto the model,
+      # the driver woken — its word the footer. Nothing on a PR row.
       #
       # @param entry [Board::Entry, nil] the focused row
       # @return [void]
@@ -497,34 +494,21 @@ module Dev
       def resume(entry)
         return if entry.nil? || entry.pull_request?
 
-        @notice = footer_of(@acts.resume(entry.row.ref))
+        @notice = @acts.resume(entry.row.ref, model: @model, record: @record).line(from: from)
       end
 
-      # A label act's word for the footer: what it came to, and — after a
-      # write the row has yet to show — that the row follows.
-      #
-      # @param result [BoardActs::Acted, BoardActs::Refused]
-      # @return [String]
-      sig { params(result: BoardActs::Result).returns(String) }
-      def footer_of(result)
-        line = result.line(from: from)
-        return line unless result.is_a?(BoardActs::Acted) && result.written
-
-        "#{line}#{ROW_FOLLOWS_AFTER.fetch(result.act)}the row follows at the driver's next pass"
-      end
-
-      # `p`: the driver's flag set — the next pass derives and reports and
-      # starts nothing — shown at once; the stream's `pause` confirms it.
+      # `p`: the driver's flag set — the next pass, at once, derives and
+      # reports and starts nothing — the flag read back onto the model.
       #
       # @return [void]
       sig { void }
       def pause
-        flag(@acts.pause(@record))
+        refuse(@acts.pause(@record, model: @model))
       end
 
-      # `b`: the driver's flag lifted — the next pass dispatches what is
-      # ready — unless a failure finding stands: the plan does not build
-      # until fixed, and the `✗` rows say where.
+      # `b`: the driver's flag lifted — the next pass, at once, dispatches
+      # what is ready — unless a failure finding stands: the plan does
+      # not build until fixed, and the `✗` rows say where.
       #
       # @return [void]
       sig { void }
@@ -535,28 +519,35 @@ module Dev
           return
         end
 
-        flag(@acts.drive(@record))
+        refuse(@acts.drive(@record, model: @model))
       end
 
-      # The record's flag as a key set it, shown at once until the stream
-      # says the same; a refused write is the footer's line instead.
+      # `f`: the driver woken, nothing else — its next pass is at once,
+      # and the files it refreshes are the board's next snapshot. A
+      # touch the system refuses is the footer's word.
+      #
+      # @return [void]
+      sig { void }
+      def refresh
+        @record.wake
+      rescue SystemCallError => e
+        @notice = "the driver of #{@record.driver.ref.relative_to(from)} could not be woken — #{e.message}"
+      end
+
+      # A flag act's word for the footer: the refusal, when it was one —
+      # a done act's word is the posture the model now shows.
       #
       # @param result [BoardActs::Acted, BoardActs::Refused] a pause's or a drive's
       # @return [void]
       sig { params(result: BoardActs::Result).void }
-      def flag(result)
-        case result
-        when BoardActs::Acted then @pressed_paused = result.act == BoardActs::Act::Pause
-        when BoardActs::Refused then @notice = result.line(from: from)
-        else T.absurd(result)
-        end
+      def refuse(result)
+        @notice = result.line(from: from) if result.is_a?(BoardActs::Refused)
       end
 
-      # @return [Boolean] the flag as the last key set it, until the stream says the same; else as the stream said
+      # @return [Boolean] the flag as the model holds it: the record's, as last derived or read back
       sig { returns(T::Boolean) }
       def paused?
-        pressed = @pressed_paused
-        pressed.nil? ? @stream.paused? : pressed
+        @model.paused
       end
 
       # @return [String] "owner/repo" refs are shortened against: the driver's ref's

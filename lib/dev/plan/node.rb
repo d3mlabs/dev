@@ -162,6 +162,21 @@ module Dev
         )
       end
 
+      # The same node carrying the labels the store answered after a
+      # write (dev#1281) — what a board's act applies to its model, so the
+      # row derives from the readback without a second read.
+      #
+      # @param labels [Array<String>] the labels as the store now answers them
+      # @return [Node]
+      sig { params(labels: T::Array[String]).returns(Node) }
+      def with_labels(labels)
+        self.class.new(
+          ref: ref, title: title, body: body, closure: closure, labels: labels,
+          assignees: assignees, blocked_by: blocked_by, pull_request: pull_request, parent: parent,
+          sub_issue_count: sub_issue_count, author: author, updated_at: updated_at,
+        )
+      end
+
       sig { returns(T::Boolean) }
       def open?
         closure.nil?

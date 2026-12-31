@@ -1329,7 +1329,7 @@ module Dev
             requester: driver.requester || @ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
             runner: runner, driver_runner: driver_runner, watch_tick: watch_tick, reach: reach, model: model,
             dry: dry, driver_run: driver.run_url, paused: -> { written.paused? }, attended: attended, meter: @meter,
-            refresh: pass_refresh(dry), sleeper: @sleeper,
+            refresh: pass_refresh(dry), sleeper: @sleeper, wake: -> { written.woken_at },
           )
           note_departures(orchestrator, issue, @ui) if reach
           orchestrator.run(issue, watch: !dry)

@@ -308,18 +308,20 @@ module Dev
       end
 
       # Until a pass of this driver ends, another driver's lock lets go,
-      # or the timeout runs out. The passes running are attended inside
-      # one frame titled with each, their lines echoed as they arrive.
-      sig { override.params(timeout: Integer).void }
-      def wait(timeout:)
+      # the driver is woken, or the timeout runs out. The passes running
+      # are attended inside one frame titled with each, their lines
+      # echoed as they arrive. With a `woken` to ask, no look sleeps
+      # past WAKE_SLICE, and the question is asked after each.
+      sig { override.params(timeout: Integer, woken: T.nilable(Woken)).void }
+      def wait(timeout:, woken: nil)
         return unless in_flight?
 
         deadline = monotonic_now + timeout
         running = @own.values.select(&:running?)
         if running.empty?
-          idle(deadline)
+          idle(deadline, woken)
         else
-          @ui.frame(running.map(&:label).join(FRAME_SEPARATOR)) { attend(running, deadline) }
+          @ui.frame(running.map(&:label).join(FRAME_SEPARATOR)) { attend(running, deadline, woken) }
         end
       end
 
@@ -428,41 +430,43 @@ module Dev
       end
 
       # Nothing of this driver's runs: look at the foreign locks until one
-      # lets go or the deadline passes.
+      # lets go, the driver is woken, or the deadline passes.
       #
       # @param deadline [Float] the monotonic instant the wait gives up at
+      # @param woken [Proc, nil] whether the driver was woken; nil when nothing can wake it
       # @return [void]
-      sig { params(deadline: Float).void }
-      def idle(deadline)
+      sig { params(deadline: Float, woken: T.nilable(Woken)).void }
+      def idle(deadline, woken)
         loop do
           remaining = deadline - monotonic_now
           return if remaining <= 0
 
-          @sleeper.call([@poll_interval, remaining].min)
-          return if release_foreign
+          @sleeper.call(look_of(remaining, woken))
+          return if release_foreign || woken&.call
         end
       end
 
       # Echo the passes' lines as they arrive until one of them exits —
       # then finish every one that did, start what was queued and return
-      # — or a foreign lock lets go, or the deadline passes with every
-      # pass still running.
+      # — or a foreign lock lets go, the driver is woken, or the deadline
+      # passes with every pass still running.
       #
       # @param running [Array<Job>] the passes in the frame
       # @param deadline [Float] the monotonic instant the wait gives up at
+      # @param woken [Proc, nil] whether the driver was woken; nil when nothing can wake it
       # @return [void]
-      sig { params(running: T::Array[Job], deadline: Float).void }
-      def attend(running, deadline)
+      sig { params(running: T::Array[Job], deadline: Float, woken: T.nilable(Woken)).void }
+      def attend(running, deadline, woken)
         @interleaved = running.size > 1
         loop do
-          relay(running, deadline)
+          relay(running, deadline, woken)
           finished = running.select { |job| exited?(job) }
           unless finished.empty?
             finished.each { |job| finish(job) }
             pump
             return
           end
-          return if release_foreign || monotonic_now >= deadline
+          return if release_foreign || woken&.call || monotonic_now >= deadline
         end
       end
 
@@ -473,13 +477,27 @@ module Dev
       #
       # @param running [Array<Job>]
       # @param deadline [Float] the monotonic instant the wait gives up at
+      # @param woken [Proc, nil] whether the driver was woken; nil when nothing can wake it
       # @return [void]
-      sig { params(running: T::Array[Job], deadline: Float).void }
-      def relay(running, deadline)
+      sig { params(running: T::Array[Job], deadline: Float, woken: T.nilable(Woken)).void }
+      def relay(running, deadline, woken)
         return if running.map { |job| read_some(job) }.any?
 
-        look = [[@poll_interval, deadline - monotonic_now].min, 0.0].max
+        look = [look_of(deadline - monotonic_now, woken), 0.0].max
         @sleeper.call(look) if look.positive?
+      end
+
+      # How long one look sleeps: the poll interval, cut to what is left
+      # of the wait, and — with a `woken` to ask — to WAKE_SLICE, so the
+      # question is asked within a second of the touch.
+      #
+      # @param remaining [Float] the seconds left to the deadline
+      # @param woken [Proc, nil] whether the driver was woken; nil when nothing can wake it
+      # @return [Float]
+      sig { params(remaining: Float, woken: T.nilable(Woken)).returns(Float) }
+      def look_of(remaining, woken)
+        look = [@poll_interval, remaining].min
+        woken ? [look, WAKE_SLICE.to_f].min : look
       end
 
       # @return [Float] the clock's seconds, the deadline's measure

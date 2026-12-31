@@ -7,7 +7,8 @@ module Dev
     # for one press (dev#1155): the arrows as CSI or SS3 sequences, Enter
     # as CR or LF, Space, Escape alone, and the letters: `q` and `o`, and
     # the acts dev#1226 gave the board — `h` holds, `r` resumes, `p`
-    # pauses, `b` builds, `l` opens a log, `O` a PR. Anything else is no
+    # pauses, `b` builds, `l` opens a log, `O` a PR — and `f`, which
+    # wakes the driver for a pass now (dev#1281). Anything else is no
     # key.
     class Key < T::Enum
       extend T::Sig
@@ -28,6 +29,7 @@ module Dev
         Build = new("b")
         Log = new("l")
         OpenPullRequest = new("O")
+        Refresh = new("f")
       end
 
       # The bytes each key arrives as. A terminal sends an arrow as
@@ -49,6 +51,7 @@ module Dev
           "b" => Build,
           "l" => Log,
           "O" => OpenPullRequest,
+          "f" => Refresh,
         }.freeze,
         T::Hash[String, Key],
       )
