@@ -7,16 +7,20 @@ require "tmpdir"
 require "test_helper"
 require "dev/plan"
 require "support/fake_label_store"
+require "support/fake_plan_store"
 
 # The one service behind `dev plan hold`/`resume` and the board's keys
 # (dev#1278; plans#135): each act a write, a readback and the verdict
 # the readback gives, over the fake label store and a build record in a
 # temp dir. The readback is judged from what the store answers after
 # the write — a store whose writes change nothing is refused, whatever
-# the write asked.
+# the write asked. Handed a board's model and record (dev#1281), a
+# written act applies the readback to the model and touches the
+# record's wake; a refused one leaves both as they were.
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::BoardActsTest < Minitest::Test
   Acts = Dev::Plan::BoardActs
+  State = Dev::Plan::State
   HELD = Dev::Plan::ResumableMark::HELD
   FAILED = Dev::Plan::ResumableMark::FAILED
   REPO = "d3mlabs/demo"
@@ -32,6 +36,25 @@ class Dev::Plan::BoardActsTest < Minitest::Test
       ref: ref("plans#1"), pid: Process.pid, command: "dev plan open #{PLANS}#1", started_at: Time.now, checkout: Pathname(dir),
     )
     Dev::Plan::BuildRecords.new(root: Pathname(dir) / "builds").create(id: "20261230T100000Z-0001", driver: driver)
+  end
+
+  # A board's model over plans#1: demo#10 in the labels given, demo#11
+  # waiting on it — derived as the board derives it, over no runs.
+  def model_of(labels: [], paused: false)
+    store = FakePlanStore.new
+      .add("plans#1", title: "The plan")
+      .add("demo#10", title: "Base", parent: "plans#1", labels: labels)
+      .add("demo#11", title: "Dependent", parent: "plans#1", blocked_by: ["demo#10"])
+    reach = Dev::Plan::GraphReader.new(store: store).reach(ref("plans#1"))
+    Dev::Plan::BoardModel.derive(reach: reach, runs: {}, upstream: false, paused: paused)
+  end
+
+  # @return [Array] each row's state and reason
+  # The node rows as the model derives them — the plan's root is a row too
+  # (dev#1282) and is left out: what an act changes is the node written and
+  # the nodes that wait on it.
+  def derived(model)
+    model.rows.reject(&:top?).map { |row| [row.ref.relative_to(REPO), row.state, row.reason] }
   end
 
   test "Acted and Refused are values: equal by act, ref and what the readback said" do
@@ -209,5 +232,172 @@ class Dev::Plan::BoardActsTest < Minitest::Test
 
     Cleanup
     FileUtils.rm_rf(dir)
+  end
+
+  # An act at a board (dev#1281): the readback onto the model, the wake touched.
+  test "a written hold applies the store's labels to the model — the node held, its dependent blocked by it — and touches the record's wake, writing nothing into it" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-acts-")
+    record = record_in(dir)
+    model = model_of
+    acts = Acts.new(issues: FakeLabelStore.new.seed(ref("demo#10"), "ai"))
+    before = derived(model)
+
+    When
+    result = acts.hold(ref("demo#10"), model: model, record: record)
+
+    Then "the rows read as the driver's next pass will derive them; the wake exists, empty, its mtime the fact"
+    result == Acts::Acted.new(act: Acts::Act::Hold, ref: ref("demo#10"), written: true)
+    before == [["demo#10", State::Ready, nil], ["demo#11", State::Blocked, "blocked by #{REPO}#10 (ready)"]]
+    derived(model) == [["demo#10", State::Held, "held"], ["demo#11", State::Blocked, "blocked by #{REPO}#10 (held)"]]
+    record.woken_at.is_a?(Time)
+    record.wake_path.size.zero?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a written resume applies the labels the last removal answered: #{label}" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-acts-")
+    record = record_in(dir)
+    model = model_of(labels: carried)
+    acts = Acts.new(issues: FakeLabelStore.new.seed(ref("demo#10"), *carried))
+
+    When
+    result = acts.resume(ref("demo#10"), model: model, record: record)
+
+    Then
+    result.is_a?(Acts::Acted)
+    result.written
+    derived(model) == [["demo#10", State::Ready, nil], ["demo#11", State::Blocked, "blocked by #{REPO}#10 (ready)"]]
+    record.woken_at.is_a?(Time)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label              | carried
+    "held"             | ["held"]
+    "failed"           | ["failed"]
+    "held and failed"  | ["held", "failed"]
+  end
+
+  test "a label act that writes nothing or is refused changes neither the model nor the wake: #{label}" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-acts-")
+    record = record_in(dir)
+    model = model_of(labels: carried)
+    issues = FakeLabelStore.new.seed(ref("demo#10"), *carried)
+    posture.call(issues)
+    acts = Acts.new(issues: issues)
+    before = derived(model)
+
+    When
+    result = acts.public_send(act, ref("demo#10"), model: model, record: record)
+
+    Then
+    result.is_a?(verdict)
+    derived(model) == before
+    record.woken_at.nil?
+    !record.wake_path.exist?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                              | act     | carried  | posture                     | verdict
+    "a hold already standing"          | :hold   | ["held"] | ->(_store) {}               | Acts::Acted
+    "a resume with nothing to lift"    | :resume | []       | ->(_store) {}               | Acts::Acted
+    "a hold the store refuses"         | :hold   | []       | ->(store) { store.refuse! } | Acts::Refused
+    "a hold whose readback lacks it"   | :hold   | []       | ->(store) { store.stick! }  | Acts::Refused
+    "a resume whose readback keeps it" | :resume | ["held"] | ->(store) { store.stick! }  | Acts::Refused
+  end
+
+  test "a label act handed a model whose rows are the stream's — no reach to derive over — leaves the rows and still wakes the driver" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-acts-")
+    record = record_in(dir)
+    row = Dev::Plan::BoardModel::Row.from_h({ "ref" => "#{REPO}#10", "plan" => "#{PLANS}#1", "title" => "Base", "state" => "ready" })
+    model = Dev::Plan::BoardModel.new(rows: [row])
+    acts = Acts.new(issues: FakeLabelStore.new)
+
+    When
+    result = acts.hold(ref("demo#10"), model: model, record: record)
+
+    Then
+    result.written
+    model.rows.map(&:state) == [State::Ready]
+    record.woken_at.is_a?(Time)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "pause and drive apply the flag read back to the model and touch the wake each time; a drive the readback refuses changes neither" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-acts-")
+    record = record_in(dir)
+    model = model_of
+    acts = Acts.new(issues: FakeLabelStore.new)
+
+    When
+    paused = acts.pause(record, model: model)
+    paused_in_model = model.paused
+    woken_by_pause = record.woken_at
+    driving = acts.drive(record, model: model)
+    driving_in_model = model.paused
+    woken_by_drive = record.woken_at
+    record.paused_path.mkpath
+    refused = acts.drive(record, model: model)
+
+    Then
+    paused.is_a?(Acts::Acted)
+    paused_in_model == true
+    woken_by_pause.is_a?(Time)
+    driving.is_a?(Acts::Acted)
+    driving_in_model == false
+    woken_by_drive >= woken_by_pause
+    refused == Acts::Refused.new(act: Acts::Act::Drive, ref: ref("plans#1"), reason: "is still paused after the write")
+    model.paused == false
+    record.woken_at == woken_by_drive
+    record.wake_path.size.zero?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a wake the system refuses after the flag was lifted — the record's directory gone under it — is a Refused with the system's words" do
+    Given "a record whose directory goes away between the removal and the wake"
+    dir = Dir.mktmpdir("dev-plan-acts-")
+    record = record_in(dir)
+    record.define_singleton_method(:unpause) { FileUtils.rm_rf(dir) }
+    acts = Acts.new(issues: FakeLabelStore.new)
+
+    When
+    result = acts.drive(record)
+
+    Then
+    result.is_a?(Acts::Refused)
+    result.act == Acts::Act::Drive
+    result.line(from: PLANS).start_with?("the driver of plans#1 could not be set driving — No such file or directory")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "the verbs hand no model and no record: a hold and a resume act on the store alone" do
+    Given
+    issues = FakeLabelStore.new.seed(ref("demo#10"), "held")
+    acts = Acts.new(issues: issues)
+
+    When
+    resumed = acts.resume(ref("demo#10"))
+    held = acts.hold(ref("demo#10"))
+
+    Then
+    resumed == Acts::Acted.new(act: Acts::Act::Resume, ref: ref("demo#10"), written: true, lifted: [HELD])
+    held == Acts::Acted.new(act: Acts::Act::Hold, ref: ref("demo#10"), written: true)
+    issues.labels(ref("demo#10")) == ["held"]
   end
 end

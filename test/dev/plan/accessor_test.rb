@@ -2897,8 +2897,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
       dispatched.build_driver("1", record: "20261223T100000Z-ab14", dispatched: true, attended: true, environment: {})
     end
 
-    Then "the attended driver slept once, for the tick; its record says so; its stream holds the lull's pass, the pass after the sleep reading both done, and the tally; the unattended driver tallied its first pass; the refusal left no record"
-    ticks == [7]
+    Then "the attended driver slept the tick through, in the one-second slices its wake is asked at (dev#1281); its record says so; its stream holds the lull's pass, the pass after the sleep reading both done, and the tally; the unattended driver tallied its first pass; the refusal left no record"
+    ticks == [1] * 7
     record.driver.attended
     JSON.parse((record.dir / "driver.json").read).fetch("attended") == true
     record.events.reject { |event| event.fetch("event") == "check" }.map { |event| [event.fetch("event"), event["state"]] } ==
@@ -3890,8 +3890,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
     screen.opened == 1
     !screen.open?
     screen.frames.fetch(0).fetch(0) == "running · #{record.id} · 3 findings (0 failures)"
-    # The focused row is the plan's root (dev#1282), nothing holding it: `h`, not `r` (dev#1226).
-    screen.last_frame.fetch(-1) == "↑↓ move · ⏎ fold · ← → fold · h hold · p pause · o open link · q detach"
+    # The focused row is the plan's root (dev#1282), nothing holding it: `h`, not `r` (dev#1226); `f` while the driver runs (dev#1281).
+    screen.last_frame.fetch(-1) == "↑↓ move · ⏎ fold · ← → fold · h hold · p pause · f refresh · o open link · q detach"
     screen.last_frame.any? { |line| line.include?("demo#10  Base") }
     notes(ui) == [DETACHED_LINE]
 

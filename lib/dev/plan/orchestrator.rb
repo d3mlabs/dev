@@ -96,6 +96,10 @@ module Dev
       Paused = T.type_alias { T.proc.returns(T::Boolean) }
       # What is done with a pass's reach as the pass ends (plans#137).
       Refresh = T.type_alias { T.proc.params(reach: Reach).void }
+      # When the driver was last woken (dev#1281): the record's wake as
+      # it now stands, nil while nothing touched it — read at each pass's
+      # start and asked again while the driver waits.
+      Wake = T.type_alias { T.proc.returns(T.nilable(Time)) }
       # The most ticks an idle loop stretches its wait to (dev#1222).
       IDLE_TICKS = 8
       # The clock and sleeper a driver runs on; a test hands its own.
@@ -231,6 +235,11 @@ module Dev
       # @param refresh [Proc] handed each pass's reach as the pass ends,
       #   after its events — a local driver's writes the reach's pulled
       #   plan files (plans#137); a driver with nothing to leave does nothing
+      # @param wake [Proc, nil] when the driver was last woken — a local
+      #   driver's record's wake (dev#1281): a wait between passes ends
+      #   within a second of it moving, and the next pass is at once; nil
+      #   for a driver nothing can wake — one in a job, one without a
+      #   record — whose waits run whole
       sig do
         params(
           graph_reader: GraphReader,
@@ -250,11 +259,12 @@ module Dev
           attended: T::Boolean,
           meter: ReadMeter,
           refresh: Refresh,
+          wake: T.nilable(Wake),
         ).void
       end
       def initialize(graph_reader:, executor:, listener:, requester:, runner:, watch_tick:, reach: false, model: nil, dry: false,
         driver_run: nil, driver_runner: nil, clock: DEFAULT_CLOCK, sleeper: DEFAULT_SLEEPER, paused: DEFAULT_PAUSED, attended: false,
-        meter: ReadMeter.new, refresh: DEFAULT_REFRESH)
+        meter: ReadMeter.new, refresh: DEFAULT_REFRESH, wake: nil)
         @graph_reader = graph_reader
         @executor = executor
         @listener = listener
@@ -272,6 +282,12 @@ module Dev
         @attended = attended
         @meter = meter
         @refresh = refresh
+        @wake = wake
+        # The wake as the pass under way read it at its start: a wake
+        # that differs after the pass is what ends the wait. Read once
+        # per pass, so several touches during one pass are one more
+        # pass, not several.
+        @wake_mark = T.let(nil, T.nilable(Time))
         @pacing = T.let(Pacing.new, Pacing)
         # The flag as the stream last heard it — not a fact of the build
         # (each pass reads the flag itself) but the stream's economy: the
@@ -304,7 +320,9 @@ module Dev
       # second is the stream's last word on a dispatched node until the
       # next pass — `running` or `queued`, as the executor answered,
       # never the `ready` it was started from (dev#1162). Last, the reach
-      # is handed to the refresh (plans#137).
+      # is handed to the refresh (plans#137). The wake is read first
+      # (dev#1281): what touches it from here on wakes the driver after
+      # this pass.
       #
       # @param plan [IssueRef] the ref the build stands on
       # @return [Pass]
@@ -312,6 +330,7 @@ module Dev
       # @raise [Store::UnreadableError] when the ref itself cannot be read
       sig { params(plan: IssueRef).returns(Pass) }
       def reconcile(plan)
+        @wake_mark = @wake&.call
         @meter.reset
         reach = @graph_reader.reach(plan)
         runs, derivation = derive(reach)
@@ -411,7 +430,10 @@ module Dev
       # unattended one ends at the lull, as nobody would end it. Every
       # wait, the first included, is the idle tick paced to the last
       # pass's budget — paced only when there is a wait to pace: a pass
-      # the loop ends on says no `paced`.
+      # the loop ends on says no `paced`. A wake moved since the pass
+      # began ends the wait within a slice (dev#1281): the next pass is
+      # at once, and the idle tick stretches as it would have — the wait
+      # that was cut short was still the tick's.
       #
       # @param plan [IssueRef]
       # @param first [Pass] the first pass
@@ -422,7 +444,7 @@ module Dev
         pass = first
         idle_tick = @watch_tick
         while pass.paused || !pass.dispatched.empty? || @executor.in_flight? || (@attended && pass.open_members?)
-          attend(paced_tick(pass, idle_tick))
+          attend(paced_tick(pass, idle_tick), wakeable: true)
           last = pass
           pass = pass_or_hold(plan, last)
           idle_tick = idle?(last, pass) ? [idle_tick * 2, @watch_tick * IDLE_TICKS].min : @watch_tick
@@ -492,6 +514,8 @@ module Dev
       end
 
       # Hold still until the instant, attending the executor meanwhile.
+      # No wake cuts a hold short: the store refused the read for its
+      # budget, and a pass before the reset would be refused again.
       #
       # @param instant [Time]
       # @return [void]
@@ -501,7 +525,7 @@ module Dev
           remaining = (instant - @clock.call).ceil
           break if remaining <= 0
 
-          attend(remaining)
+          attend(remaining, wakeable: false)
         end
       end
 
@@ -509,13 +533,49 @@ module Dev
       # is in flight, so a pass that ends is reaped as it would be at a
       # tick; asleep otherwise — an executor with nothing in flight
       # returns at once, and a paused driver with nothing running would
-      # otherwise spin.
+      # otherwise spin. A wakeable wait with a wake to read ends within
+      # a slice of the wake moving — at once when it moved during the
+      # pass — whichever way it is held.
       #
       # @param seconds [Integer]
+      # @param wakeable [Boolean] whether a wake ends the wait
       # @return [void]
-      sig { params(seconds: Integer).void }
-      def attend(seconds)
-        @executor.in_flight? ? @executor.wait(timeout: seconds) : @sleeper.call(seconds)
+      sig { params(seconds: Integer, wakeable: T::Boolean).void }
+      def attend(seconds, wakeable:)
+        woken = (wakeable && @wake) ? -> { woken? } : nil
+        return if woken&.call
+
+        if @executor.in_flight?
+          @executor.wait(timeout: seconds, woken: woken)
+        elsif woken
+          doze(seconds, woken)
+        else
+          @sleeper.call(seconds)
+        end
+      end
+
+      # Sleep the seconds in slices of WAKE_SLICE, the wake asked after
+      # each: how a driver with nothing in flight is woken.
+      #
+      # @param seconds [Integer]
+      # @param woken [Proc] whether the driver was woken
+      # @return [void]
+      sig { params(seconds: Integer, woken: Executor::Woken).void }
+      def doze(seconds, woken)
+        left = seconds
+        while left.positive?
+          slice = [Executor::WAKE_SLICE, left].min
+          @sleeper.call(slice)
+          left -= slice
+          return if woken.call
+        end
+      end
+
+      # @return [Boolean] whether the wake moved since the pass under way read it
+      sig { returns(T::Boolean) }
+      def woken?
+        wake = @wake
+        !wake.nil? && wake.call != @wake_mark
       end
 
       # Whether a pass moved nothing: every state as the pass before

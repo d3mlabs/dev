@@ -98,9 +98,9 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
 
   # The executor over the test's scripted children and held clock.
   # `jobs:` is the cap; none by default, as the verb's default is (dev#1153).
-  def build_env(jobs: nil, ui: @ui, id: BUILD_ID, dev: DEV, children: @children)
+  def build_env(jobs: nil, ui: @ui, id: BUILD_ID, dev: DEV, children: @children, poll_interval: POLL)
     Dev::Plan::InProcessExecutor.new(
-      checkouts: checkouts, ui: ui, jobs: jobs, dev: dev, locks: Dev::Plan::NodeLocks.new(dir: Pathname(@dir) / "locks"), poll_interval: POLL,
+      checkouts: checkouts, ui: ui, jobs: jobs, dev: dev, locks: Dev::Plan::NodeLocks.new(dir: Pathname(@dir) / "locks"), poll_interval: poll_interval,
       record: build_record(id: id), children: children, sleeper: @clock.sleeper, clock: @clock.clock,
     )
   end
@@ -582,6 +582,58 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
 
     Then
     @clock.slept == [POLL, POLL, POLL, POLL]
+    executor.in_flight?
+    executor.status([dispatched.node]).fetch(dispatched.node).url == Dev::Plan::InProcessExecutor::FOREIGN_RUN_URL
+
+    Cleanup
+    foreign&.close
+  end
+
+  # The driver's wake (dev#1281): a wait handed `woken` asks it within a
+  # second, whatever the poll interval, and ends on a yes with the pass
+  # still running.
+  test "wait handed a `woken` looks at a running pass at most a second apart and returns within a slice of a yes, the pass left running (dev#1281)" do
+    Given "a poll interval past a second; a child that holds; the wake says yes at the second asking"
+    executor = build_env(poll_interval: 2.5)
+    dispatched = dispatch(node: "demo#7", title: "Base")
+    askings = 0
+    woken = lambda do
+      askings += 1
+      askings >= 2
+    end
+
+    When
+    executor.dispatch(dispatched)
+    executor.wait(timeout: TICK, woken: woken)
+
+    Then "two looks of a second, the second asking ended the wait well within the tick"
+    @clock.slept == [1.0, 1.0]
+    askings == 2
+    executor.in_flight?
+    executor.status([dispatched.node]).fetch(dispatched.node).status == Run::Status::InProgress
+  end
+
+  test "wait on another driver's lock handed a `woken` polls the lock a second apart and returns on a yes, the lock still held (dev#1281)" do
+    Given
+    executor = build_env(poll_interval: 2.5)
+    locks = Pathname(@dir) / "locks"
+    FileUtils.mkdir_p(locks)
+    foreign = File.open(locks / "d3mlabs--demo--7.lock", File::RDWR | File::CREAT, 0o644)
+    foreign.flock(File::LOCK_EX)
+    dispatched = dispatch(node: "demo#7")
+    askings = 0
+    woken = lambda do
+      askings += 1
+      askings >= 3
+    end
+
+    When
+    executor.dispatch(dispatched)
+    executor.wait(timeout: TICK, woken: woken)
+
+    Then
+    @clock.slept == [1.0, 1.0, 1.0]
+    askings == 3
     executor.in_flight?
     executor.status([dispatched.node]).fetch(dispatched.node).url == Dev::Plan::InProcessExecutor::FOREIGN_RUN_URL
 

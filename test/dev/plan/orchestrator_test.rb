@@ -253,7 +253,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     Given "an executor whose wait is the interrupt, and a store whose read is"
     store = linear_store
     executor = FakePlanExecutor.new
-    executor.define_singleton_method(:wait) { |timeout:| raise Interrupt }
+    executor.define_singleton_method(:wait) { |timeout:, woken: nil| raise Interrupt }
     orchestrator, events = build(store, executor)
     unread = linear_store
     unread.define_singleton_method(:fetch) { |_ref| raise Interrupt }
@@ -279,7 +279,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
   test "an interrupt over an executor whose stop ends nothing — the dispatched one: the runs are GitHub's — tallies the runs still in flight under `continuing` (dev#1213)" do
     Given "an executor whose runs are the forge's, whose wait is the interrupt and whose stop leaves every run where it is"
     executor = FakePlanExecutor.new(run_url: "https://github.com/d3mlabs/dev/actions/runs/")
-    executor.define_singleton_method(:wait) { |timeout:| raise Interrupt }
+    executor.define_singleton_method(:wait) { |timeout:, woken: nil| raise Interrupt }
     executor.define_singleton_method(:stop) { [] }
     orchestrator, events = build(linear_store, executor)
 
@@ -478,10 +478,10 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     store = linear_store
     paused = false
     executor = FakePlanExecutor.new.tick { paused = true }
-    executor.define_singleton_method(:wait) do |timeout:|
+    executor.define_singleton_method(:wait) do |timeout:, woken: nil|
       raise Interrupt if paused
 
-      super(timeout:)
+      super(timeout:, woken:)
     end
     orchestrator, events = build(store, executor, paused: -> { paused })
 
@@ -555,6 +555,96 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     unattended_sleeps == []
     unattended_tally.refs(State::Held) == refs("dev#10")
     unattended_events.last.equal?(unattended_tally)
+  end
+
+  # The driver's wake (dev#1281): a wait between passes sliced, each
+  # slice asking whether the record's wake moved since the pass began.
+  test "a driver with a wake sleeps a lull in one-second slices and runs its next pass within a slice of the wake moving (dev#1281)" do
+    Given "an attended driver at a lull, its wake touched by hand during the third slice, the PRs merged by then so the pass after ends the build"
+    store = held_base_store
+    woken_at = nil
+    sleeps = []
+    sleeper = lambda do |seconds|
+      sleeps << seconds
+      if sleeps.size == 3
+        store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base", merged: true))
+        store.add("dev#11", title: "Dependent", parent: "plans#1", blocked_by: ["dev#10"], pull_request: pr("ai/11-dep", merged: true))
+        woken_at = T0
+      end
+    end
+    orchestrator, events = build(store, FakePlanExecutor.new, sleeper: sleeper, attended: true, wake: -> { woken_at })
+
+    When
+    tally = orchestrator.run(ref("plans#1"), watch: true)
+
+    Then "three slices of a second, the tick left unslept once the wake moved; two passes, the second the tally's"
+    sleeps == [1, 1, 1]
+    events.count { |event| event.kind == "state" } == 4
+    tally.fields.except("plan").values.all?(&:empty?)
+    events.last.equal?(tally)
+  end
+
+  test "the wake is read at a pass's start and compared after it: touches during a pass are one more pass at once, not one per touch; the wait after is the stretched tick, sliced (dev#1281)" do
+    Given "a lull whose first pass sees the wake moved twice under it; during the first slice after the pass at once, the PRs are merged"
+    store = held_base_store
+    woken_at = nil
+    passes = 0
+    paused = lambda do
+      passes += 1
+      # Two touches during the first pass: the second overwrites the first, as a second touch dates the same file.
+      woken_at = T0 + 2 if passes == 1
+      false
+    end
+    sleeps = []
+    sleeper = lambda do |seconds|
+      sleeps << seconds
+      store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base", merged: true))
+      store.add("dev#11", title: "Dependent", parent: "plans#1", blocked_by: ["dev#10"], pull_request: pr("ai/11-dep", merged: true))
+    end
+    orchestrator, events = build(store, FakePlanExecutor.new, sleeper: sleeper, paused: paused, attended: true, wake: -> { woken_at })
+
+    When
+    tally = orchestrator.run(ref("plans#1"), watch: true)
+
+    Then "no sleep before the second pass; the doubled tick slept whole in slices before the third, which tallies: three passes for two touches"
+    passes == 3
+    sleeps == [1] * (TICK * 2)
+    events.count { |event| event.kind == "state" } == 6
+    events.last.equal?(tally)
+  end
+
+  test "a wait on the executor carries the wake when the driver has one and none otherwise; a hold for the store's budget is never cut short by a wake (dev#1281)" do
+    Given "a base in flight; its pass ends with a PR and a refused read for 60 s; the wake moves during the hold"
+    clock = FakeClock.new(T0)
+    woken_at = nil
+    sleeps = []
+    store = FakePlanStore.new.add("plans#1", title: "Plan").add("dev#10", title: "Base", parent: "plans#1")
+    executor = FakePlanExecutor.new.finish(ref("dev#10")) do
+      store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base"))
+      store.refuse_next(Dev::Plan::Store::RateLimitedError.new("gh: API rate limit exceeded", resets_at: T0 + 60))
+    end
+    sleeper = lambda do |seconds|
+      sleeps << seconds
+      woken_at = T0
+      clock.advance(seconds)
+    end
+    orchestrator, = build(store, executor, clock: clock.to_proc, sleeper: sleeper, wake: -> { woken_at })
+    unwoken_store = FakePlanStore.new.add("plans#1", title: "Plan").add("dev#10", title: "Base", parent: "plans#1")
+    unwoken_executor = FakePlanExecutor.new.finish(ref("dev#10")) do
+      unwoken_store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base"))
+    end
+    unwoken, = build(unwoken_store, unwoken_executor, clock: clock.to_proc)
+
+    When
+    tally = orchestrator.run(ref("plans#1"), watch: true)
+    unwoken.run(ref("plans#1"), watch: true)
+
+    Then "the one wait on the executor was handed a wake; the hold slept its 60 s whole; the driver without a wake handed none"
+    executor.waits == [TICK]
+    executor.wakers.map { |waker| waker.nil? } == [false]
+    sleeps == [60]
+    tally.refs(State::Built) == refs("dev#10")
+    unwoken_executor.wakers == [nil]
   end
 
   test "a restarted driver re-derives: a run #{label} is the node's state, never a second dispatch" do
@@ -1183,9 +1273,9 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
       .tick.tick.tick.tick
       .tick { store.renew }
       .finish(ref("dev#10")) { store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base")) }
-    executor.define_singleton_method(:wait) do |timeout:|
+    executor.define_singleton_method(:wait) do |timeout:, woken: nil|
       clock.advance(timeout)
-      super(timeout:)
+      super(timeout:, woken:)
     end
     orchestrator, events = build(store, executor, meter: meter, clock: clock.to_proc)
 

@@ -44,6 +44,7 @@ module Dev
       RESUME_KEY = "r resume"
       PAUSE_KEY = "p pause"
       BUILD_KEY = "b build"
+      REFRESH_KEY = "f refresh"
       OPEN_KEY = "o open link"
       QUIT_KEY = "q detach"
       BACK_KEY = "esc back"
@@ -345,7 +346,8 @@ module Dev
       # details of a leaf, the fold of a sub-plan, the page of a PR row),
       # the folds, the link, detach — with the acts that apply: `h` on a
       # node row that is not held, `r` on a held or failed one, `p` while
-      # a running driver drives and `b` while it is paused (dev#1226).
+      # a running driver drives and `b` while it is paused (dev#1226),
+      # `f` while it runs (dev#1281).
       #
       # @param entry [Board::Entry, nil] the focused row
       # @param status [BuildRecord::Status]
@@ -353,7 +355,7 @@ module Dev
       # @return [String]
       sig { params(entry: T.nilable(Board::Entry), status: BuildRecord::Status, paused: T::Boolean).returns(String) }
       def board_keys(entry, status, paused)
-        [MOVE_KEYS, enter_key(entry), FOLD_KEYS, mark_key(entry), drive_key(status, paused), OPEN_KEY, QUIT_KEY].compact.join(KEY_SEPARATOR)
+        [MOVE_KEYS, enter_key(entry), FOLD_KEYS, mark_key(entry), *driver_keys(status, paused), OPEN_KEY, QUIT_KEY].compact.join(KEY_SEPARATOR)
       end
 
       # @param entry [Board::Entry, nil] the focused row
@@ -377,12 +379,13 @@ module Dev
 
       # @param status [BuildRecord::Status]
       # @param paused [Boolean]
-      # @return [String, nil] `p` while a running driver drives, `b` while it is paused; nothing once it ended
-      sig { params(status: BuildRecord::Status, paused: T::Boolean).returns(T.nilable(String)) }
-      def drive_key(status, paused)
-        return nil unless status == BuildRecord::Status::Running
+      # @return [Array<String>] the keys on the driver while it runs — `p` while it drives, `b` while
+      #   it is paused, and `f` — none once it ended: nothing then passes
+      sig { params(status: BuildRecord::Status, paused: T::Boolean).returns(T::Array[String]) }
+      def driver_keys(status, paused)
+        return [] unless status == BuildRecord::Status::Running
 
-        paused ? BUILD_KEY : PAUSE_KEY
+        [paused ? BUILD_KEY : PAUSE_KEY, REFRESH_KEY]
       end
 
       # @param row [BoardModel::Row] the node whose details are shown

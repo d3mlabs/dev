@@ -14,7 +14,8 @@ require "dev/plan"
 # node); or a tick: nothing ends, the block alone is what GitHub shows by
 # hand — and raises when nothing is scripted, so a loop that would never
 # end fails instead. The timeout of every `wait` is kept (`waits`), so a
-# test reads the tick the driver waits by; `stop` ends every run in
+# test reads the tick the driver waits by, and what the driver handed it
+# to ask whether it was woken (`wakers`; dev#1281); `stop` ends every run in
 # flight as a failure — a pass a signal ended — and answers their refs,
 # as the in-process one does.
 class FakePlanExecutor < Dev::Plan::Executor
@@ -28,6 +29,9 @@ class FakePlanExecutor < Dev::Plan::Executor
 
   # @return [Array<Integer>] the timeout of each `wait`, in order
   attr_reader :waits
+
+  # @return [Array<Proc, nil>] the `woken` of each `wait`, in order: nil from a driver nothing can wake
+  attr_reader :wakers
 
   # @return [Array<Dev::Plan::IssueRef>] what each `stop` ended, flattened
   attr_reader :stopped
@@ -47,6 +51,7 @@ class FakePlanExecutor < Dev::Plan::Executor
     @dispatches = []
     @asked = []
     @waits = []
+    @wakers = []
     @stopped = []
     @runs = {}
     @script = []
@@ -105,8 +110,9 @@ class FakePlanExecutor < Dev::Plan::Executor
     @runs.values.any? { |run| run.status != Dev::Plan::Run::Status::Completed }
   end
 
-  def wait(timeout:)
+  def wait(timeout:, woken: nil)
     @waits << timeout
+    @wakers << woken
     entry = @script.shift
     raise NothingScriptedError, "a run is in flight and nothing is scripted to finish it" if entry.nil?
 

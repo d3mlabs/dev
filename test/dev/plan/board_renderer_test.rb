@@ -45,8 +45,8 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
   end
 
   # The board's keys line on a leaf row that is not held, the driver driving.
-  LEAF_KEYS = "↑↓ move · ⏎ details · ← → fold · h hold · p pause · o open link · q detach"
-  PULL_REQUEST_KEYS = "↑↓ move · ⏎ open · ← → fold · p pause · o open link · q detach"
+  LEAF_KEYS = "↑↓ move · ⏎ details · ← → fold · h hold · p pause · f refresh · o open link · q detach"
+  PULL_REQUEST_KEYS = "↑↓ move · ⏎ open · ← → fold · p pause · f refresh · o open link · q detach"
   LOG_KEYS = "esc back · q detach"
 
   test "the renderer lays a Frame out as lines: the title, the body padded to the height, the footer, the keys — the page cut from the rows by the scroll, each line cut to the width" do
@@ -528,14 +528,14 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     Where
     label                                   | row        | status            | paused | keys
     "h on a node not held, p while driving" | "ready"    | Status::Running   | false  | LEAF_KEYS
-    "r on a held row"                       | "held"     | Status::Running   | false  | "↑↓ move · ⏎ details · ← → fold · r resume · p pause · o open link · q detach"
-    "r on a failed row"                     | "failed"   | Status::Running   | false  | "↑↓ move · ⏎ details · ← → fold · r resume · p pause · o open link · q detach"
-    "b while paused"                        | "ready"    | Status::Running   | true   | "↑↓ move · ⏎ details · ← → fold · h hold · b build · o open link · q detach"
-    "neither p nor b once the driver ended" | "ready"    | Status::Finished  | false  | "↑↓ move · ⏎ details · ← → fold · h hold · o open link · q detach"
+    "r on a held row"                       | "held"     | Status::Running   | false  | "↑↓ move · ⏎ details · ← → fold · r resume · p pause · f refresh · o open link · q detach"
+    "r on a failed row"                     | "failed"   | Status::Running   | false  | "↑↓ move · ⏎ details · ← → fold · r resume · p pause · f refresh · o open link · q detach"
+    "b while paused"                        | "ready"    | Status::Running   | true   | "↑↓ move · ⏎ details · ← → fold · h hold · b build · f refresh · o open link · q detach"
+    "neither p, b nor f once the driver ended" | "ready" | Status::Finished  | false  | "↑↓ move · ⏎ details · ← → fold · h hold · o open link · q detach"
     "nor for an abandoned one"              | "ready"    | Status::Abandoned | false  | "↑↓ move · ⏎ details · ← → fold · h hold · o open link · q detach"
-    "Enter folds a sub-plan; h holds it"    | "sub-plan" | Status::Running   | false  | "↑↓ move · ⏎ fold · ← → fold · h hold · p pause · o open link · q detach"
+    "Enter folds a sub-plan; h holds it"    | "sub-plan" | Status::Running   | false  | "↑↓ move · ⏎ fold · ← → fold · h hold · p pause · f refresh · o open link · q detach"
     "a PR row: Enter opens, no mark"        | "pr"       | Status::Running   | false  | PULL_REQUEST_KEYS
-    "no rows yet"                           | nil        | Status::Running   | false  | "↑↓ move · ⏎ details · ← → fold · p pause · o open link · q detach"
+    "no rows yet"                           | nil        | Status::Running   | false  | "↑↓ move · ⏎ details · ← → fold · p pause · f refresh · o open link · q detach"
   end
 
   test "a notice takes the footer in place of the driver's state; the pressed flag the footer shows is the caller's, not the stream's" do

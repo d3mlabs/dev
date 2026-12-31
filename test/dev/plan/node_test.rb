@@ -45,4 +45,18 @@ class Dev::Plan::NodeTest < Minitest::Test
     rewritten.title == original.title
     original.body.goal == ""
   end
+
+  test "with_labels is the same node carrying the labels given — a store's readback onto it — the original untouched (dev#1281)" do
+    Given
+    original = node(1, "T")
+
+    When
+    relabelled = original.with_labels(["held", "ai"])
+
+    Then
+    relabelled.labels == ["held", "ai"]
+    relabelled.held?
+    [relabelled.ref, relabelled.title, relabelled.body] == [original.ref, original.title, original.body]
+    original.labels == []
+  end
 end

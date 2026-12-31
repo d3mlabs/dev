@@ -34,8 +34,12 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
   State = Dev::Plan::State
   # The title names the driver's status and dispatch id: the ref is its own row's (dev#1282).
   BOARD_TITLE = "running · 20261223T100000Z-0001"
-  LEAF_KEYS = "↑↓ move · ⏎ details · ← → fold · h hold · p pause · o open link · q detach"
-  PLAN_KEYS = "↑↓ move · ⏎ fold · ← → fold · h hold · p pause · o open link · q detach"
+  LEAF_KEYS = "↑↓ move · ⏎ details · ← → fold · h hold · p pause · f refresh · o open link · q detach"
+  PLAN_KEYS = "↑↓ move · ⏎ fold · ← → fold · h hold · p pause · f refresh · o open link · q detach"
+  HELD_LEAF_KEYS = "↑↓ move · ⏎ details · ← → fold · r resume · p pause · f refresh · o open link · q detach"
+  PAUSED_LEAF_KEYS = "↑↓ move · ⏎ details · ← → fold · h hold · b build · f refresh · o open link · q detach"
+  PAUSED_PLAN_KEYS = "↑↓ move · ⏎ fold · ← → fold · h hold · b build · f refresh · o open link · q detach"
+  HELD_PLAN_KEYS = "↑↓ move · ⏎ fold · ← → fold · r resume · p pause · f refresh · o open link · q detach"
   DETAILS_KEYS = "l log · o open issue · O open PR · esc back · q detach"
   PAUSED = "paused — nothing dispatched until b"
   # The rows of the board over `board_plan`, as the first frame lists them: each ref, its depth and its fold —
@@ -50,6 +54,19 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
   TO_LEAF = [Key::Down].freeze
   # The keys that put the cursor on the sub-plan.
   TO_SUB_PLAN = [Key::Down, Key::Down, Key::Down].freeze
+
+  # The store's writes an act makes, as the label store records them.
+  HOLD_WRITE = [[:add, "d3mlabs/demo#10", ["held"]]].freeze
+  LIFT_HELD = [[:remove, "d3mlabs/demo#10", "held"]].freeze
+  CLEAR_FAILED = [[:remove, "d3mlabs/demo#10", "failed"]].freeze
+
+  class << self
+    # A row's reason as the board draws it under the row. Evaluated in
+    # a Where cell, on the class.
+    def subline(reason)
+      "#{Dev::Plan::TerminalRow::SUBLINE_MARK}#{reason}"
+    end
+  end
 
   # A presenter over real record files and the pulled plan files of the
   # plan given — none for a record whose driver predates them — the
@@ -130,11 +147,13 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     "O on the board is nothing"                  | []                                  | Key::OpenPullRequest  | Screen::Board   | "demo#10"  | "driving" | []                                            | nil
     "l on the board is nothing"                  | []                                  | Key::Log              | Screen::Board   | "demo#10"  | "driving" | []                                            | nil
     "esc on the board is nothing"                | []                                  | Key::Escape           | Screen::Board   | "demo#10"  | "driving" | []                                            | nil
-    "h holds the node, the footer says so"       | []                                  | Key::Hold             | Screen::Board   | "demo#10"  | "held demo#10 — the row follows at the driver's next pass" | [] | nil
+    "h holds the node, the footer says so"       | []                                  | Key::Hold             | Screen::Board   | "demo#10"  | "held demo#10" | []                                       | nil
     "h on a PR row is nothing"                   | [Key::Down]                         | Key::Hold             | Screen::Board   | "demo#110" | "driving" | []                                            | nil
     "r on a node neither held nor failed"        | []                                  | Key::Resume           | Screen::Board   | "demo#10"  | "demo#10 is neither held nor failed" | []                 | nil
     "p pauses the driver at once"                | []                                  | Key::Pause            | Screen::Board   | "demo#10"  | PAUSED    | []                                            | nil
     "b lifts the pause"                          | [Key::Pause]                        | Key::Build            | Screen::Board   | "demo#10"  | "driving" | []                                            | nil
+    "f wakes the driver, nothing else"           | []                                  | Key::Refresh          | Screen::Board   | "demo#10"  | "driving" | []                                            | nil
+    "f in the details is nothing"                | [Key::Enter]                        | Key::Refresh          | Screen::Details | nil        | ""        | []                                            | nil
     "q with a pass in flight detaches"           | []                                  | Key::Quit             | Screen::Board   | "demo#10"  | "driving" | []                                            | Outcome::Detached
     "esc in the details goes back to the board"  | [Key::Enter]                        | Key::Escape           | Screen::Board   | "demo#10"  | "driving" | []                                            | nil
     "l in the details opens the log"             | [Key::Enter]                        | Key::Log              | Screen::Log     | nil        | ""        | []                                            | nil
@@ -160,9 +179,9 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     presenter.on_key(key)
     frame = view.last_frame
 
-    Then "the root folds as a sub-plan does, opens as one, and takes the plan's marks"
+    Then "the root folds as a sub-plan does, opens as one, and takes the plan's marks — a hold written reads held at the key's own frame, its keys offering r (dev#1281)"
     [frame.screen, focused(frame), frame.rows.map(&:ref), frame.footer, view.urls, issues.writes] == [Screen::Board, "plans#1", rows, footer, urls, writes]
-    frame.keys == PLAN_KEYS
+    frame.keys == (writes.empty? ? PLAN_KEYS : HELD_PLAN_KEYS)
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -176,7 +195,7 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     "↑ at the top stays"             | Key::Up              | BOARD_ROWS.map(&:first)                                              | "driving" | []                                             | []
     "o opens the plan's issue"       | Key::Open            | BOARD_ROWS.map(&:first)                                              | "driving" | ["https://github.com/d3mlabs/plans/issues/1"]  | []
     "O is nothing"                   | Key::OpenPullRequest | BOARD_ROWS.map(&:first)                                              | "driving" | []                                             | []
-    "h holds the plan"               | Key::Hold            | BOARD_ROWS.map(&:first)                                              | "held plans#1 — the row follows at the driver's next pass" | [] | [[:add, "d3mlabs/plans#1", ["held"]]]
+    "h holds the plan"               | Key::Hold            | BOARD_ROWS.map(&:first)                                              | "held plans#1" | []                                        | [[:add, "d3mlabs/plans#1", ["held"]]]
     "r on a plan neither held nor failed" | Key::Resume     | BOARD_ROWS.map(&:first)                                              | "plans#1 is neither held nor failed" | []                  | []
   end
 
@@ -223,11 +242,11 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "r on a held root takes `held` off the plan through the store and says so; the rows follow the files" do
+  test "r on a held root takes `held` off the plan through the store and says so; the root and the leaf it held read as the readback derives them in the same frame (dev#1281)" do
     Given
     dir = Dir.mktmpdir("dev-plan-board-")
     issues = FakeLabelStore.new.seed(ref("plans#1"), "held")
-    presenter, view, = presenter_over(dir, plan: leaf_plan(plan_labels: ["held"]), parent: [], child: nil, issues: issues)
+    presenter, view, record = presenter_over(dir, plan: leaf_plan(plan_labels: ["held"]), parent: [], child: nil, issues: issues)
 
     When
     presenter.on_key(Key::Resume)
@@ -235,8 +254,9 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     Then
     issues.writes == [[:remove, "#{PLANS}#1", "held"]]
     issues.labels(ref("plans#1")) == []
-    view.last_frame.footer == "resumed plans#1 — lifted held; the row follows at the driver's next pass"
-    view.last_frame.rows.fetch(0).mark == State::Held
+    view.last_frame.footer == "resumed plans#1 — lifted held"
+    view.last_frame.rows.map { |row| [row.ref, row.mark, row.sublines] } == [["plans#1", State::Ready, []], ["demo#10", State::Ready, []]]
+    record.woken_at.is_a?(Time)
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -509,63 +529,79 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  # The board's acts (dev#1226): the store's writes and the record's flag.
-  test "h puts `held` on the focused node through the store and says so on the footer until the next key; the row follows the files, not the key" do
+  # The board's acts (dev#1226): the store's writes and the record's
+  # flag, each applied to the model in the same call (dev#1281).
+  test "h puts `held` on the focused node through the store, the row reads held in the same frame and the footer says so until the next key; the driver is woken" do
     Given
     dir = Dir.mktmpdir("dev-plan-board-")
     issues = FakeLabelStore.new
-    presenter, view, = presenter_over(dir, plan: leaf_plan, parent: [], child: nil, issues: issues)
+    presenter, view, record = presenter_over(dir, plan: leaf_plan, parent: [], child: nil, issues: issues)
     TO_LEAF.each { |key| presenter.on_key(key) }
+    before = [record.woken_at, view.last_frame.rows.fetch(1).mark, view.last_frame.keys]
 
     When
     presenter.on_key(Key::Hold)
     presenter.on_tick(ended: false)
     presenter.on_key(Key::Up)
 
-    Then
+    Then "the row was ready and is held at the key's own frame, its keys line offering r; the wake is touched and holds nothing"
+    before == [nil, State::Ready, LEAF_KEYS]
     issues.writes == [[:add, "#{REPO}#10", ["held"]]]
-    view.frames.fetch(3).footer == "held demo#10 — the row follows at the driver's next pass"
-    view.frames.fetch(4).footer == "held demo#10 — the row follows at the driver's next pass"
-    view.frames.fetch(5).footer == "driving"
-    view.frames.fetch(5).rows.fetch(1).mark == State::Ready
+    view.frames.fetch(3).footer == "held demo#10"
+    view.frames.fetch(3).rows.fetch(1).mark == State::Held
+    view.frames.fetch(3).keys == HELD_LEAF_KEYS
+    view.frames.fetch(4).footer == "held demo#10"
+    view.frames.fetch(5).footer == "driving — nothing ready: 1 held"
+    view.frames.fetch(5).rows.fetch(1).mark == State::Held
+    record.woken_at.is_a?(Time)
+    record.wake_path.size.zero?
 
     Cleanup
     FileUtils.rm_rf(dir)
   end
 
-  test "r takes every mark the node carries off it — #{label}" do
-    Given "the leaf's file and the store both carrying the marks"
+  # What the store answers is what the row derives from (dev#1281): the
+  # readback's labels onto the node, every row derived again.
+  test "#{label}: the key's frame shows the row as the readback derives it, the footer the act's word; the driver is woken on a write alone" do
+    Given "the leaf's file and the store both carrying the marks; under `blocked`, a sibling the leaf waits on"
     dir = Dir.mktmpdir("dev-plan-board-")
     issues = FakeLabelStore.new.seed(ref("demo#10"), *carried)
-    presenter, view, = presenter_over(dir, plan: leaf_plan(labels: carried), parent: [], child: nil, issues: issues)
-    TO_LEAF.each { |key| presenter.on_key(key) }
+    plan = leaf_plan(labels: carried, blocked_by: blocked ? ["demo#11"] : [])
+    plan.add("demo#11", title: "Blocker", parent: "plans#1") if blocked
+    presenter, view, record = presenter_over(dir, plan: plan, parent: [], child: nil, issues: issues)
+    TO_LEAF.each { |earlier| presenter.on_key(earlier) }
+    before = view.last_frame.rows.fetch(1)
 
     When
-    presenter.on_key(Key::Resume)
+    presenter.on_key(key)
+    row = view.last_frame.rows.fetch(1)
 
     Then
-    issues.writes == removed.map { |name| [:remove, "#{REPO}#10", name] }
-    issues.labels(ref("demo#10")) == left
+    [before.ref, before.mark] == ["demo#10", was]
+    issues.writes == writes
     view.last_frame.footer == footer
-    view.last_frame.rows.fetch(1).mark == drawn
+    [row.mark, row.sublines] == [drawn, sublines]
+    record.woken_at.is_a?(Time) == !writes.empty?
 
     Cleanup
     FileUtils.rm_rf(dir)
 
     Where
-    label                   | carried             | drawn         | removed            | left     | footer
-    "held"                  | ["held", "ai"]      | State::Held   | ["held"]           | ["ai"]   | "resumed demo#10 — lifted held; the row follows at the driver's next pass"
-    "failed"                | ["failed"]          | State::Failed | ["failed"]         | []       | "resumed demo#10 — cleared failed; the row follows at the driver's next pass"
-    "held and failed"       | ["failed", "held"]  | State::Held   | ["held", "failed"] | []       | "resumed demo#10 — lifted held and cleared failed; the row follows at the driver's next pass"
-    "neither: no write"     | ["ai"]              | State::Ready  | []                 | ["ai"]   | "demo#10 is neither held nor failed"
+    label                                 | key         | carried            | blocked | was           | writes                    | drawn          | sublines                                        | footer
+    "h on a ready node"                   | Key::Hold   | []                 | false   | State::Ready  | HOLD_WRITE                | State::Held    | [subline("held")]                               | "held demo#10"
+    "r lifts held: the node is ready"     | Key::Resume | ["held", "ai"]     | false   | State::Held   | LIFT_HELD                 | State::Ready   | []                                              | "resumed demo#10 — lifted held"
+    "r clears failed"                     | Key::Resume | ["failed"]         | false   | State::Failed | CLEAR_FAILED              | State::Ready   | []                                              | "resumed demo#10 — cleared failed"
+    "r lifts both"                        | Key::Resume | ["failed", "held"] | false   | State::Held   | LIFT_HELD + CLEAR_FAILED  | State::Ready   | []                                              | "resumed demo#10 — lifted held and cleared failed"
+    "r on a blocked node derives blocked" | Key::Resume | ["held"]           | true    | State::Held   | LIFT_HELD                 | State::Blocked | [subline("blocked by d3mlabs/demo#11 (ready)")] | "resumed demo#10 — lifted held"
+    "r with neither: no write"            | Key::Resume | ["ai"]             | false   | State::Ready  | []                        | State::Ready   | []                                              | "demo#10 is neither held nor failed"
   end
 
-  test "a refused label write is the footer's line for the redraw, never a crash: #{label}" do
+  test "a refused label write is the footer's line for the redraw, never a crash, and changes no row nor the wake: #{label}" do
     Given "a store in the posture, the row drawn held by the files whatever the labels say"
     dir = Dir.mktmpdir("dev-plan-board-")
     issues = FakeLabelStore.new.seed(ref("demo#10"), *carried)
     posture.call(issues)
-    presenter, view, = presenter_over(dir, plan: leaf_plan(labels: ["held"]), parent: [], child: nil, issues: issues)
+    presenter, view, record = presenter_over(dir, plan: leaf_plan(labels: ["held"]), parent: [], child: nil, issues: issues)
     TO_LEAF.each { |earlier| presenter.on_key(earlier) }
 
     When
@@ -574,6 +610,7 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     Then
     view.last_frame.footer == footer
     view.last_frame.rows.fetch(1).mark == State::Held
+    record.woken_at.nil?
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -586,11 +623,11 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     "the hold's readback lacks it"  | Key::Hold   | []       | ->(store) { store.stick! }  | "demo#10 does not carry `held` after the write"
   end
 
-  test "h on a node already held writes nothing and says so: one implementation with `dev plan hold` (dev#1278)" do
+  test "h on a node already held writes nothing, wakes nothing and says so: one implementation with `dev plan hold` (dev#1278)" do
     Given
     dir = Dir.mktmpdir("dev-plan-board-")
     issues = FakeLabelStore.new.seed(ref("demo#10"), "held")
-    presenter, view, = presenter_over(dir, plan: leaf_plan(labels: ["held"]), parent: [], child: nil, issues: issues)
+    presenter, view, record = presenter_over(dir, plan: leaf_plan(labels: ["held"]), parent: [], child: nil, issues: issues)
     TO_LEAF.each { |key| presenter.on_key(key) }
 
     When
@@ -599,6 +636,26 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     Then
     issues.writes == []
     view.last_frame.footer == "demo#10 is already held"
+    record.woken_at.nil?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a board over the stream's rows — a record from before the pulled files — takes a hold's word and wakes the driver, the row the stream's until its next pass" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    issues = FakeLabelStore.new
+    presenter, view, record = presenter_over(dir, plan: nil, parent: [state("demo#10", "ready", plan: "plans#1", title: "Base")], child: nil, issues: issues)
+
+    When
+    presenter.on_key(Key::Hold)
+
+    Then
+    issues.writes == [[:add, "#{REPO}#10", ["held"]]]
+    view.last_frame.footer == "held demo#10"
+    view.last_frame.rows.fetch(0).mark == State::Ready
+    record.woken_at.is_a?(Time)
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -615,13 +672,13 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
 
     Then
     issues.writes == []
-    view.last_frame.keys == "↑↓ move · ⏎ open · ← → fold · p pause · o open link · q detach"
+    view.last_frame.keys == "↑↓ move · ⏎ open · ← → fold · p pause · f refresh · o open link · q detach"
 
     Cleanup
     FileUtils.rm_rf(dir)
   end
 
-  test "p sets the record's flag and the footer reads paused at once; b lifts it; the stream's `pause` event then confirms what the key set" do
+  test "p sets the record's flag and the footer reads paused in the same frame; b lifts it and the footer reads driving; each wakes the driver, and the stream's `pause` changes nothing" do
     Given "a driver that has said it drives; the stream confirms each press on the next tick, as a pass would"
     dir = Dir.mktmpdir("dev-plan-board-")
     presenter, view, record = presenter_over(dir, plan: leaf_plan, parent: [pause_event(false)], child: nil)
@@ -632,18 +689,60 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
 
     When
     presenter.on_key(Key::Pause)
+    woken_by_pause = record.woken_at
     confirm.call
     presenter.on_key(Key::Build)
     confirm.call
 
     Then
     view.frames.fetch(2).footer == PAUSED
-    view.frames.fetch(2).keys == "↑↓ move · ⏎ fold · ← → fold · h hold · b build · o open link · q detach"
+    view.frames.fetch(2).keys == PAUSED_PLAN_KEYS
     view.frames.fetch(3).footer == PAUSED
     view.frames.fetch(4).footer == "driving"
     view.frames.fetch(4).keys == PLAN_KEYS
     view.frames.fetch(5).footer == "driving"
     !record.paused?
+    woken_by_pause.is_a?(Time)
+    record.woken_at >= woken_by_pause
+    record.wake_path.size.zero?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "f touches the record's wake and changes nothing else: no write, no row, no footer" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    issues = FakeLabelStore.new
+    presenter, view, record = presenter_over(dir, plan: leaf_plan, parent: [], child: nil, issues: issues)
+    before = view.last_frame
+
+    When
+    presenter.on_key(Key::Refresh)
+    after = view.last_frame
+
+    Then
+    record.woken_at.is_a?(Time)
+    record.wake_path.size.zero?
+    !record.paused?
+    issues.writes == []
+    [after.footer, after.keys, listed(after)] == [before.footer, before.keys, listed(before)]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "f on a record whose directory is gone is the footer's word, never a crash" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    presenter, view, record = presenter_over(dir, plan: leaf_plan, parent: [], child: nil)
+    FileUtils.rm_rf(record.dir)
+
+    When
+    presenter.on_key(Key::Refresh)
+
+    Then
+    view.last_frame.footer.start_with?("the driver of plans#1 could not be woken — No such file or directory")
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -673,21 +772,25 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     ["orphan dependency"] | "cannot build — 1 failure, ✗ rows"
   end
 
-  test "a record write whose readback disagrees is the footer's line, the flag as the stream says it: b on a flag the removal cannot take (dev#1278)" do
-    Given "a paused driver whose flag is a directory: the removal leaves it"
+  test "a record write whose readback disagrees is the footer's line, the flag as the record reads it, the driver not woken: b on a flag the removal cannot take (dev#1278)" do
+    Given "a paused driver whose flag is a directory: the removal leaves it; the snapshot read the flag"
     dir = Dir.mktmpdir("dev-plan-board-")
     presenter, view, record = presenter_over(dir, plan: leaf_plan, parent: [pause_event(true)], child: nil)
     record.paused_path.mkpath
+    presenter.on_snapshot
 
     When
     presenter.on_key(Key::Build)
     presenter.on_tick(ended: false)
 
     Then "the refusal is the footer until the next key; the keys line still offers b, the flag standing"
-    view.frames.fetch(2).footer == "the driver of plans#1 is still paused after the write"
+    view.frames.fetch(2).footer == PAUSED
     view.frames.fetch(3).footer == "the driver of plans#1 is still paused after the write"
-    view.frames.fetch(3).keys == "↑↓ move · ⏎ fold · ← → fold · h hold · b build · o open link · q detach"
+    view.frames.fetch(3).keys == PAUSED_PLAN_KEYS
+    view.frames.fetch(4).footer == "the driver of plans#1 is still paused after the write"
+    view.frames.fetch(4).keys == PAUSED_PLAN_KEYS
     record.paused?
+    record.woken_at.nil?
 
     Cleanup
     FileUtils.rm_rf(dir)

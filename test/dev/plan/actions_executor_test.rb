@@ -250,6 +250,46 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
     executor.status([NODE]).fetch(NODE).status == Run::Status::InProgress
   end
 
+  test "wait handed a `woken` sleeps each look in one-second slices, asking it after each, and returns within a slice of a yes — the forge asked no more often for it (dev#1281)" do
+    Given "a dispatch nothing picks up; the wake answers yes at the fourth asking"
+    executor = executor(poll_interval: 15)
+    executor.dispatch(node_dispatch)
+    askings = 0
+    woken = lambda do
+      askings += 1
+      askings >= 4
+    end
+
+    When
+    executor.wait(timeout: TICK, woken: woken)
+
+    Then "three slices slept, the fourth asking ended the wait before the look's interval; the run as it was"
+    @slept == [1, 1, 1]
+    askings == 4
+    @now == 3.0
+    executor.in_flight?
+    executor.status([NODE]).fetch(NODE).status == Run::Status::Queued
+  end
+
+  test "wait handed a `woken` that never says yes polls as without one, the interval in slices; one handed none sleeps each interval whole (dev#1281)" do
+    Given "two executors over dispatches nothing picks up"
+    sliced = executor(poll_interval: 3)
+    sliced.dispatch(node_dispatch)
+    whole_actions = FakePlanActions.new(carrying: ["d3mlabs/x", "d3mlabs/plans"])
+    whole = executor(whole_actions, poll_interval: 3)
+    whole.dispatch(node_dispatch)
+
+    When
+    sliced.wait(timeout: 6, woken: -> { false })
+    sliced_slept = @slept.dup
+    @slept.clear
+    whole.wait(timeout: 6)
+
+    Then
+    sliced_slept == [1, 1, 1, 1, 1, 1]
+    @slept == [3, 3]
+  end
+
   test "wait returns when the tick is spent with nothing moved — #{what} — the run still in flight, so the driver re-derives what GitHub shows by hand (dev#1178)" do
     Given "a dispatch nothing picks up"
     executor = executor(poll_interval: 15)

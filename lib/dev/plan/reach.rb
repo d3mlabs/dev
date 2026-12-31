@@ -157,6 +157,24 @@ module Dev
         parent && include?(parent) ? node(parent) : node(ref)
       end
 
+      # The same reach with one node replaced by another reading of it
+      # (dev#1281): the node among `nodes` and in every plan that carries
+      # it, the selection untouched — what a board applies a store's
+      # readback to, so the derivation over it answers as the next pass's
+      # read would.
+      #
+      # @param node [Node] the node as it now reads
+      # @return [Reach]
+      # @raise [KeyError] for a ref the reach never loaded
+      sig { params(node: Node).returns(Reach) }
+      def with_node(node)
+        node(node.ref)
+        self.class.new(
+          root: @root, scope: @scope, nodes: @nodes.merge(node.ref => node), plans: @plans.transform_values { |plan| plan.with_node(node) },
+          shown: @shown, subtree: @subtree, upstream: @upstream, checked: @checked, unreadable: @unreadable,
+        )
+      end
+
       # @return [Array<Edge>] every edge among the shown nodes
       sig { returns(T::Array[Edge]) }
       def edges

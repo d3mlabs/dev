@@ -47,6 +47,23 @@ class Dev::Plan::GraphReaderTest < Minitest::Test
     reach.unreadable == {}
   end
 
+  test "with_node is the reach with one node replaced, in its plan too, the shape otherwise the same; a node the reach never loaded is the typed error (dev#1281)" do
+    Given
+    reach = Dev::Plan::GraphReader.new(store: org_store).reach(ref("plans#106"), deep: true)
+    held = reach.node(ref("ai-flow#252")).with_labels(["held"])
+
+    When
+    applied = reach.with_node(held)
+
+    Then "the node and its plan's copy both carry the label; shown, checked, subtree and plans are as they were; the original reach is untouched"
+    applied.node(ref("ai-flow#252")).held?
+    applied.plans.fetch(ref("plans#105")).node(ref("ai-flow#252")).held?
+    !reach.node(ref("ai-flow#252")).held?
+    !reach.plans.fetch(ref("plans#105")).node(ref("ai-flow#252")).held?
+    [applied.root, applied.shown, applied.checked, applied.subtree, applied.plans.keys] == [reach.root, reach.shown, reach.checked, reach.subtree, reach.plans.keys]
+    assert_raises(KeyError) { reach.with_node(FakePlanStore.new.add("dev#99", title: "Elsewhere").fetch(ref("dev#99")).root) }.is_a?(KeyError)
+  end
+
   test "deep lists every leaf under each sub-plan, and checks each sub-plan too (a leaf sub-issue is no plan)" do
     Given
     reach = Dev::Plan::GraphReader.new(store: org_store).reach(ref("plans#106"), deep: true)

@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require_relative "../value_equality"
+require_relative "board_model"
 require_relative "build_record"
 require_relative "issue_ref"
 require_relative "issues"
@@ -22,6 +23,15 @@ module Dev
     # the write's own arguments (plans#135, *a row is set from a guess*);
     # a store that refuses the write is a `Refused`, never a raise, so a
     # key at the board has a footer line and a verb its typed error.
+    #
+    # An act at a board ends in the same call on what the board shows
+    # (dev#1281): handed the board's model, a written act applies its
+    # readback to it — the labels the store answered, the flag the
+    # record read back — and touches the driver's `wake`, so the driver
+    # waiting between passes passes again at once and reads the same
+    # facts. A `Refused` changes neither; an act that wrote nothing
+    # touches nothing. A verb has no board and no driver to wake: it
+    # hands neither, and the act is the write and its verdict alone.
     class BoardActs
       extend T::Sig
 
@@ -43,10 +53,13 @@ module Dev
       # subject is the driver of the ref, not the ref.
       RECORD_ACTS = T.let([Act::Pause, Act::Drive].freeze, T::Array[Act])
 
-      # What a write the store or the system refused says of each act
-      # that can be, before their own words; a drive's removal never raises.
+      # What a write the store or the system refused says of each act,
+      # before their own words.
       NOT_DONE = T.let(
-        { Act::Hold => "could not be held", Act::Resume => "could not be resumed", Act::Pause => "could not be paused" }.freeze,
+        {
+          Act::Hold => "could not be held", Act::Resume => "could not be resumed",
+          Act::Pause => "could not be paused", Act::Drive => "could not be set driving",
+        }.freeze,
         T::Hash[Act, String],
       )
 
@@ -147,16 +160,19 @@ module Dev
       # carry it — judged by the labels the store answers after the write.
       #
       # @param ref [IssueRef]
+      # @param model [BoardModel, nil] the board's model the readback is applied to; none from a verb
+      # @param record [BuildRecord, nil] the driver's record whose wake the write touches; none from a verb
       # @return [Acted, Refused]
-      sig { params(ref: IssueRef).returns(Result) }
-      def hold(ref)
+      sig { params(ref: IssueRef, model: T.nilable(BoardModel), record: T.nilable(BuildRecord)).returns(Result) }
+      def hold(ref, model: nil, record: nil)
         return Acted.new(act: Act::Hold, ref: ref, written: false) if @issues.labels(ref).include?(Node::HELD_LABEL)
 
         after = @issues.add_labels(ref, [Node::HELD_LABEL])
         return Refused.new(act: Act::Hold, ref: ref, reason: "does not carry `#{Node::HELD_LABEL}` after the write") unless after.include?(Node::HELD_LABEL)
 
+        apply_labels(ref, after, model, record)
         Acted.new(act: Act::Hold, ref: ref, written: true)
-      rescue Issues::Error => e
+      rescue Issues::Error, SystemCallError => e
         Refused.new(act: Act::Hold, ref: ref, reason: not_done(Act::Hold, e))
       end
 
@@ -166,18 +182,24 @@ module Dev
       # marks after it untouched. Nothing written when it carries neither.
       #
       # @param ref [IssueRef]
+      # @param model [BoardModel, nil] the board's model the readback is applied to; none from a verb
+      # @param record [BuildRecord, nil] the driver's record whose wake the write touches; none from a verb
       # @return [Acted, Refused]
-      sig { params(ref: IssueRef).returns(Result) }
-      def resume(ref)
-        labels = @issues.labels(ref)
-        marks = ResumableMark::ALL.select { |mark| labels.include?(mark.label) }
+      sig { params(ref: IssueRef, model: T.nilable(BoardModel), record: T.nilable(BuildRecord)).returns(Result) }
+      def resume(ref, model: nil, record: nil)
+        after = @issues.labels(ref)
+        marks = ResumableMark::ALL.select { |mark| after.include?(mark.label) }
         return Acted.new(act: Act::Resume, ref: ref, written: false) if marks.empty?
 
-        stuck = marks.find { |mark| @issues.remove_label(ref, mark.label).include?(mark.label) }
+        stuck = marks.find do |mark|
+          after = @issues.remove_label(ref, mark.label)
+          after.include?(mark.label)
+        end
         return Refused.new(act: Act::Resume, ref: ref, reason: "still carries `#{stuck.label}` after the write") if stuck
 
+        apply_labels(ref, after, model, record)
         Acted.new(act: Act::Resume, ref: ref, written: true, lifted: marks)
-      rescue Issues::Error => e
+      rescue Issues::Error, SystemCallError => e
         Refused.new(act: Act::Resume, ref: ref, reason: not_done(Act::Resume, e))
       end
 
@@ -185,12 +207,14 @@ module Dev
       # starts nothing — judged by the flag read back off the record.
       #
       # @param record [BuildRecord] the driver's
+      # @param model [BoardModel, nil] the board's model the readback is applied to; none from a verb
       # @return [Acted, Refused]
-      sig { params(record: BuildRecord).returns(Result) }
-      def pause(record)
+      sig { params(record: BuildRecord, model: T.nilable(BoardModel)).returns(Result) }
+      def pause(record, model: nil)
         record.pause
         return Refused.new(act: Act::Pause, ref: record.driver.ref, reason: "is not paused after the write") unless record.paused?
 
+        apply_paused(true, model, record)
         Acted.new(act: Act::Pause, ref: record.driver.ref, written: true)
       rescue SystemCallError => e
         Refused.new(act: Act::Pause, ref: record.driver.ref, reason: not_done(Act::Pause, e))
@@ -199,19 +223,50 @@ module Dev
       # The driver's flag lifted — its next pass dispatches what is ready
       # — judged by the flag read back off the record. The removal itself
       # never raises (a flag it cannot remove is left), so the readback
-      # is the one verdict.
+      # is the verdict; the wake after it may.
       #
       # @param record [BuildRecord] the driver's
+      # @param model [BoardModel, nil] the board's model the readback is applied to; none from a verb
       # @return [Acted, Refused]
-      sig { params(record: BuildRecord).returns(Result) }
-      def drive(record)
+      sig { params(record: BuildRecord, model: T.nilable(BoardModel)).returns(Result) }
+      def drive(record, model: nil)
         record.unpause
         return Refused.new(act: Act::Drive, ref: record.driver.ref, reason: "is still paused after the write") if record.paused?
 
+        apply_paused(false, model, record)
         Acted.new(act: Act::Drive, ref: record.driver.ref, written: true)
+      rescue SystemCallError => e
+        Refused.new(act: Act::Drive, ref: record.driver.ref, reason: not_done(Act::Drive, e))
       end
 
       private
+
+      # A written label act landed on the board (dev#1281): the store's
+      # readback onto the model, the driver woken.
+      #
+      # @param ref [IssueRef] the node written
+      # @param labels [Array<String>] the labels the store answered after the write
+      # @param model [BoardModel, nil] the board's model; none from a verb
+      # @param record [BuildRecord, nil] the driver's record; none from a verb
+      # @return [void]
+      sig { params(ref: IssueRef, labels: T::Array[String], model: T.nilable(BoardModel), record: T.nilable(BuildRecord)).void }
+      def apply_labels(ref, labels, model, record)
+        model&.apply_labels(ref, labels)
+        record&.wake
+      end
+
+      # A written flag act landed on the board (dev#1281): the record's
+      # readback onto the model, the driver woken.
+      #
+      # @param paused [Boolean] the flag as the record read it back
+      # @param model [BoardModel, nil] the board's model; none from a verb
+      # @param record [BuildRecord] the driver's record
+      # @return [void]
+      sig { params(paused: T::Boolean, model: T.nilable(BoardModel), record: BuildRecord).void }
+      def apply_paused(paused, model, record)
+        model&.apply_paused(paused)
+        record.wake
+      end
 
       # @param act [Act]
       # @param error [StandardError] the store's or the system's refusal of the write

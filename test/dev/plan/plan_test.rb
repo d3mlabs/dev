@@ -67,6 +67,26 @@ class Dev::Plan::PlanTest < Minitest::Test
     plan.root.edges == []
   end
 
+  test "with_node is the plan with one node replaced in place — the root when it is the root — and the plan itself for a node of another plan (dev#1281)" do
+    Given
+    plan = split_plan
+    held_base = plan.node(ref("dev#1")).with_labels(["held"])
+    renamed_root = plan.root.with_labels(["ai"])
+
+    When
+    with_base = plan.with_node(held_base)
+    with_root = plan.with_node(renamed_root)
+    unchanged = plan.with_node(FakePlanStore.new.add("dev#99", title: "Elsewhere").fetch(ref("dev#99")).root)
+
+    Then
+    with_base.nodes.map(&:title) == ["Base", "Mid", "Top", "Aside"]
+    with_base.node(ref("dev#1")).held?
+    !plan.node(ref("dev#1")).held?
+    with_root.root.labels == ["ai"]
+    with_root.nodes == plan.nodes
+    unchanged.equal?(plan)
+  end
+
   test "a leaf fetched alone is a plan of no nodes" do
     Given
     plan = FakePlanStore.new.add("dev#1", title: "Leaf").fetch(ref("dev#1"))
