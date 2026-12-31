@@ -227,8 +227,10 @@ module Dev
       # the store, the members of its build derived over the reach and
       # the machine's latest run of each leaf — a plan has no run, so
       # none is asked for, as `graph` asks none (plans#139) — and the
-      # flag as the record reads it. A ref the store cannot read — no
-      # file pulled for it — is a record from before the files: the
+      # flag as the record reads it, under the rework rule the record
+      # keeps (dev#1338), so a 💥/❌ PR reads `rework`, *cap spent* or
+      # *taken by* as the driver reads it. A ref the store cannot read —
+      # no file pulled for it — is a record from before the files: the
       # stream's rows stand.
       #
       # @return [BoardModel]
@@ -238,7 +240,7 @@ module Dev
         reach = @reader.reach(@record.driver.ref)
         runs = @records.latest_runs(reach.leaves)
         @pulled = true
-        BoardModel.derive(reach: reach, runs: runs, upstream: @record.driver.reach, paused: @record.paused?)
+        BoardModel.derive(reach: reach, runs: runs, upstream: @record.driver.reach, paused: @record.paused?, rework: @record.driver.rework)
       rescue Store::UnreadableError
         @pulled = false
         stream_model

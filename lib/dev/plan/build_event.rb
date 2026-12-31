@@ -449,11 +449,14 @@ module Dev
       end
 
       # A node's derived state on one pass, with the plan it belongs to —
-      # and, for a `built` node, its open PR as a `pull_request` object
-      # (dev#1180): ref, page, head, title, the mergeability and checks
-      # GitHub read, and the standing they make with its glyph, so a
-      # surface prints the PR's row from what it is handed. A merged PR
-      # is the node's `done`: no object.
+      # and, for a `built` (or `rework`) node, its open PR as a
+      # `pull_request` object (dev#1180): ref, page, head, title, the
+      # mergeability and checks GitHub read, and the standing they make
+      # with its glyph, so a surface prints the PR's row from what it is
+      # handed. A merged PR is the node's `done`: no object. A node the
+      # rework rule judged (dev#1338) carries the verdict as `rework` —
+      # the outcome, the passes spent, the cap, who took the PR — null
+      # for any other.
       class NodeState < BuildEvent
         # What a PR's line under its node is set in by: one level, as a
         # sub-plan's nodes are on the board.
@@ -499,6 +502,7 @@ module Dev
             # board counts by until the sub-plan's own driver speaks (dev#1155).
             "nodes" => @node.sub_issue_count,
             "rework_requested" => @rework_requested,
+            "rework" => @derived.rework&.to_h,
           }
         end
 
@@ -523,10 +527,10 @@ module Dev
 
         private
 
-        # @return [PullRequest, nil] the open PR a `built` node stands on
+        # @return [PullRequest, nil] the open PR a `built` or `rework` node stands on
         sig { returns(T.nilable(PullRequest)) }
         def pull_request
-          state == State::Built ? @node.pull_request : nil
+          [State::Built, State::Rework].include?(state) ? @node.pull_request : nil
         end
 
         # The PR's line under its node: set in by one level, the PR's

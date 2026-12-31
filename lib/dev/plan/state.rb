@@ -15,6 +15,7 @@ module Dev
     # | done        | 🛠️    | closed as completed, or its PR merged; a sub-plan: every node done |
     # | no_changes  | ➖    | closed as not planned by a person — a pass never writes one (dev#1244) |
     # | built       | 🛠️    | an open PR on `ai/<n>-…`                                       |
+    # | rework      | 🔁    | built on a 💥/❌ PR the driver reworks next: under `plan: rework:`'s cap, the branch's last commit its own (dev#1338) |
     # | running     | ⏳    | its run is in progress                                        |
     # | queued      | 🕒    | its run is queued — accepted by GitHub, waiting for a slot    |
     # | held        | ⏸️    | the `held` label on the node or on its plan's root            |
@@ -32,6 +33,7 @@ module Dev
         Done = new("done")
         NoChanges = new("no_changes")
         Built = new("built")
+        Rework = new("rework")
         Running = new("running")
         Queued = new("queued")
         Held = new("held")
@@ -58,6 +60,7 @@ module Dev
         case self
         when Done then "✅"
         when Built then "🛠️"
+        when Rework then "🔁"
         when NoChanges then "➖"
         when Running then "⏳"
         when Queued then "🕒"
@@ -93,6 +96,16 @@ module Dev
       sig { returns(T::Boolean) }
       def in_flight?
         [Queued, Running].include?(self)
+      end
+
+      # Whether the driver's next pass starts the node: `ready` for its
+      # first pass, `rework` (dev#1338) for a pass on its 💥/❌ PR — what
+      # a lull has none of, and what a snapshot lists as ready.
+      #
+      # @return [Boolean]
+      sig { returns(T::Boolean) }
+      def startable?
+        [Ready, Rework].include?(self)
       end
     end
   end

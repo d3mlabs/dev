@@ -8,6 +8,7 @@ require "time"
 require_relative "../cache_ttl"
 require_relative "build_event"
 require_relative "issue_ref"
+require_relative "rework_rule"
 require_relative "run"
 require_relative "workspace"
 
@@ -108,6 +109,11 @@ module Dev
         # (dev#1334) is either's: the local driver runs the pass here,
         # the dispatched one sends it to the pools (dev#1339).
         const :local, T::Boolean, default: false
+        # The rule the driver derives `rework` by (dev#1338) — the
+        # checkout's `plan: rework:` cap and the driver's identity — so a
+        # board over the record derives the verdict the driver does; nil
+        # for a driver without one (a dispatched driver's record).
+        const :rework, T.nilable(ReworkRule), default: nil
 
         # @return [Pathname] where the driver pulls and refreshes the
         #   reach's plan files (plans#137): the checkout's `.cursor/plans/`
@@ -122,7 +128,7 @@ module Dev
           {
             "ref" => ref.to_s, "pid" => pid, "command" => command,
             "started_at" => started_at.utc.strftime(TIME_FORMAT), "checkout" => checkout.to_s, "attended" => attended, "reach" => reach,
-            "local" => local,
+            "local" => local, "rework" => rework&.to_h,
           }
         end
 
@@ -146,6 +152,8 @@ module Dev
               reach: hash.fetch("reach", false) == true,
               # A record from before dev#1334 carries no `local`; its command spells the flag.
               local: hash.fetch("local") { hash.fetch("command").to_s.split.include?("--local") } == true,
+              # A record from before dev#1338 carries no `rework`; its driver derived none.
+              rework: hash["rework"].nil? ? nil : ReworkRule.from_h(hash.fetch("rework")),
             )
           end
         end

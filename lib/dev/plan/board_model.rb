@@ -6,6 +6,7 @@ require_relative "issue_ref"
 require_relative "node"
 require_relative "pull_request"
 require_relative "reach"
+require_relative "rework_rule"
 require_relative "run"
 require_relative "state"
 
@@ -88,7 +89,7 @@ module Dev
               reason: derived.reason,
               pr: node.pull_request&.url,
               # A merged PR is the node's `done`: no row of its own.
-              pull_request: derived.state == State::Built ? node.pull_request : nil,
+              pull_request: [State::Built, State::Rework].include?(derived.state) ? node.pull_request : nil,
               run: run&.url,
               external: external,
               nodes: node.sub_issue_count,
@@ -177,19 +178,25 @@ module Dev
         # @param runs [Hash{IssueRef => Run}] each node's latest run
         # @param upstream [Boolean] whether the build is a `--reach` one, its members the upstream too
         # @param paused [Boolean] the driver's flag, as its record reads it
+        # @param rework [ReworkRule, nil] the rule the driver derives `rework`
+        #   by (dev#1338), as its record keeps it — so the board reads
+        #   the same verdict; nil for a driver without one
         # @return [BoardModel]
-        sig { params(reach: Reach, runs: T::Hash[IssueRef, Run], upstream: T::Boolean, paused: T::Boolean).returns(BoardModel) }
-        def derive(reach:, runs:, upstream:, paused: false)
-          new(rows: rows_of(reach, runs, upstream), paused: paused, reach: reach, runs: runs, upstream: upstream)
+        sig do
+          params(reach: Reach, runs: T::Hash[IssueRef, Run], upstream: T::Boolean, paused: T::Boolean, rework: T.nilable(ReworkRule)).returns(BoardModel)
+        end
+        def derive(reach:, runs:, upstream:, paused: false, rework: nil)
+          new(rows: rows_of(reach, runs, upstream, rework), paused: paused, reach: reach, runs: runs, upstream: upstream, rework: rework)
         end
 
         # @param reach [Reach] the graph as the store now reads it
         # @param runs [Hash{IssueRef => Run}] each node's latest run
         # @param upstream [Boolean] whether the build is a `--reach` one, its members the upstream too
+        # @param rework [ReworkRule, nil] the driver's rework rule, if one
         # @return [Array<Row>] a row per member of the build, in the reach's order
-        sig { params(reach: Reach, runs: T::Hash[IssueRef, Run], upstream: T::Boolean).returns(T::Array[Row]) }
-        def rows_of(reach, runs, upstream)
-          derived = Derivation.new(reach: reach, runs: runs).call
+        sig { params(reach: Reach, runs: T::Hash[IssueRef, Run], upstream: T::Boolean, rework: T.nilable(ReworkRule)).returns(T::Array[Row]) }
+        def rows_of(reach, runs, upstream, rework = nil)
+          derived = Derivation.new(reach: reach, runs: runs, rework: rework).call
           members = reach.members(upstream: upstream)
           tops = members.filter_map { |ref| reach.node(ref).parent }.uniq.select { |plan| reach.include?(plan) } - members
           reach.nodes.keys.select { |ref| members.include?(ref) || tops.include?(ref) }.map do |ref|
@@ -212,13 +219,20 @@ module Dev
       # @param reach [Reach, nil] the graph the rows derive from; nil for rows read off the stream, which a readback cannot re-derive
       # @param runs [Hash{IssueRef => Run}] each node's latest run, for the rows to derive again over
       # @param upstream [Boolean] whether the build is a `--reach` one
-      sig { params(rows: T::Array[Row], paused: T::Boolean, reach: T.nilable(Reach), runs: T::Hash[IssueRef, Run], upstream: T::Boolean).void }
-      def initialize(rows:, paused: false, reach: nil, runs: {}, upstream: false)
+      # @param rework [ReworkRule, nil] the driver's rework rule, for the rows to derive again under
+      sig do
+        params(
+          rows: T::Array[Row], paused: T::Boolean, reach: T.nilable(Reach), runs: T::Hash[IssueRef, Run], upstream: T::Boolean,
+          rework: T.nilable(ReworkRule),
+        ).void
+      end
+      def initialize(rows:, paused: false, reach: nil, runs: {}, upstream: false, rework: nil)
         @rows = T.let(index(rows), T::Hash[IssueRef, Row])
         @paused = paused
         @reach = reach
         @runs = runs
         @upstream = upstream
+        @rework = rework
       end
 
       # The store's readback of a node's labels applied (dev#1281): the
@@ -238,7 +252,7 @@ module Dev
 
         applied = reach.with_node(reach.node(ref).with_labels(labels))
         @reach = applied
-        @rows = index(self.class.rows_of(applied, @runs, @upstream))
+        @rows = index(self.class.rows_of(applied, @runs, @upstream, @rework))
       end
 
       # The record's readback of the driver's flag applied (dev#1281).
@@ -305,7 +319,7 @@ module Dev
       # @return [Boolean]
       sig { returns(T::Boolean) }
       def lull?
-        counted.none? { |row| row.state.in_flight? || row.state == State::Ready }
+        counted.none? { |row| row.state.in_flight? || row.state.startable? }
       end
 
       # What stands in the way at a lull: the nodes in each of

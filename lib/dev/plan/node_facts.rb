@@ -3,9 +3,11 @@
 
 require "dev/value_equality"
 require_relative "closure"
+require_relative "head_commit"
 require_relative "issue_ref"
 require_relative "node"
 require_relative "pull_request"
+require_relative "rework_count"
 
 module Dev
   module Plan
@@ -163,7 +165,7 @@ module Dev
             author: hash.fetch("author").to_s,
             updated_at: hash.fetch("updated_at")&.to_s,
           )
-        rescue KeyError, TypeError, IssueRef::MalformedError => e
+        rescue KeyError, TypeError, ArgumentError, IssueRef::MalformedError => e
           raise MalformedError, "store: block is not in the shape dev writes: #{e.message}"
         end
 
@@ -199,7 +201,30 @@ module Dev
             checks: PullRequest::Checks.deserialize(hash.fetch("checks").to_s),
             labels: strings(hash.fetch("labels")),
             patch_comment: hash.fetch("patch_comment")&.to_s,
+            # A block a dev before dev#1338 wrote has neither key: not read.
+            head_commit: hash["head_commit"].nil? ? nil : head_commit_of(hash.fetch("head_commit")),
+            rework: hash["rework"].nil? ? nil : rework_count_of(hash.fetch("rework")),
           )
+        end
+
+        # @param hash [Hash] the `head_commit` mapping
+        # @return [HeadCommit]
+        # @raise [KeyError, TypeError] a mapping of another shape
+        sig { params(hash: T.untyped).returns(HeadCommit) }
+        def head_commit_of(hash)
+          raise TypeError, "head_commit is not a mapping" unless hash.is_a?(Hash)
+
+          HeadCommit.from_h(hash)
+        end
+
+        # @param hash [Hash] the `rework` mapping
+        # @return [ReworkCount]
+        # @raise [KeyError, TypeError, ArgumentError] a mapping of another shape
+        sig { params(hash: T.untyped).returns(ReworkCount) }
+        def rework_count_of(hash)
+          raise TypeError, "rework is not a mapping" unless hash.is_a?(Hash)
+
+          ReworkCount.from_h(hash)
         end
 
         # @param value [Object] what YAML read under a list key
@@ -296,6 +321,8 @@ module Dev
           "checks" => pull_request.checks.serialize,
           "labels" => pull_request.labels,
           "patch_comment" => pull_request.patch_comment,
+          "head_commit" => pull_request.head_commit&.to_h,
+          "rework" => pull_request.rework&.to_h,
         }
       end
     end

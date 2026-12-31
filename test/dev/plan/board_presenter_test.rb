@@ -163,7 +163,7 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     "esc on the board is nothing"                | []                                  | Key::Escape           | Screen::Board   | "demo#10"  | "driving" | []                                            | nil
     "h holds the node, the footer says so"       | []                                  | Key::Hold             | Screen::Board   | "demo#10"  | "held demo#10" | []                                       | nil
     "h on a PR row is nothing"                   | [Key::Down]                         | Key::Hold             | Screen::Board   | "demo#110" | "driving" | []                                            | nil
-    "r on a node neither held nor failed"        | []                                  | Key::Resume           | Screen::Board   | "demo#10"  | "demo#10 is neither held nor failed" | []                 | nil
+    "r on a node neither held nor failed"        | []                                  | Key::Resume           | Screen::Board   | "demo#10"  | "demo#10 is neither held nor failed, and carries no rework count" | [] | nil
     "p pauses the driver at once"                | []                                  | Key::Pause            | Screen::Board   | "demo#10"  | PAUSED    | []                                            | nil
     "b lifts the pause"                          | [Key::Pause]                        | Key::Build            | Screen::Board   | "demo#10"  | "driving" | []                                            | nil
     "f wakes the driver, nothing else"           | []                                  | Key::Refresh          | Screen::Board   | "demo#10"  | "driving" | []                                            | nil
@@ -213,7 +213,7 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     "O is nothing"                   | Key::OpenPullRequest | BOARD_ROWS.map(&:first)                                              | "driving" | []                                             | []
     "h holds the plan"               | Key::Hold            | BOARD_ROWS.map(&:first)                                              | "held plans#1" | []                                        | [[:add, "d3mlabs/plans#1", ["held"]]]
     "x on a plan is refused: no PR"  | Key::Rework          | BOARD_ROWS.map(&:first)                                              | "plans#1 has no open PR to rework" | []                    | []
-    "r on a plan neither held nor failed" | Key::Resume     | BOARD_ROWS.map(&:first)                                              | "plans#1 is neither held nor failed" | []                  | []
+    "r on a plan neither held nor failed" | Key::Resume     | BOARD_ROWS.map(&:first)                                              | "plans#1 is neither held nor failed, and carries no rework count" | [] | []
   end
 
   test "a folded root opens again on →, and ← on it then stays: the top of a tree has no plan to go to" do
@@ -767,7 +767,7 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     "r clears failed"                     | Key::Resume | ["failed"]         | false   | State::Failed | CLEAR_FAILED              | State::Ready   | []                                              | "resumed demo#10 — cleared failed"
     "r lifts both"                        | Key::Resume | ["failed", "held"] | false   | State::Held   | LIFT_HELD + CLEAR_FAILED  | State::Ready   | []                                              | "resumed demo#10 — lifted held and cleared failed"
     "r on a blocked node derives blocked" | Key::Resume | ["held"]           | true    | State::Held   | LIFT_HELD                 | State::Blocked | [subline("blocked by d3mlabs/demo#11 (ready)")] | "resumed demo#10 — lifted held"
-    "r with neither: no write"            | Key::Resume | ["ai"]             | false   | State::Ready  | []                        | State::Ready   | []                                              | "demo#10 is neither held nor failed"
+    "r with neither: no write"            | Key::Resume | ["ai"]             | false   | State::Ready  | []                        | State::Ready   | []                                              | "demo#10 is neither held nor failed, and carries no rework count"
   end
 
   test "a refused label write is the footer's line for the redraw, never a crash, and changes no row nor the wake: #{label}" do

@@ -429,6 +429,116 @@ class Dev::Plan::DerivationTest < Minitest::Test
       "blocked by plans#2 (built, d3mlabs/dev#11: built, PR conflicting — https://github.com/d3mlabs/dev/pull/12)"
   end
 
+  # dev#1338 (plans#128's phase 1): under a rework rule, a built node
+  # whose PR is 💥 or ❌ derives `rework` while the last commit on its
+  # branch is the driver's own pass and the count is under the cap;
+  # the cap spent or a commit by anyone else leaves it `built`, the
+  # verdict its reason. Without a rule — a dispatched driver, `graph`,
+  # a board over an older record — nothing derives `rework`.
+  RULE = Dev::Plan::ReworkRule.new(cap: 2, identity: "JPDuchesne")
+  OWN_PASS = Dev::Plan::HeadCommit.new(author: "JPDuchesne", pass: true)
+
+  class << self
+    # A 💥/❌ PR with the facts the rework derivation reads. Evaluated in
+    # a Where cell, on the class.
+    def reworkable_pr(checks: PullRequest::Checks::Failure, mergeable: PullRequest::Mergeability::Mergeable, head_commit: OWN_PASS, passes: nil, spent: false)
+      PlanPullRequests.pull_request(
+        url: PR_URL, head: "ai/1-x", mergeable: mergeable, checks: checks, head_commit: head_commit,
+        rework: passes && PlanPullRequests.rework_count(url: PR_URL, passes: passes, spent: spent),
+      )
+    end
+  end
+
+  REWORKABLE_PR = reworkable_pr
+
+  test "under a rework rule, a built leaf whose PR is #{label} derives #{expected.serialize}, the verdict its reason" do
+    Given
+    store = FakePlanStore.new.add("dev#1", title: "Leaf", pull_request: pull_request)
+    reach = Dev::Plan::GraphReader.new(store: store).reach(ref("dev#1"))
+
+    When
+    derived = Dev::Plan::Derivation.new(reach: reach, rework: RULE).call.fetch(ref("dev#1"))
+
+    Then
+    derived.state == expected
+    derived.reason == reason
+    derived.rework&.outcome == outcome
+
+    Where
+    label                                           | pull_request                                                                                                                                                | expected      | outcome                               | reason
+    "red, the driver's pass at its head, no count"  | reworkable_pr                                                                                                                                               | State::Rework | Dev::Plan::ReworkRule::Outcome::Due   | "rework 1 of 2 — PR ❌ red"
+    "conflicting, one pass spent"                   | reworkable_pr(mergeable: PullRequest::Mergeability::Conflicting, passes: 1)                                                                                 | State::Rework | Dev::Plan::ReworkRule::Outcome::Due   | "rework 2 of 2 — PR 💥 conflicting"
+    "red, the head commit not read"                 | reworkable_pr(head_commit: nil)                                                                                                                             | State::Rework | Dev::Plan::ReworkRule::Outcome::Due   | "rework 1 of 2 — PR ❌ red"
+    "red, the cap spent"                            | reworkable_pr(passes: 2)                                                                                                                                    | State::Built  | Dev::Plan::ReworkRule::Outcome::Spent | "rework cap spent — 2 of 2, PR still ❌ red"
+    "red, the cap spent and marked"                 | reworkable_pr(passes: 2, spent: true)                                                                                                                       | State::Built  | Dev::Plan::ReworkRule::Outcome::Spent | "rework cap spent — 2 of 2, PR still ❌ red"
+    "red, a hand's commit at its head"              | reworkable_pr(head_commit: Dev::Plan::HeadCommit.new(author: "pathand", pass: false))                                                                     | State::Built  | Dev::Plan::ReworkRule::Outcome::Taken | "taken by `pathand`"
+    "red, the requester's own hand at its head"     | reworkable_pr(head_commit: Dev::Plan::HeadCommit.new(author: "JPDuchesne", pass: false))                                                                  | State::Built  | Dev::Plan::ReworkRule::Outcome::Taken | "taken by `JPDuchesne`"
+    "red, another driver's pass at its head"        | reworkable_pr(head_commit: Dev::Plan::HeadCommit.new(author: "other", pass: true))                                                                        | State::Built  | Dev::Plan::ReworkRule::Outcome::Taken | "taken by `other`"
+    "pending"                                       | reworkable_pr(checks: PullRequest::Checks::Pending)                                                                                                         | State::Built  | nil                                   | nil
+    "mergeable and green"                           | reworkable_pr(checks: PullRequest::Checks::Success)                                                                                                         | State::Built  | nil                                   | nil
+    "awaiting a workflow patch"                     | PlanPullRequests.pull_request(url: PR_URL, head: "ai/1-x", labels: [PullRequest::WORKFLOWS_PATCH_LABEL], mergeable: PullRequest::Mergeability::Conflicting) | State::Built  | nil                                   | nil
+  end
+
+  test "without a rule, or #{label}, a built leaf whose ❌ PR is the driver's stays built with no verdict" do
+    Given
+    store = FakePlanStore.new.add("dev#1", title: "Leaf", labels: labels, pull_request: REWORKABLE_PR)
+    reach = Dev::Plan::GraphReader.new(store: store).reach(ref("dev#1"))
+
+    When
+    derived = Dev::Plan::Derivation.new(reach: reach, rework: rule).call.fetch(ref("dev#1"))
+
+    Then
+    derived.state == State::Built
+    derived.rework.nil?
+    derived.reason.nil?
+
+    Where
+    label               | labels     | rule
+    "no rule"           | []         | nil
+    "labelled failed"   | ["failed"] | RULE
+    "labelled held"     | ["held"]   | RULE
+  end
+
+  test "a rework pass in flight on the leaf is the run's state, as any node's: #{label} derives #{expected.serialize}" do
+    Given
+    store = FakePlanStore.new.add("dev#1", title: "Leaf", pull_request: REWORKABLE_PR)
+    reach = Dev::Plan::GraphReader.new(store: store).reach(ref("dev#1"))
+    runs = { ref("dev#1") => Run.new(status: status, outcome: nil, url: "local:a") }
+
+    Expect
+    Dev::Plan::Derivation.new(reach: reach, runs: runs, rework: RULE).call.fetch(ref("dev#1")).state == expected
+
+    Where
+    label         | status                  | expected
+    "in progress" | Run::Status::InProgress | State::Running
+    "queued"      | Run::Status::Queued     | State::Queued
+  end
+
+  test "a sub-plan with a rework node among built ones derives rework — its driver reworks it — and a dependent waits on it naming the state" do
+    Given
+    store = FakePlanStore.new
+      .add("plans#1", title: "Plan")
+      .add("plans#2", title: "Sub-plan", parent: "plans#1")
+      .add("dev#10", title: "Green", parent: "plans#2", pull_request: OPEN_PR)
+      .add("dev#11", title: "Red", parent: "plans#2", pull_request: REWORKABLE_PR)
+      .add("plans#3", title: "Dependent", parent: "plans#1", blocked_by: ["plans#2"])
+      .add("dev#20", title: "Node", parent: "plans#3")
+      .add("dev#12", title: "Stacked", parent: "plans#2", blocked_by: ["dev#11"])
+    reach = Dev::Plan::GraphReader.new(store: store).reach(ref("plans#1"))
+    derivation = Dev::Plan::Derivation.new(reach: reach, rework: RULE)
+
+    When
+    derived = derivation.call
+
+    Then
+    derived.fetch(ref("dev#11")).state == State::Rework
+    derived.fetch(ref("plans#2")).state == State::Rework
+    !derivation.satisfies_dependents?(ref("plans#2"))
+    derived.fetch(ref("dev#12")).reason(from: "d3mlabs/dev") == "blocked by dev#11 (rework, PR checks failed — #{PR_URL})"
+    derived.fetch(ref("plans#3")).reason(from: "d3mlabs/plans") ==
+      "blocked by plans#2 (rework, d3mlabs/dev#11: rework, PR checks failed — #{PR_URL})"
+  end
+
   test "satisfies_dependents? holds for a finished node and never for one still open without a PR" do
     Given
     store = FakePlanStore.new

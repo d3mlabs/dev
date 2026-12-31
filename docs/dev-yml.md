@@ -86,6 +86,7 @@ map has its own section and table.
 | `runner_roles` | map of name → [role](#runner-roles) | no | none | Roles `dev runner register --role <name>` enrolls for this repo (and `--role owner/repo:<name>` from any directory): a declaration (`<name>: { labels: [...] }`, plus `group:` and `workflows:` for an org role and `confined: true` for a work step that runs as a separate identity) or a reference to another project's declaration (`<name>: { from: owner/repo }`). See [Runners](runners.md#roles). |
 | `agent` | map, see [agent](#agent) | no | none | The project's policy for agents dev runs in this checkout (`dev agent run --cwd`, `dev plan split`, `dev plan build-node`): a model per verb, and the MCP servers the agent may be handed. See [Agents](agents.md#dev-agent-run). |
 | `coverage` | `false` or map, see [coverage](#coverage) | no | one report at `coverage/lcov.info` covering every path | The coverage reports `dev coverage` judges the branch's lines by, each with the paths it covers; `false` declares the project has none. See [Coverage](coverage.md). |
+| `plan` | map, see [plan](#plan) | no | none | The project's policy for the drivers that build its plans from this checkout (`dev plan build`): how many rework passes a driver spends on one conflicting or red PR. See [Agents](agents.md#driving-a-plan). |
 
 ### engine
 
@@ -141,6 +142,26 @@ coverage:
 
 A value other than `false` or a map, a key other than `reports`, or a
 report with keys other than `path` and `covers` is refused at load.
+
+### plan
+
+```yaml
+plan:
+  rework: 3
+```
+
+| key | type | required | default | meaning |
+|---|---|---|---|---|
+| `rework` | positive integer | no | `3` | The rework passes a local `dev plan build` driver spends on one built node's PR that reads 💥 conflicting or ❌ red before it stops and leaves the PR to a hand. The count is one comment on the PR; `dev plan resume <node>` resets it, `dev plan rework <node>` asks one more pass regardless. |
+
+The block is read from the checkout the driver runs in, at the driver's
+start. A value other than a map, a key other than `rework`, or a
+`rework` that is not a count of one or more is refused there (`dev.yml
+\`plan: rework:\` is a count of passes, one or more, not 0`). Unlike the
+rest of this file, the block is not read by the project's own commands:
+it is the project's policy for the drivers that build its plans, as the
+machine's `plan.runner`, `plan.jobs` and `plan.watch_tick` settings are
+the machine's.
 
 ## Commands
 

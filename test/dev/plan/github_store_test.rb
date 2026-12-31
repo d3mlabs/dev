@@ -31,18 +31,22 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
   # bin/record-plan-queries.rb on 2026-12-29 (plans#136): the plan query
   # on d3mlabs/plans#136, the leaf query on d3mlabs/dev#1247, and the
   # sub-issue page query on d3mlabs/plans#50 — the org's one plan larger
-  # than a page — from its first page's cursor. Each holds the request
-  # as sent and the response as returned, `rateLimit` included.
+  # than a page — from its first page's cursor; and on 2026-12-31
+  # (dev#1338) the rework query on d3mlabs/dev#1172, a PR a pass
+  # committed to, with one comment. Each holds the request as sent and
+  # the response as returned, `rateLimit` included.
   FIXTURES = File.expand_path("../../fixtures/plan", __dir__)
   PLAN_FIXTURE = JSON.parse(File.read(File.join(FIXTURES, "plan.json"))).freeze
   LEAF_FIXTURE = JSON.parse(File.read(File.join(FIXTURES, "leaf.json"))).freeze
   SUB_ISSUES_PAGE_FIXTURE = JSON.parse(File.read(File.join(FIXTURES, "sub_issues_page.json"))).freeze
+  REWORK_FIXTURE = JSON.parse(File.read(File.join(FIXTURES, "rework.json"))).freeze
 
   # What a query costs, as GitHub charged the recorded responses: the
   # number the cost test pins. A page size changed moves it — re-record
   # with bin/record-plan-queries.rb and set it to what GitHub says.
   PLAN_COST = 4
   LEAF_COST = 1
+  REWORK_COST = 1
 
   # `rateLimit` blocks as GitHub answered them — captured samples, never
   # a round number written in: the three recordings', and the open-plans
@@ -106,6 +110,19 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
   def page_response(path, nodes, next_cursor: nil, rate_limit: SUB_ISSUES_PAGE_RATE_LIMIT)
     data = path.reverse.reduce(connection(nodes, next_cursor: next_cursor)) { |inner, key| { key => inner } }
     [JSON.generate("data" => { "rateLimit" => rate_limit }.merge(data)), "", true]
+  end
+
+  # The rework query's answer for a PR (dev#1338): its head commit as
+  # GitHub returns it — the author git recorded, the login GitHub ties
+  # to the email or null, the message — and its comments.
+  def rework_response(name: "dev", email: "dev@d3mlabs", login: nil, message: "dev plan build-node: x\n\nRequested by @JPDuchesne", comments: [],
+    rate_limit: REWORK_FIXTURE.dig("response", "data", "rateLimit"))
+    commit = { "message" => message, "author" => { "name" => name, "email" => email, "user" => login && { "login" => login } } }
+    nodes = comments.each_with_index.map do |body, i|
+      { "databaseId" => 9_000_000_001 + i, "url" => "https://github.com/d3mlabs/dev/pull/30#issuecomment-#{9_000_000_001 + i}", "body" => body }
+    end
+    pull_request = { "commits" => { "nodes" => [{ "commit" => commit }] }, "comments" => { "nodes" => nodes } }
+    [JSON.generate("data" => { "rateLimit" => rate_limit, "repository" => { "pullRequest" => pull_request } }), "", true]
   end
 
   def open_plans_response(numbers_and_parents, cursor, rate_limit: OPEN_PLANS_RATE_LIMIT)
@@ -187,6 +204,9 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
     !Store::LEAF_QUERY.include?("subIssues(")
     Store::LEAF_QUERY.include?("rateLimit { cost remaining resetAt }")
     Store::LEAF_QUERY.include?("issue(number: $number) { ...NodeFields }")
+    Store::REWORK_QUERY.include?("rateLimit { cost remaining resetAt }")
+    Store::REWORK_QUERY.include?("commits(last: 1) { nodes { commit { message author { name email user { login } } } } }")
+    Store::REWORK_QUERY.include?("comments(last: 100) { nodes { databaseId url body } }")
     !Store.const_defined?(:TooLargeError)
   end
 
@@ -416,30 +436,112 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
   # PR — GitHub's `mergeable` and the head commit's `statusCheckRollup`,
   # null on a commit with no checks, which counts as green (`none`).
   test "an open PR reads GitHub's mergeable #{mergeable} and rollup #{rollup.inspect} as #{expected_mergeable.serialize} / #{expected_checks.serialize}" do
-    Given
+    Given "the plan's answer, and the rework query's for a PR whose standing asks it (dev#1338)"
     pr = pr_json(30, head: "ai/5-x", mergeable: mergeable, rollup: rollup)
-    executor = RecordingGraphqlExecutor.new([plan_response(issue_json(5, "closedByPullRequestsReferences" => connection([pr])), [])])
+    responses = [plan_response(issue_json(5, "closedByPullRequestsReferences" => connection([pr])), [])]
+    responses << rework_response if reworkable
+    executor = RecordingGraphqlExecutor.new(responses)
 
     When
     pull_request = Store.new(executor: executor).fetch(ref("plans#5")).root.pull_request
 
-    Then
+    Then "the rework query is sent for a 💥/❌ PR alone"
     pull_request.ref == ref("dev#30")
     pull_request.title == "PR 30"
     pull_request.mergeable == expected_mergeable
     pull_request.checks == expected_checks
     pull_request.base? == base
+    executor.calls.size == (reworkable ? 2 : 1)
+    pull_request.head_commit.nil? == !reworkable
 
     Where
-    mergeable     | rollup    | expected_mergeable                                | expected_checks                          | base
-    "MERGEABLE"   | "SUCCESS" | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Success  | true
-    "MERGEABLE"   | nil       | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::None     | true
-    "MERGEABLE"   | "PENDING" | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Pending  | false
-    "MERGEABLE"   | "EXPECTED" | Dev::Plan::PullRequest::Mergeability::Mergeable  | Dev::Plan::PullRequest::Checks::Pending  | false
-    "MERGEABLE"   | "FAILURE" | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Failure  | false
-    "MERGEABLE"   | "ERROR"   | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Failure  | false
-    "CONFLICTING" | "SUCCESS" | Dev::Plan::PullRequest::Mergeability::Conflicting | Dev::Plan::PullRequest::Checks::Success  | false
-    "UNKNOWN"     | "SUCCESS" | Dev::Plan::PullRequest::Mergeability::Unknown     | Dev::Plan::PullRequest::Checks::Success  | false
+    mergeable     | rollup     | expected_mergeable                                | expected_checks                         | base  | reworkable
+    "MERGEABLE"   | "SUCCESS"  | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Success | true  | false
+    "MERGEABLE"   | nil        | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::None    | true  | false
+    "MERGEABLE"   | "PENDING"  | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Pending | false | false
+    "MERGEABLE"   | "EXPECTED" | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Pending | false | false
+    "MERGEABLE"   | "FAILURE"  | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Failure | false | true
+    "MERGEABLE"   | "ERROR"    | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Failure | false | true
+    "CONFLICTING" | "SUCCESS"  | Dev::Plan::PullRequest::Mergeability::Conflicting | Dev::Plan::PullRequest::Checks::Success | false | true
+    "UNKNOWN"     | "SUCCESS"  | Dev::Plan::PullRequest::Mergeability::Unknown     | Dev::Plan::PullRequest::Checks::Success | false | false
+  end
+
+  # dev#1338: a 💥/❌ open PR is read once more — one point — for what the
+  # `rework` derivation needs: the head commit and the count comment. A
+  # pass's commit is dev's identity naming its requester; a hand's is
+  # the login GitHub ties to it, or the name git recorded.
+  test "the rework query reads the head commit as #{label} and the count comment among the PR's comments" do
+    Given
+    pr = pr_json(30, head: "ai/5-x", rollup: "FAILURE")
+    comments = ["a review", "#{Dev::Plan::ReworkCount.marker(passes: 2)}\n🔁 rework 2 of 3"]
+    executor = RecordingGraphqlExecutor.new([
+      plan_response(issue_json(5, "closedByPullRequestsReferences" => connection([pr])), []),
+      rework_response(name: name, email: email, login: login, message: message, comments: comments),
+    ])
+
+    When
+    pull_request = Store.new(executor: executor).fetch(ref("plans#5")).root.pull_request
+
+    Then
+    request(executor.calls.fetch(1)) == { "query" => Store::REWORK_QUERY, "variables" => { "owner" => "d3mlabs", "name" => "dev", "number" => 30 } }
+    pull_request.head_commit == Dev::Plan::HeadCommit.new(author: author, pass: pass)
+    pull_request.rework ==
+      Dev::Plan::ReworkCount.new(passes: 2, spent: false, comment_id: 9_000_000_002, comment_url: "https://github.com/d3mlabs/dev/pull/30#issuecomment-9000000002")
+
+    Where
+    label                                   | name         | email                  | login        | message                               | author       | pass
+    "a pass's, by the requester it names"   | "dev"        | "dev@d3mlabs"          | nil          | "build\n\nRequested by @JPDuchesne"   | "JPDuchesne" | true
+    "a hand's, by the login GitHub ties"    | "JP"         | "jp@example.com"       | "JPDuchesne" | "fix the test"                        | "JPDuchesne" | false
+    "a hand's, by name when no login"       | "Pat Hand"   | "pat@example.com"      | nil          | "fix the test"                        | "Pat Hand"   | false
+    "dev's identity without the trailer"    | "dev"        | "dev@d3mlabs"          | nil          | "a snapshot"                          | "dev"        | false
+    "a hand's copying the trailer"          | "Pat Hand"   | "pat@example.com"      | "pathand"    | "mine\n\nRequested by @JPDuchesne"    | "pathand"    | false
+  end
+
+  test "a 💥/❌ PR whose comments carry no count reads none; one whose rework answer names no PR or no commit is unreadable (#{label})" do
+    Given
+    pr = pr_json(30, head: "ai/5-x", mergeable: "CONFLICTING")
+    answer = case kind
+    when :no_count then rework_response(comments: ["a review"])
+    when :no_pr then [JSON.generate("data" => { "rateLimit" => LEAF_RATE_LIMIT, "repository" => { "pullRequest" => nil } }), "", true]
+    when :no_commit
+      empty = { "commits" => { "nodes" => [] }, "comments" => { "nodes" => [] } }
+      [JSON.generate("data" => { "rateLimit" => LEAF_RATE_LIMIT, "repository" => { "pullRequest" => empty } }), "", true]
+    end
+    executor = RecordingGraphqlExecutor.new([plan_response(issue_json(5, "closedByPullRequestsReferences" => connection([pr])), []), answer])
+
+    When
+    result = begin
+      Store.new(executor: executor).fetch(ref("plans#5")).root.pull_request
+    rescue Dev::Plan::Store::UnreadableError => e
+      e
+    end
+
+    Then
+    result.is_a?(Dev::Plan::Store::UnreadableError) == !words.nil?
+    words.nil? ? result.rework.nil? : result.message == words
+
+    Where
+    label       | kind       | words
+    "no count"  | :no_count  | nil
+    "no PR"     | :no_pr     | "https://github.com/d3mlabs/dev/pull/30 cannot be read"
+    "no commit" | :no_commit | "https://github.com/d3mlabs/dev/pull/30 has no commit on its head"
+  end
+
+  test "over the recorded response, the rework query costs #{REWORK_COST} point — d3mlabs/dev#1172's head is a pass's for @JPDuchesne, its one comment no count" do
+    Given "GitHub's recorded answer to the rework query on d3mlabs/dev#1172, after a plan whose PR is ❌ red"
+    meter = Dev::Plan::ReadMeter.new
+    pr = pr_json(1172, head: "ai/1162-a-dispatched-node-s-row-reads-ready-unti", rollup: "FAILURE")
+    executor = RecordingGraphqlExecutor.new([plan_response(issue_json(5, "closedByPullRequestsReferences" => connection([pr])), []), recorded(REWORK_FIXTURE)])
+
+    When
+    pull_request = Store.new(executor: executor, meter: meter).fetch(ref("plans#5")).root.pull_request
+
+    Then
+    request(executor.calls.fetch(1)) == REWORK_FIXTURE.fetch("request")
+    REWORK_FIXTURE.dig("response", "data", "rateLimit", "cost") == REWORK_COST
+    meter.budget.cost == PLAN_COST + REWORK_COST
+    pull_request.head_commit == Dev::Plan::HeadCommit.new(author: "JPDuchesne", pass: true)
+    pull_request.rework.nil?
   end
 
   # dev#1181: the PR's labels and body ride the same query; `workflows-patch`

@@ -263,16 +263,20 @@ every open plan of the org plans repo and takes no ref.
 | `blocked` | ⛔ | a blocker that is none of done, no_changes, built on a PR that can merge; each named with why |
 | `manual` | ✋ | the `manual` label (set by `split --apply` on a `manual` entry of the plan's `## Subtasks`, or by hand), nothing left to wait for |
 | `placeholder` | ⚠️ | open and unblocked, in a repo this machine has no checkout of — the executor's fact; `dev plan build` alone derives it |
+| `rework` | 🔁 | built, its PR 💥 `conflicting` or ❌ `red`, the last commit on its branch a pass of this driver's, and the passes spent on the PR under the checkout's `plan: rework:` cap (three unsaid) — a local `dev plan build` derives it and dispatches it as it does a `ready` node; a sub-plan with a `rework` node reads `rework` |
 | `ready` | 🟢 | open, unblocked, nothing dispatched |
 
 A blocker that is `built` is a base, not a wait, when its PR can merge:
 its dependent stacks on the open PR. The PR's standing is read with the
 PR — GitHub's `mergeable` and the check rollup on its head commit — and
 a PR that conflicts or whose checks failed is no base: the dependent
-reads `blocked by dev#10 (built, PR conflicting — <pr url>)`, the
-blocker stays `built` (the PR is a row under it, never a state of the
-node) and is dispatched again only when a hand asks for a rework of it
-— `x` on its row at the board, or `dev plan rework <node>` (*Driving a
+reads `blocked by dev#10 (built, PR conflicting — <pr url>)` and the
+PR is a row under the blocker, never a state of the node. The blocker
+derives 🔁 `rework` and is dispatched again by the local driver that
+builds it, under a cap per PR, while the PR is the driver's own; past
+the cap, or once a hand has committed on the branch, it stays `built`
+until a hand asks for a rework of it — `x` on its row at the board, or
+`dev plan rework <node>` (*A conflicting or red PR* under *Driving a
 plan*, below). A PR
 GitHub has not finished judging (`mergeable` unknown, checks running) is
 a wait, not a base yet; a commit with no checks at all counts as green.
@@ -894,8 +898,9 @@ it reaches stays held.`), and `hold` / `resume` set and lift it by hand.
 A `failed` label is lifted the same way — by `resume`, or by `build
 <ref>` on its own ref (`✓ cleared `failed` on dev#1207 — it may run
 again.`) — and `resume`'s last line names what it lifted (`resumed
-dev#1207 — cleared failed`, `— lifted held and cleared failed`, or
-`is neither held nor failed`).
+dev#1207 — cleared failed`, `— lifted held and cleared failed`, `— …
+and reset the rework count` when the node's open PR carried one, or
+`is neither held nor failed, and carries no rework count`).
 A node in a repo this machine has no checkout of is a `placeholder`: it
 waits, and its dependents wait on it. A `manual` node waits for a human.
 A node whose pass failed carries the `failed` label and keeps that state
@@ -913,9 +918,54 @@ from its nodes, ready again for a driver while a leaf under it is
 
 **A conflicting or red PR.** A built node whose PR reads 💥
 `conflicting` (its head does not merge into its base) or ❌ `red` (a
-check failed) is no base for its dependents, and the driver does not
-take it up on its own (plans#128's phase 0: the hand's path); a hand
-asks for the **rework**, and the driver runs it. From [the
+check failed) is no base for its dependents. A local driver takes it
+up on its own, under a rule (plans#128's phase 1, dev#1338): the node
+derives 🔁 **`rework`** — `Derivation#of_leaf`'s branch for a `built`
+node, through `ReworkRule#verdict` — when the last commit on its branch
+is a pass of this driver's (a pass commits as dev, `dev <dev@d3mlabs>`,
+with a `Requested by @<login>` trailer, and the trailer names the
+driver's requester — the login `dev plan open` read for it) and the
+passes spent on the PR are under the cap, the checkout's `plan:
+rework:` in its dev.yml (three unsaid; `ProjectPolicy`). A `rework`
+node is dispatched as a `ready` one is — `State#startable?` admits both
+— as `dev plan build-node <plan> <node> --rework`, and its row reads
+`rework 2 of 3 — PR ❌ red` until the run record takes it to ⏳. The
+count is one comment on the PR the driver writes and reads back
+(`ReworkLedger`, `ReworkCount`): posted before the first rework pass
+dispatches (`🔁 rework 1 of 3 — \`dev plan build-node --rework\` on
+this ❌ red PR (checks failed). \`dev plan resume dev#10\` resets the
+count.`), edited in place before each after it, the count in its
+marker (`<!-- dev:rework passes:2 -->`) read with the PR — the count is
+GitHub's fact, never the driver's memory, so a driver that restarts
+counts on, and two drivers on one plan read one count. The cap spent,
+the node stays `built`, its reason `rework cap spent — 3 of 3, PR still
+❌ red`, nothing dispatches, and the comment is edited once more — the
+last failure named (`🔁 rework cap spent — 3 of 3 passes, the PR still
+❌ red (checks failed). The driver starts no pass on it: \`dev plan
+resume dev#10\` resets the count, \`dev plan rework dev#10\` asks one
+more pass.`), its marker `spent` so the pass after writes it no second
+time. A commit by anyone else at the head of the branch — a hand's, the
+requester's own hand included, or another driver's pass — has taken the
+PR: the node stays `built`, its reason `taken by \`login\`` (the
+commit's GitHub login, its author's name when GitHub ties none), and
+the driver counts and writes nothing. `dev plan resume <node>` resets
+the count (the comment edited to `🔁 rework count reset by \`dev plan
+resume dev#10\` — the driver's passes on this PR start over.`, its
+marker at no passes) along with lifting the labels; its last line says
+what it did (`resumed dev#10 — cleared failed and reset the rework
+count`, `… — reset the rework count`, or `dev#10 is neither held nor
+failed, and carries no rework count`). A held or failed node, one whose
+run is in flight, a paused driver, `--dry` and a driver without the
+rule (a dispatched one — its rework passes are the ones a hand asks,
+dev#1339) derive or write none of it: a paused driver derives `rework` and
+dispatches nothing; a dispatched driver's node stays `built`. The rule
+rides the driver's record (`rework` in `driver.json` — the cap and the
+identity; null on a dispatched driver's), so the board over that record
+derives the same verdicts, and the `state` event carries the verdict
+under `rework` (below).
+
+A hand asks for one more pass regardless of the rule — a PR the cap is
+spent on, or one a hand took: the **rework** request. From [the
 board](#the-board), `x` on the node's row or on its PR row; from a
 terminal, `dev plan rework <node>`. Both are one act, `BoardActs#rework`:
 a request — an empty file, `rework/<node number>` under the driver's
@@ -954,7 +1004,10 @@ is refreshed: the stamp's `base:` and the fork-point marker move to the
 base's head the branch now sits on, as ai-flow moves them after its own
 rebases. Under a job the pass runs as the App, and what the branch
 carried under `.github/workflows/**` rides its patch (*The workflow
-patch*, above); a `--local` rework pushes as the operator.
+patch*, above); a `--local` rework pushes as the operator. Under a local
+driver a hand's request counts on the PR's comment like a derived pass
+does (`rework 4 of 3` past the cap is a fact, not a refusal); a
+dispatched driver carries no rule and counts nothing.
 
 A rework is refused, before any mark, for a branch a hand took: every
 commit dev makes on a node's branch is authored `dev <dev@d3mlabs>`
@@ -968,8 +1021,10 @@ operator, so a PR whose patch was applied is the operator's from then
 on: a rework it then needs is done by hand, or the patch is applied
 after the rework rather than before. A branch origin no longer has is
 the same refusal as `prepare_rework`'s (`origin no longer has <branch>
-— nothing to rework`). The `rework` derivation that asks for a rework
-without a hand and the cap per PR are plans#128's later phases.
+— nothing to rework`). The derivation above is the same rule read
+before any pass: a head commit that is dev's but another requester's
+pass, or a hand's, reads `taken by \`login\`` on the row, and only a
+hand's request dispatches a pass on it.
 
 **The executor.** Without a flag the build dispatches: each node's pass
 is a `workflow_dispatch` of the plan workflow stub (`dev-plan.yml`, the
@@ -1449,9 +1504,12 @@ driver the in-process executor starts — writes
 `driver.json` (the ref, the driver's pid, its command line, when it
 started, the checkout it ran from, `attended` — whether a board
 sits over it, so it idles at a lull rather than ending; a record from
-before the field reads as unattended — and `local` — whether it runs
+before the field reads as unattended — `local` — whether it runs
 its passes on this machine rather than dispatching them; a record from
-before the field reads it off its command),
+before the field reads it off its command — and `rework`, the rework
+rule a local driver derives by, its `cap` and the `identity` its passes
+commit for; null on a dispatched driver's and on a record from before
+the field),
 `stream.ndjson` (its own `--json`
 stream, every event, appended as emitted), `driver.log` (the driver's
 own stdout and stderr — the log above, as the watcher that started it
@@ -1641,7 +1699,16 @@ every other node, `pr` keeping the URL as before — and
 `rework_requested`, whether the driver's record carries a hand's
 rework request for the node (true from the ask until the pass that
 dispatches or drops it; false on every node of a driver without a
-record); `dispatch` is one run
+record), and `rework`, the rule's verdict on a built node's 💥/❌ PR —
+`outcome` (`due`: the node is `rework`; `spent`: the cap is; `taken`:
+another's commit heads the branch), `passes` spent so far, the `cap`,
+and `author` (who took it, null otherwise) — null on every other node
+and on every node of a driver without the rule (a dispatched one). The
+`pull_request` object also carries `head_commit` (`author`, the login
+or name; `pass`, whether dev committed it for that requester) and the
+count read off the PR under `rework` (`passes`, `spent`, `comment_id`,
+`comment_url`), both null on a PR that is not open and 💥/❌ — the
+facts are read for those alone; `dispatch` is one run
 started, with the dispatch `id`, the driver's own run URL when it has
 one (a driver on GitHub) and the run the executor answered (the run's
 page when dispatched, `local:<id>` under `--local`), followed by one
@@ -1701,7 +1768,10 @@ in ai-flow; labels per PR none but three ai-flow PRs with 2. So a plan
 costs 4 points (50 × 8 requests per node + the root's 9 = 409) and a
 leaf read — a blocker nothing has listed, read without the sub-issue
 page — 1, where the unsized query cost 44; a pass's `budget` event says
-what the pass spent. Two queries measure it again. The distribution,
+what the pass spent. A built node's open 💥/❌ PR costs 1 point more
+per pass — `REWORK_QUERY`, the head commit and the PR's last hundred
+comments for the rework count, sent for those PRs alone. Two queries
+measure it again. The distribution,
 per repo:
 
 ```sh
@@ -1723,18 +1793,22 @@ done
 
 And the plan query's price on a real plan, with `rateLimit { cost }` in
 its answer — `bin/record-plan-queries.rb` sends the store's own
-`PLAN_QUERY`, `LEAF_QUERY` and `SUB_ISSUES_QUERY` through `gh api
-graphql`, prints each cost, and keeps what GitHub answered, verbatim,
-as `test/fixtures/plan/{plan,leaf,sub_issues_page}.json` — the
-recorded responses the cost test pins (`--plan`, `--leaf` and
-`--overflow` name other refs; the overflow plan must exceed the
-sub-issue page). Run them when a pass's `budget` cost climbs for a plan
+`PLAN_QUERY`, `LEAF_QUERY`, `SUB_ISSUES_QUERY` and `REWORK_QUERY`
+through `gh api graphql`, prints each cost, and keeps what GitHub
+answered, verbatim, as
+`test/fixtures/plan/{plan,leaf,sub_issues_page,rework}.json` — the
+recorded responses the cost test pins (`--plan`, `--leaf`,
+`--overflow` and `--rework` name other refs; the overflow plan must
+exceed the sub-issue page, the rework ref is an issue whose PR a pass
+committed on; `--only plan,rework` records some kinds alone). Run them
+when a pass's `budget` cost climbs for a plan
 that has not grown (a connection grew past its page somewhere, and every
 pass pays the follow), when a new repo joins the org's plans (its shape
 is unmeasured), or when a plan larger than the sub-issue page is the
 rule rather than plans#50 alone. What changes: the three constants, with
 the measurement that moved them in the comment beside them, and the
-cost test — `PLAN_COST` and `LEAF_COST` in `test/dev/plan/github_store_test.rb`
+cost test — `PLAN_COST`, `LEAF_COST` and `REWORK_COST` in
+`test/dev/plan/github_store_test.rb`
 against the fixtures recorded again, since the test asserts the cost
 GitHub reported for the recorded response, never a number nobody
 measured.

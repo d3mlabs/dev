@@ -78,14 +78,41 @@ class Dev::Plan::NodeFactsTest < Minitest::Test
         "checks" => "success",
         "labels" => [],
         "patch_comment" => nil,
+        "head_commit" => nil,
+        "rework" => nil,
       },
       "author" => "JPDuchesne",
       "updated_at" => "2026-12-29T03:12:00Z",
     }
     Dev::Plan::NodeFacts.from_h(hash) == facts
+    # A block a dev before dev#1338 wrote has no rework keys: it reads back the same.
+    Dev::Plan::NodeFacts.from_h(hash.merge("pull_request" => hash.fetch("pull_request").reject { |key, _| %w[head_commit rework].include?(key) })) == facts
 
     Cleanup
     nil
+  end
+
+  # dev#1338: the rework facts a 💥/❌ PR was read with ride the block
+  # and read back — a board over pulled files derives the verdict the
+  # driver did.
+  test "a PR's head commit and rework count are written under it and read back" do
+    Given
+    pull_request = PlanPullRequests.pull_request(
+      url: "https://github.com/d3mlabs/dev/pull/1300", head: "ai/1257-local-store", checks: Dev::Plan::PullRequest::Checks::Failure,
+      head_commit: Dev::Plan::HeadCommit.new(author: "JPDuchesne", pass: true),
+      rework: Dev::Plan::ReworkCount.new(passes: 1, spent: false, comment_id: 55, comment_url: "https://github.com/d3mlabs/dev/pull/1300#issuecomment-55"),
+    )
+    leaf = Dev::Plan::Node.new(ref: ref("3"), title: "Leaf", body: Dev::Plan::Body.parse("# Leaf\n", owner_repo: "d3mlabs/dev"), pull_request: pull_request)
+    facts = Dev::Plan::NodeFacts.of(leaf, sub_issues: [], read_at: "2026-12-29T03:20:14Z")
+
+    When
+    hash = facts.to_h
+
+    Then
+    hash.dig("pull_request", "head_commit") == { "author" => "JPDuchesne", "pass" => true }
+    hash.dig("pull_request", "rework") == { "passes" => 1, "spent" => false, "comment_id" => 55, "comment_url" => "https://github.com/d3mlabs/dev/pull/1300#issuecomment-55" }
+    Dev::Plan::NodeFacts.from_h(hash) == facts
+    Dev::Plan::NodeFacts.from_h(hash).node(ref: leaf.ref, body: leaf.body).pull_request == pull_request
   end
 
   test "an open leaf without a PR writes `open`, a null reason and a null PR, and reads back" do
@@ -122,6 +149,8 @@ class Dev::Plan::NodeFactsTest < Minitest::Test
     "a closed issue, no reason" | { "state_reason" => nil }                        | "key not found"
     "a PR as a word"            | { "pull_request" => "merged" }                   | "not a mapping"
     "a checks value nothing reads" | { "pull_request" => { "url" => "u", "ref" => "d3mlabs/dev#1", "head" => "h", "title" => "t", "state" => "open", "merged" => false, "mergeable" => "mergeable", "checks" => "green", "labels" => [], "patch_comment" => nil } } | "green"
+    "a head commit as a word"   | { "pull_request" => { "url" => "u", "ref" => "d3mlabs/dev#1", "head" => "h", "title" => "t", "state" => "open", "merged" => false, "mergeable" => "mergeable", "checks" => "success", "labels" => [], "patch_comment" => nil, "head_commit" => "dev" } } | "not a mapping"
+    "a rework count as a word"  | { "pull_request" => { "url" => "u", "ref" => "d3mlabs/dev#1", "head" => "h", "title" => "t", "state" => "open", "merged" => false, "mergeable" => "mergeable", "checks" => "success", "labels" => [], "patch_comment" => nil, "rework" => 2 } } | "not a mapping"
   end
 
   test "from_h refuses a mapping with a key missing as MalformedError" do
