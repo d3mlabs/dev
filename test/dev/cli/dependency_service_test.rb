@@ -7,8 +7,10 @@ require "dev/cli/dependency_service"
 require "dev/cli/lifecycle_fault"
 require "dev/deps/brew_repository"
 require "dev/deps/brew_scheme"
+require "dev/deps/carried_workflows"
 require "dev/deps/dependency"
 require "dev/deps/install_stamp"
+require "dev/deps/local_store"
 require "dev/deps/lockfile"
 require "dev/deps/dependency_manifest_store"
 require "dev/deps/lockfile_service"
@@ -75,6 +77,15 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
       lockers: {},
       integrations: {},
       kinds: {},
+      carried_workflows:,
+    )
+  end
+
+  # A render over an empty store in the test dir: the manifest here has
+  # no carrying row.
+  def carried_workflows
+    Dev::Deps::CarriedWorkflows.new(
+      project_root: @project, store: Dev::Deps::LocalStore.new(data_root: (@dir / "store").to_s), integrations: {}, ui: RecordingUi.new,
     )
   end
 
@@ -224,6 +235,7 @@ class Dev::Cli::DependencyServiceTest < Minitest::Test
       lockers: { bundler: StaleLocker.new(["rspock.gemspec", "gems/b/b.gemspec"]) },
       integrations: {},
       kinds: {},
+      carried_workflows:,
     )
 
     Expect

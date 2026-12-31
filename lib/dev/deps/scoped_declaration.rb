@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "sorbet-runtime"
+require_relative "carry"
 require_relative "declaration"
 require_relative "dependency_target"
 require_relative "package_address"
@@ -22,13 +23,15 @@ module Dev
     # expected (the facts side of the domain), and value equality across an
     # inheritance boundary is a trap.
     #
-    # targets and materialization ride here rather than in Scope because
-    # they are per-row and do not inherit: targets union per package across
-    # the declaring rows (Resolver#declared_targets), and install
-    # instructions describe how THIS project consumes the package. They
-    # also cannot live on Declaration: the atom is shared with
-    # repository-reported manifest edges, and no upstream manifest states
-    # where you install something.
+    # targets, materialization and carries ride here rather than in Scope
+    # because they are per-row and do not inherit: targets union per
+    # package across the declaring rows (Resolver#declared_targets),
+    # install instructions describe how THIS project consumes the package,
+    # and a carry is this project's acknowledgement that it runs the
+    # package's process (a transitive declaration, minted by the walk,
+    # carries nothing). They also cannot live on Declaration: the atom is
+    # shared with repository-reported manifest edges, and no upstream
+    # manifest states where you install something.
     class ScopedDeclaration
       extend T::Sig
       include Dev::ValueEquality::Derived
@@ -54,38 +57,56 @@ module Dev
       sig { returns(T::Hash[String, T.untyped]) }
       attr_reader :materialization
 
+      # @return [Array<Carry>] what this row carries out of the package's
+      #   tree into the project's own (`carries: :workflows`); empty means
+      #   nothing — the package is consumed, its process not run here
+      sig { returns(T::Array[Carry]) }
+      attr_reader :carries
+
       # @param declaration [Declaration] the ask
       # @param scope [Scope] resolution context; defaults to the default scope
       # @param targets [Array<DependencyTarget>] the published targets to
       #   narrow to; defaults to [] (every published target)
       # @param materialization [Hash{String => Object}] install instructions;
       #   defaults to {} (tool-owned layout)
+      # @param carries [Array<Carry>] what the row carries; defaults to [] (nothing)
       sig do
         params(
           declaration: Declaration,
           scope: Scope,
           targets: T::Array[DependencyTarget],
           materialization: T::Hash[String, T.untyped],
+          carries: T::Array[Carry],
         ).void
       end
-      def initialize(declaration:, scope: Scope.new, targets: [], materialization: {})
+      def initialize(declaration:, scope: Scope.new, targets: [], materialization: {}, carries: [])
         @declaration = declaration
         @scope = scope
         @targets = T.let(targets.dup.freeze, T::Array[DependencyTarget])
         @materialization = T.let(materialization.dup.freeze, T::Hash[String, T.untyped])
+        @carries = T.let(carries.dup.freeze, T::Array[Carry])
         freeze
       end
 
       # The same row under another context: what the Resolver's walk does to
       # a need an integration's manifest exports — the ask and the per-row
-      # axes (targets, materialization) are the manifest's, the context is
-      # the path's.
+      # axes (targets, materialization, carries) are the manifest's, the
+      # context is the path's.
       #
       # @param scope [Scope] the context to resolve under
       # @return [ScopedDeclaration]
       sig { params(scope: Scope).returns(ScopedDeclaration) }
       def with_scope(scope)
-        ScopedDeclaration.new(declaration:, scope:, targets:, materialization:)
+        ScopedDeclaration.new(declaration:, scope:, targets:, materialization:, carries:)
+      end
+
+      # Whether this row carries +carry+ out of its package.
+      #
+      # @param carry [Carry]
+      # @return [Boolean]
+      sig { params(carry: Carry).returns(T::Boolean) }
+      def carries?(carry)
+        @carries.include?(carry)
       end
 
       # @return [String] the ask's package name (delegated)
@@ -145,7 +166,7 @@ module Dev
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [declaration, scope, targets, materialization]
+        [declaration, scope, targets, materialization, carries]
       end
     end
   end

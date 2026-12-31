@@ -5,6 +5,7 @@ require "sorbet-runtime"
 require "dev/ui"
 require_relative "admission"
 require_relative "brew_repository"
+require_relative "carried_workflows"
 require_relative "dependency"
 require_relative "integration"
 require_relative "integration_kind"
@@ -42,7 +43,9 @@ module Dev
     # Ruby the lock is about to pin (a fresh checkout has no .shadowenv.d
     # yet); each integration's locker solves its whole set, floating the
     # declarations given; the resolution runs; the merge; each
-    # integration's say in the lock (Integration#lock); the write.
+    # integration's say in the lock (Integration#lock); the write; last,
+    # the workflow files the manifest's carrying rows bring in, rendered
+    # beside the lock at the versions it now pins (CarriedWorkflows).
     class LockfileService
       extend T::Sig
 
@@ -132,6 +135,8 @@ module Dev
       #   lock (Integration#lock)
       # @param kinds [Hash{Symbol => IntegrationKind}] integration → what
       #   its pins are (Registry.kinds): the interpreters install first
+      # @param carried_workflows [CarriedWorkflows] renders the workflow
+      #   files the carrying rows bring in, once the lock is written
       # @param ui [Dev::Ui] what the interpreter install says its work
       #   through, and where a refresh that failed is noted
       sig do
@@ -142,16 +147,18 @@ module Dev
           lockers: T::Hash[Symbol, Locker],
           integrations: T::Hash[Symbol, Integration],
           kinds: T::Hash[Symbol, IntegrationKind],
+          carried_workflows: CarriedWorkflows,
           ui: Dev::Ui,
         ).void
       end
-      def initialize(store:, pin_service:, resolver:, lockers:, integrations:, kinds:, ui:)
+      def initialize(store:, pin_service:, resolver:, lockers:, integrations:, kinds:, carried_workflows:, ui:)
         @store = store
         @pin_service = pin_service
         @resolver = resolver
         @lockers = lockers
         @integrations = integrations
         @kinds = kinds
+        @carried_workflows = carried_workflows
         @ui = ui
       end
 
@@ -184,6 +191,10 @@ module Dev
       # @return [Outcome]
       # @raise [StandardError] a repository's failure, a locker's, an
       #   interpreter install's: the lock is not written
+      # @raise [CarriedWorkflows::CarriesNoTreeError] a carrying row whose
+      #   integration places no tree: the lock is written, nothing rendered
+      # @raise [CarriedWorkflows::NoWorkflowsCarriedError] a carrying row
+      #   whose package ships no workflows/: the lock is written
       sig { params(declarations: T::Array[ScopedDeclaration], within: T::Array[ScopedDeclaration]).returns(Outcome) }
       def lock(declarations, within:)
         previous = @store.read
@@ -197,6 +208,9 @@ module Dev
         lockfile = Lockfile.new(merged.select { |pin| asked?(pin, within) && !stale_admission?(pin, moved, today) })
         lockfile = @integrations.values.uniq.reduce(lockfile) { |lock, integration| integration.lock(lock) }
         @store.write(lockfile)
+        # Every carrying row, not only the moved ones: a copy behind the
+        # render is brought up whichever row this update moved.
+        @carried_workflows.render(within, lockfile)
         Outcome.new(lockfile:, previous:)
       end
 

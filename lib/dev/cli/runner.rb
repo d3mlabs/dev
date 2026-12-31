@@ -21,6 +21,7 @@ require "dev/cli/command_service"
 require "dev/cli/dependency_service"
 require "dev/cli/deploy_selector"
 require "dev/cli/deps_placement_check"
+require "dev/deps/carried_workflows"
 require "dev/deps/dependency_manifest_store"
 require "dev/deps/gem_target"
 require "dev/deps/install_stamp"
@@ -349,8 +350,9 @@ module Dev
       # The project's lock service over what dev's integrations contribute
       # for it (Registry): the lock on disk, the resolver over the
       # integrations' universes with the needs table — each integration's
-      # own manifest, read as a library — the lockers, and the integrations
-      # themselves.
+      # own manifest, read as a library — the lockers, the integrations
+      # themselves, and the carried workflows rendered beside the lock from
+      # the trees the same store holds.
       #
       # @param project [ProjectContext]
       # @param ui [Ui] what the lock says its work through
@@ -361,6 +363,8 @@ module Dev
         registry = Dev::Deps::Registry
         project_root = project.root
         repositories = registry.repositories(project_root:, ui:)
+        store = Dev::Deps::LocalStore.new
+        integrations = registry.integrations(project_root:, project_name: project.name, store:, ui:)
         Dev::Deps::LockfileService.new(
           store: Dev::Deps::LockfileStore.new(dir: project_root),
           pin_service: Dev::Deps::PinService.new(repositories:, schemes: registry.schemes),
@@ -370,8 +374,9 @@ module Dev
             needs: Dev::Deps::IntegrationNeeds.new.table(registry.integration_classes),
           ),
           lockers: registry.lockers(project_root:, gem_targets:),
-          integrations: registry.integrations(project_root:, project_name: project.name, store: Dev::Deps::LocalStore.new, ui:),
+          integrations:,
           kinds: registry.kinds,
+          carried_workflows: Dev::Deps::CarriedWorkflows.new(project_root:, store:, integrations:, ui:),
           ui:,
         )
       end

@@ -7,6 +7,7 @@ require_relative "../environment_image"
 require_relative "../lifecycle/platform"
 require_relative "asset_pattern"
 require_relative "build_patch_tool"
+require_relative "carry"
 require_relative "coordinate"
 require_relative "declaration"
 require_relative "dependency"
@@ -762,6 +763,11 @@ module Dev
       # depot in one tree, and SteamCMD provisions it for one platform.
       class SeveralDepotTargetsError < ManifestError; end
 
+      # A `carries:` entry that is not a Carry: a row carries `:workflows`
+      # (the package's `/workflows` files, rendered to `.github/workflows/`
+      # at `dev deps update`), nothing else.
+      class UnknownCarryError < ManifestError; end
+
       # The canonical git address: a full 40-char lowercase hex SHA.
       FULL_SHA = /\A[0-9a-f]{40}\z/
 
@@ -957,6 +963,11 @@ module Dev
       # The first argument is the declaration name. With github:/repo: it is the name and
       # the slug comes from that option; otherwise it is the "owner/repo" slug and the
       # name is its basename (e.g. gh "EpicGames/UnrealEngine" -> name "UnrealEngine").
+      #
+      # `carries: :workflows` acknowledges running the package's process:
+      # `dev deps update` renders each file of the package's `workflows/`
+      # (a target's `/workflows` files) to this repo's `.github/workflows/`
+      # at the locked version (CarriedWorkflows).
       #
       # @param name_or_slug [String, Symbol] dependency name, or "owner/repo" slug
       # @param requirement [String, nil] a requirement over the repo's version tags
@@ -1443,11 +1454,13 @@ module Dev
 
       # Create a ScopedDeclaration and store it.
       #
-      # targets: is peeled off the spec into the row's targets — which of
-      # the package's published targets the pin locks. It never reaches the
-      # declaration, which describes what the dep is, not which of its
-      # variants this project wants. What remains of the spec is the
-      # declaration's options, in the integration's vocabulary.
+      # targets: and carries: are peeled off the spec into the row's axes —
+      # which of the package's published targets the pin locks, and what
+      # of the package's tree this project carries into its own. Neither
+      # reaches the declaration, which describes what the dep is, not which
+      # of its variants this project wants nor whose process it runs. What
+      # remains of the spec is the declaration's options, in the
+      # integration's vocabulary.
       #
       # @param name [String, Symbol] dependency name
       # @param integration [Symbol] integration type
@@ -1457,7 +1470,9 @@ module Dev
       # @param revision [String, nil] addressable revision for the Declaration
       # @param materialization [Hash{String => Object}] install instructions
       # @return [void]
+      # @raise [EmptyNameError] if the name is empty
       # @raise [TargetNotOfDependencyError] if a targets: entry is not the dependency's
+      # @raise [UnknownCarryError] if a carries: entry is not something a row can carry
       sig do
         params(
           name: T.any(String, Symbol),
@@ -1475,6 +1490,7 @@ module Dev
         raise EmptyNameError, "dependency name cannot be empty" if name_str.empty?
 
         targets = parse_targets(integration.to_s, name_str, spec.delete(:targets)).uniq
+        carries = parse_carries(integration.to_s, name_str, spec.delete(:carries)).uniq
         spec = expand_github(name_str, spec) if spec.key?(:github)
         options = stringify_keys(spec)
 
@@ -1483,7 +1499,28 @@ module Dev
           scope: Scope.new(group: @group, environment: @environment),
           targets:,
           materialization: materialization,
+          carries:,
         )
+      end
+
+      # What a row's `carries:` names, each a Carry: a lone symbol is a
+      # one-element list, nothing is none (the package is consumed, its
+      # process not run here).
+      #
+      # @param verb [String] the DSL verb, for the message
+      # @param name [String] the dependency name the carries are of
+      # @param carries [Array<String, Symbol>, String, Symbol, nil] the argument as written
+      # @return [Array<Carry>]
+      # @raise [UnknownCarryError] if a name is not something a row can carry
+      sig { params(verb: String, name: String, carries: T.untyped).returns(T::Array[Carry]) }
+      def parse_carries(verb, name, carries)
+        Array(carries).map do |written|
+          Carry.deserialize(written.to_s)
+        rescue KeyError
+          raise UnknownCarryError,
+            "#{verb} #{name.inspect}: carries: names #{written.to_s.inspect}, which a row cannot carry — " \
+              "a row carries #{Carry.values.map { |carry| ":#{carry.serialize}" }.join(", ")}"
+        end
       end
 
       # Expand github: shorthand to a full repo: URL.

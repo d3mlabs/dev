@@ -6,6 +6,8 @@ require "dev/deps/package_id"
 require "dev/deps/brew_repository"
 require "dev/deps/brew_scheme"
 require "dev/deps/admission"
+require "dev/deps/carried_workflows"
+require "dev/deps/carry"
 require "dev/deps/declaration"
 require "dev/deps/declarations"
 require "dev/deps/edge"
@@ -13,12 +15,14 @@ require "dev/deps/package"
 require "dev/deps/package_version"
 require "dev/deps/dependency"
 require "dev/deps/integration"
+require "dev/deps/local_store"
 require "dev/deps/locker"
 require "dev/deps/lockfile"
 require "dev/deps/lockfile_service"
 require "dev/deps/lockfile_store"
 require "dev/deps/pin_service"
 require "dev/deps/registry"
+require "pathname"
 require "dev/deps/repository"
 require "dev/deps/requirement"
 require "dev/deps/resolver"
@@ -73,7 +77,7 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
     FileUtils.rm_rf(@dir)
   end
 
-  def service(lockers: {}, integrations: {})
+  def service(lockers: {}, integrations: {}, carried_workflows: self.carried_workflows)
     Dev::Deps::LockfileService.new(
       store: @store,
       pin_service: Dev::Deps::PinService.new(repositories: { brew: Dev::Deps::BrewRepository.new, xcode: Dev::Deps::Repository.new }, schemes: { brew: Dev::Deps::BrewScheme.new }),
@@ -81,7 +85,16 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
       lockers:,
       integrations:,
       kinds: Dev::Deps::Registry.kinds,
+      carried_workflows:,
       ui: @ui,
+    )
+  end
+
+  # A render over an empty store in the test dir: nothing to render for a
+  # manifest without a carrying row.
+  def carried_workflows
+    Dev::Deps::CarriedWorkflows.new(
+      project_root: Pathname(@dir), store: Dev::Deps::LocalStore.new(data_root: File.join(@dir, "store")), integrations: {}, ui: @ui,
     )
   end
 
@@ -152,6 +165,24 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
     Then "the warning is noted, and the lock is written"
     @ui.rows == [[:note, "warning: brew update failed (offline) — resolving against the index as it is", 0]]
     outcome.lockfile.pins.map(&:name) == ["cmake"]
+  end
+
+  test "lock renders the carried workflows of the whole manifest against the lock written, after the write (dev#1318)" do
+    Given "a lock of two pins, a resolution of the one named, and a render that reads the lock on disk when asked"
+    @store.write(Dev::Deps::Lockfile.new([brew("cmake", "4.4.4"), brew("jq", "1.7")]))
+    manifest = [declared("cmake"), declared("jq")]
+    @resolver.stubs(:resolve).with([declared("jq")]).returns([brew("jq", "1.8")])
+    carried = typed_mock(Dev::Deps::CarriedWorkflows)
+    written = nil
+    carried.expects(:render).with { |rows, lockfile| written = [rows, lockfile, versions] }
+
+    When "locking the one"
+    service(carried_workflows: carried).lock([declared("jq")], within: manifest)
+
+    Then "the render saw every row of the manifest and the lock as written, the file already holding it"
+    written[0] == manifest
+    written[1].pins.map { |pin| [pin.name, pin.version] } == [["cmake", "4.4.4"], ["jq", "1.8"]]
+    written[2] == { "cmake" => "4.4.4", "jq" => "1.8" }
   end
 
   test "lock <name> moves the named pin and keeps every other pin the manifest asks for verbatim, whatever its channel" do
@@ -259,7 +290,8 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
     schemes = { gh: ExactOrAnyScheme.new, brew: Dev::Deps::BrewScheme.new }
     resolver = Dev::Deps::Resolver.new(repositories:, schemes:)
     service = Dev::Deps::LockfileService.new(
-      store: @store, pin_service: Dev::Deps::PinService.new(repositories:, schemes:), resolver:, lockers: {}, integrations: {}, kinds: {}, ui: @ui,
+      store: @store, pin_service: Dev::Deps::PinService.new(repositories:, schemes:), resolver:, lockers: {}, integrations: {}, kinds: {},
+      carried_workflows:, ui: @ui,
     )
     row = Dev::Deps::ScopedDeclaration.new(
       declaration: Dev::Deps::Declaration.new(name: "ai-flow", integration: :gh, requirement: Dev::Deps::Requirement::Exact.new(version: "v1.1.2")),
@@ -500,6 +532,7 @@ class Dev::Deps::LockfileServiceTest < Minitest::Test
     never_locked = Dev::Deps::LockfileService.new(
       ui: RecordingUi.new, store: Dev::Deps::LockfileStore.new(dir: Dir.mktmpdir("never-locked-", @dir)),
       pin_service: Dev::Deps::PinService.new(repositories: {}, schemes: {}), resolver: @resolver, lockers: {}, integrations: {}, kinds: {},
+      carried_workflows:,
     )
 
     Expect

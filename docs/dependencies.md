@@ -119,7 +119,7 @@ takes none or that version.
 | `gem "name" [, "req"]` | A gem. The requirement is written into the generated `Gemfile` as the comparators it means (`"^1.17"` → `">= 1.17.0", "< 2.0.0"`); dev generates `Gemfile.lock`. A group becomes a bundler group. Other keywords (`require:`, `git:`) are gem options. | `bundle install` |
 | `brew "name" [, "req"] [, version:]` | A formula, chosen among the versions brew publishes for it and its `name@N` siblings. `brew "llvm", "~18"`, `brew "llvm", version: "18"` and `brew "llvm@18"` are the same declaration. `cask: true` declares a cask by its whole name (`brew "temurin@21", cask: true`), which takes no requirement. | `brew install` at the locked version |
 | `tap "owner/repo" [, url:]` | A tap formulae may come from. | `brew tap` |
-| `gh "name" [, "req"], github: "owner/repo", tag: \| sha: [, assets:]` | A GitHub release by `tag:` (the tag as spelled), by a requirement over the repo's version tags (`"^3.11"`, a leading `v` read past), or a commit by full 40-hex `sha:`. One of the three is required; a gh pin never floats to the latest release. A requirement resolves among the repo's **deployed** releases where it keeps series heads — a release at or before the version its series tag `v<major>` points at, what `dev deploy gh` moves and an adopter's `@v1` resolves — and to the greatest satisfying tag where it keeps none; `tag:` names a release, deployed or not ([Series heads](#series-heads)). The row is one of two shapes. With `assets:`, the upstream's published archives, selected by glob — a zip, a `.tar.gz`, or a `.tar.zst` (whole or split); for a release that ships one archive per platform, the glob names the installing host with `{os}` and `{arch}` (dev's spelling: `darwin`/`linux`/`windows`, `x86_64`/`arm64`) and `os:`/`arch:` map dev's spelling to the upstream's (`assets: "DepotDownloader-{os}-{arch}.zip", os: { darwin: "macos" }, arch: { x86_64: "x64" }`) — each host installs its own asset into a tree keyed by its platform, while the lock records every asset of the tag. Without `assets:`, the source tree at the tag or commit, published as-is ([Materialization leaves the manifest](#materialization-leaves-the-manifest)); a `sha:` pin has no release, so it is always a source tree. A tree carrying its own `dependencies.rb` and `deps.lock` is installed self-contained ([below](#self-contained-trees)). | download into the store |
+| `gh "name" [, "req"], github: "owner/repo", tag: \| sha: [, assets:]` | A GitHub release by `tag:` (the tag as spelled), by a requirement over the repo's version tags (`"^3.11"`, a leading `v` read past), or a commit by full 40-hex `sha:`. One of the three is required; a gh pin never floats to the latest release. A requirement resolves among the repo's **deployed** releases where it keeps series heads — a release at or before the version its series tag `v<major>` points at, what `dev deploy gh` moves and an adopter's `@v1` resolves — and to the greatest satisfying tag where it keeps none; `tag:` names a release, deployed or not ([Series heads](#series-heads)). The row is one of two shapes. With `assets:`, the upstream's published archives, selected by glob — a zip, a `.tar.gz`, or a `.tar.zst` (whole or split); for a release that ships one archive per platform, the glob names the installing host with `{os}` and `{arch}` (dev's spelling: `darwin`/`linux`/`windows`, `x86_64`/`arm64`) and `os:`/`arch:` map dev's spelling to the upstream's (`assets: "DepotDownloader-{os}-{arch}.zip", os: { darwin: "macos" }, arch: { x86_64: "x64" }`) — each host installs its own asset into a tree keyed by its platform, while the lock records every asset of the tag. Without `assets:`, the source tree at the tag or commit, published as-is ([Materialization leaves the manifest](#materialization-leaves-the-manifest)); a `sha:` pin has no release, so it is always a source tree. A tree carrying its own `dependencies.rb` and `deps.lock` is installed self-contained ([below](#self-contained-trees)). `carries: :workflows` renders the tree's `workflows/` into the repo's `.github/workflows/` at `dev deps update` ([Carried workflows](#carried-workflows)). | download into the store |
 | `cmake "name" [, "req"], github:/url:, tag:/branch:/commit: [, cmake_targets:, cmake_namespace:]` | A CMake source dependency, linked at `build/_deps/<name>-src`. `tag:` and `branch:` name a ref; a requirement ranges over the repo's version tags; `commit:` is a full 40-hex SHA. `cmake_targets:` and `cmake_namespace:` shape the generated `deps.targets.cmake`. | checkout into the store |
 | `luarocks "name" [, "req"]` | A rock. Transitive deps resolved by luarocks at install. | `luarocks install` |
 | `pip "name" [, "req"]` | A package in the project venv, chosen among the releases pip can install (yanked and file-less releases are not candidates); `~2.0.3` reads as pip's `~=2.0.3`, and a pre-release is picked only where the requirement names one (`">=0.22"` never locks `0.27.0rc1`; `">=0.27.0rc1"` does). Transitive deps resolved by pip at install. Needs `python`. | `pip install` |
@@ -156,7 +156,7 @@ hook.
 
 ### Scoping a declaration
 
-Four independent axes:
+Five independent axes:
 
 | Axis | Values | Meaning |
 |---|---|---|
@@ -164,6 +164,7 @@ Four independent axes:
 | `env` | `:ci`, `:dev` | The execution context. `env :ci do … end` inside a group. Detected from the `CI` variable. |
 | environment | `host :darwin do … end`, `host :linux do … end`, `image "name", from: do … end` | Where the dependency is installed. A row inside a block is installed in that environment: on a host of that OS, or in the image's containers and the hosts provisioned from it. A row outside every block is installed everywhere. Every row is locked, whatever environment runs `dev deps update`. |
 | `targets` | target names (`["SML-server-linux64"]`) | Which of the dependency's published variants the pin locks. Per declaration; unspecified is every one ([Dependency targets](#dependency-targets)). |
+| `carries` | `:workflows` | What of the package's tree this repo carries into its own: its workflow callers, rendered to `.github/workflows/` by `dev deps update`. Per declaration; unspecified is nothing ([Carried workflows](#carried-workflows)). |
 
 An environment block holds rows and groups alike; `group` and `env` nest
 inside it, and blocks do not nest in one another. The same dependency
@@ -224,6 +225,50 @@ row ([Directives](#directives)).
 `targets:` is the one way to name a variant: ficsit.app's own spellings
 (`LinuxServer`, `Windows`) are the integration's, read nowhere in a
 manifest. Nothing defaults a ficsit target: a bare row is every one.
+
+### Carried workflows
+
+A package that runs a process in its adopters — ai-flow's issue
+commands, dev's plan and fleet jobs — ships the process's GitHub
+workflow callers in its tree, under `workflows/` (a target's `/workflows`
+files entry, [dev-yml.md](dev-yml.md#archive)). An adopter that runs the
+process says so on the row that brings the package:
+
+```ruby
+group :build do
+  gh "d3mlabs/ai-flow", "^1", assets: "ai-flow-*.zip", carries: :workflows
+end
+```
+
+`dev deps update` then renders each file of the package's `workflows/` to
+`.github/workflows/<file>`, at the version the lock pins, under a first
+line naming the package, the version and the command that refreshes it:
+
+```yaml
+# carried from ai-flow 1.2.15 — do not hand-edit; run `dev deps update` to refresh
+```
+
+and prints each render: a missing copy is created, a copy behind the
+render (another version, an edited body) is brought to it for review and
+commit, a current one is left. The render is a copy of the package's
+template: a fact of the repo is never edited into it — a workflow reads
+the repo's facts as inputs or `vars.*`. A copy at the path without the
+marker line is the repo's own: `dev deps update` leaves it alone and
+reports it as such. Human review and merge stay the gate: the write lands
+in the working tree, the diff is the repo's to commit.
+
+The template is the package's tree in the store at the locked version,
+so a `dev deps update` that locks a carrying row the store has not
+installed yet installs it first, as it installs the interpreters.
+
+The carry is the direct row's. A row without `carries:` renders nothing,
+whatever its package ships; a dependency reached through another
+package's manifest renders nothing: an adopter acknowledges the process
+it runs. `carries:` names `:workflows` alone — anything else is refused
+at load. A carrying row whose package ships no `workflows/` at the
+locked version is refused when the lock is written, naming the target's
+files entry; a carrying row whose integration places no tree in the store
+(a `brew` formula, a `gem`) is refused the same way.
 
 ### Groups
 
