@@ -77,7 +77,12 @@ module Dev
     # refused, is the footer until the next key — the act's result
     # rendered, a refused write that footer line and no row changed,
     # never a crash. `f` touches the wake alone: the driver passes again
-    # and the files follow. Everything else is the record's.
+    # and the files follow. `x` asks the driver that builds the focused
+    # node — its row or its PR row — for a rework of its 💥/❌ PR
+    # (dev#1335): `BoardActs#rework` into that driver's record, the
+    # act's word the footer, no row changed by the key — the row reads
+    # ⏳ from the run record once the driver dispatches, and the PR's
+    # standing from GitHub after. Everything else is the record's.
     class BoardPresenter
       extend T::Sig
 
@@ -98,7 +103,7 @@ module Dev
 
       # @param view [BoardView] what shows the frames and answers the keys
       # @param record [BuildRecord] the driver watched
-      # @param acts [BoardActs] what `h`, `r`, `p` and `b` act through
+      # @param acts [BoardActs] what `h`, `r`, `p`, `b` and `x` act through
       # @param records [BuildRecords] where every node's latest run is read: the machine's run records
       # @param drivers [Class] what `q` stops the driver through, by its pid
       # @param plans_dir [Pathname] the pulled plan files the model derives from: the driver's, unless told
@@ -372,6 +377,7 @@ module Dev
         when Key::Pause then pause
         when Key::Build then build
         when Key::Refresh then refresh
+        when Key::Rework then rework(entry)
         else @board = @board.press(key, @model)
         end
       end
@@ -533,6 +539,33 @@ module Dev
         @record.wake
       rescue SystemCallError => e
         @notice = "the driver of #{@record.driver.ref.relative_to(from)} could not be woken — #{e.message}"
+      end
+
+      # `x`: a rework of the focused node — the node's own row or its PR
+      # row — asked of the driver that builds it (dev#1335): the act
+      # writes the request into that driver's record, a sub-plan's node
+      # into its sub-plan driver's, and its word is the footer — the
+      # `Acted` line, or why it refused (no open PR, a PR that is a base,
+      # a plan's row, a pass in flight, a store that would not answer).
+      # No row changes here: the row follows at the driver's next pass.
+      # A driver that ended has no next pass, so nothing is written into
+      # its record and the footer says what starts one.
+      #
+      # @param entry [Board::Entry, nil] the focused row
+      # @return [void]
+      sig { params(entry: T.nilable(Board::Entry)).void }
+      def rework(entry)
+        return if entry.nil?
+
+        record = record_of(entry.row)
+        status = record.status
+        unless status == BuildRecord::Status::Running
+          plan = record.driver.ref.relative_to(from)
+          @notice = "no driver of #{plan} is running — build #{record.id} is #{status.serialize}; `dev plan open #{plan} --local` starts one"
+          return
+        end
+
+        @notice = @acts.rework(entry.row.ref, record: record).line(from: from)
       end
 
       # A flag act's word for the footer: the refusal, when it was one —

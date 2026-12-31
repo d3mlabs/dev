@@ -45,6 +45,7 @@ module Dev
       PAUSE_KEY = "p pause"
       BUILD_KEY = "b build"
       REFRESH_KEY = "f refresh"
+      REWORK_KEY = "x rework"
       OPEN_KEY = "o open link"
       QUIT_KEY = "q detach"
       BACK_KEY = "esc back"
@@ -352,9 +353,10 @@ module Dev
       # The board's keys line: what every row answers — move, Enter (the
       # details of a leaf, the fold of a sub-plan, the page of a PR row),
       # the folds, the link, detach — with the acts that apply: `h` on a
-      # node row that is not held, `r` on a held or failed one, `p` while
-      # a running driver drives and `b` while it is paused (dev#1226),
-      # `f` while it runs (dev#1281).
+      # node row that is not held, `r` on a held or failed one, `x` on a
+      # node whose PR is 💥 or ❌ and on that PR row while the driver
+      # runs (dev#1335), `p` while a running driver drives and `b` while
+      # it is paused (dev#1226), `f` while it runs (dev#1281).
       #
       # @param entry [Board::Entry, nil] the focused row
       # @param status [BuildRecord::Status]
@@ -362,7 +364,8 @@ module Dev
       # @return [String]
       sig { params(entry: T.nilable(Board::Entry), status: BuildRecord::Status, paused: T::Boolean).returns(String) }
       def board_keys(entry, status, paused)
-        [MOVE_KEYS, enter_key(entry), FOLD_KEYS, mark_key(entry), *driver_keys(status, paused), OPEN_KEY, QUIT_KEY].compact.join(KEY_SEPARATOR)
+        [MOVE_KEYS, enter_key(entry), FOLD_KEYS, mark_key(entry), rework_key(entry, status), *driver_keys(status, paused), OPEN_KEY, QUIT_KEY]
+          .compact.join(KEY_SEPARATOR)
       end
 
       # @param entry [Board::Entry, nil] the focused row
@@ -382,6 +385,19 @@ module Dev
         return nil if entry.nil? || entry.pull_request?
 
         [State::Held, State::Failed].include?(entry.row.state) ? RESUME_KEY : HOLD_KEY
+      end
+
+      # @param entry [Board::Entry, nil] the focused row
+      # @param status [BuildRecord::Status]
+      # @return [String, nil] `x` on a node whose open PR is 💥 conflicting or ❌ red — its own row or
+      #   its PR row — while the driver runs: a rework is asked of the driver's next pass, and a
+      #   driver that ended has none
+      sig { params(entry: T.nilable(Board::Entry), status: BuildRecord::Status).returns(T.nilable(String)) }
+      def rework_key(entry, status)
+        return nil unless status == BuildRecord::Status::Running
+
+        standing = entry&.row&.pull_request&.standing
+        REWORK_KEY if standing&.reworkable?
       end
 
       # @param status [BuildRecord::Status]

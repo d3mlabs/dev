@@ -168,23 +168,25 @@ module BoardStreamFixtures
   # parent's stream names, its node's log written. Each record holds the
   # runs its stream speaks of — the parent's demo#10 pass over and its
   # sub-plan's driver under way, the child's demo#22 pass under way — as
-  # the driver that dispatched them writes them (dev#1179). The parent's
-  # driver is a stand-in process unless the test names one; its checkout
-  # is `dir`, so its pulled files are `dir/.cursor/plans/`.
+  # the driver that dispatched them writes them (dev#1179). Both drivers
+  # are local ones, as their commands say — a rework is asked of a local
+  # driver alone (dev#1334). The parent's driver is a stand-in process
+  # unless the test names one; its checkout is `dir`, so its pulled files
+  # are `dir/.cursor/plans/`.
   #
   # @param reach [Boolean] whether the parent's build is a `--reach` one
   # @return [Array(Dev::Plan::BuildRecords, Dev::Plan::BuildRecord)] the records, and the parent's
   def records_of(dir, parent: parent_stream, child: child_stream, pid: stand_in_driver, reach: true)
     records = Dev::Plan::BuildRecords.new(root: Pathname(dir) / "builds")
     facts = Dev::Plan::BuildRecord::Driver.new(
-      ref: ref("plans#1"), pid: pid, command: "dev plan build #{PLANS}#1 --local", started_at: Time.now, checkout: Pathname(dir), reach: reach,
+      ref: ref("plans#1"), pid: pid, command: "dev plan build #{PLANS}#1 --local", started_at: Time.now, checkout: Pathname(dir), reach: reach, local: true,
     )
     record = records.create(id: PARENT_ID, driver: facts)
     parent.each { |event| record.stream_path.open("a") { |stream| stream.write("#{JSON.generate(event)}\n") } }
     record.write_run(run_record("demo#10", id: "20261223T100000Z-0010", status: Dev::Plan::Run::Status::Completed, outcome: Dev::Plan::Run::Outcome::Success))
     if child
       sub = records.create(id: CHILD_ID, driver: Dev::Plan::BuildRecord::Driver.new(
-        ref: ref("plans#2"), pid: Process.pid, command: "dev plan build #{PLANS}#2 --local", started_at: Time.now, checkout: Pathname(dir),
+        ref: ref("plans#2"), pid: Process.pid, command: "dev plan build #{PLANS}#2 --local", started_at: Time.now, checkout: Pathname(dir), local: true,
       ))
       child.each { |event| sub.stream_path.open("a") { |stream| stream.write("#{JSON.generate(event)}\n") } }
       sub.log_path(22).write("second pass begins\nstill going\n")

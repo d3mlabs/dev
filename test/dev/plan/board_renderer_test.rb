@@ -518,10 +518,12 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     when nil then []
     when "sub-plan" then [state("plans#2", "running", plan: "plans#1", sub_plan: true, nodes: 2)]
     when "pr" then [state("demo#10", "built", plan: "plans#1", pull_request: pull_request(110, title: "PR"))]
+    when "red", "red pr" then [state("demo#10", "built", plan: "plans#1", pull_request: pull_request(110, title: "PR", checks: "failure", standing: "red", glyph: "❌"))]
+    when "conflicting" then [state("demo#10", "built", plan: "plans#1", pull_request: pull_request(110, title: "PR", mergeable: "conflicting", standing: "conflicting", glyph: "💥"))]
     else [state("demo#10", row, plan: "plans#1")]
     end
     tree = stream_facts(parent: stream, child: [])
-    focused = row == "pr" ? Dev::Plan::Board.new.press(Key::Down, model_of(tree)) : Dev::Plan::Board.new
+    focused = row&.end_with?("pr") ? Dev::Plan::Board.new.press(Key::Down, model_of(tree)) : Dev::Plan::Board.new
 
     Expect
     lines(tree, focused, status: status, paused: paused).fetch(-1) == keys
@@ -536,6 +538,10 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     "nor for an abandoned one"              | "ready"    | Status::Abandoned | false  | "↑↓ move · ⏎ details · ← → fold · h hold · o open link · q detach"
     "Enter folds a sub-plan; h holds it"    | "sub-plan" | Status::Running   | false  | "↑↓ move · ⏎ fold · ← → fold · h hold · p pause · f refresh · o open link · q detach"
     "a PR row: Enter opens, no mark"        | "pr"       | Status::Running   | false  | PULL_REQUEST_KEYS
+    "x on a node whose PR is ❌ (dev#1335)"  | "red"      | Status::Running   | false  | "↑↓ move · ⏎ details · ← → fold · h hold · x rework · p pause · f refresh · o open link · q detach"
+    "x on a node whose PR is 💥"             | "conflicting" | Status::Running | false | "↑↓ move · ⏎ details · ← → fold · h hold · x rework · p pause · f refresh · o open link · q detach"
+    "x on the ❌ PR's row"                   | "red pr"   | Status::Running   | false  | "↑↓ move · ⏎ open · ← → fold · x rework · p pause · f refresh · o open link · q detach"
+    "no x once the driver ended"            | "red"      | Status::Finished  | false  | "↑↓ move · ⏎ details · ← → fold · h hold · o open link · q detach"
     "no rows yet"                           | nil        | Status::Running   | false  | "↑↓ move · ⏎ details · ← → fold · p pause · f refresh · o open link · q detach"
   end
 
