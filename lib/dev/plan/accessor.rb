@@ -1357,11 +1357,8 @@ module Dev
             dry: dry, driver_run: driver.run_url, paused: -> { written.paused? }, attended: attended, meter: @meter,
             refresh: pass_refresh(dry), sleeper: @sleeper, wake: -> { written.woken_at },
             rework_requested: ->(node) { written.rework_requested?(node) }, clear_rework: ->(node) { written.clear_rework(node) },
-<<<<<<< HEAD
             rework_rule: rework_rule, rework_ledger: rework_rule && ReworkLedger.new(issues: @issues),
-=======
             tick_lock: tick_lock(@ui),
->>>>>>> aa42abb4 (dev plan build-node: Executor#dispatch lists the node's runs by dispatch name and answers one in flight before starting another; a per-plan tick lock beside the node locks; concurrency plan-tick-<n> in the stub)
           )
           note_departures(orchestrator, issue, @ui) if reach
           orchestrator.run(issue, watch: !dry)
