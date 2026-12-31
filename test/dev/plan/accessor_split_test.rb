@@ -930,6 +930,25 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "an overlong title is not a refusal: the agent runs once, the draft carries the cut title, and the note says so" do
+    Given
+    dir = Dir.mktmpdir("split-acc-")
+    ui = RecordingUi.new
+    agent = SplitScriptedAgent.new(two_node_proposal(second: { "title" => "Dependent: #{"x" * 250}" }))
+    accessor, _issues, plans_dir = build_env(dir, agent, ui: ui)
+
+    When
+    accessor.split("1", err: StringIO.new)
+
+    Then
+    agent.calls.size == 1
+    draft(plans_dir, "dependent").read.include?("# Dependent\n")
+    notes(ui).any? { |note| note.start_with?("node 1's title was 261 characters — cut to 9 at a clause") }
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "a proposed node that reads as editing a plan body is refused" do
     Given
     dir = Dir.mktmpdir("split-acc-")

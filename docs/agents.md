@@ -479,7 +479,12 @@ the field, and the repair round carries the refusal back. A plan's
 section is linked by its URL and anchor
 (`https://github.com/<owner>/<repo>/issues/<n>#key-decisions`); a bare
 `#anchor` in a proposed field, which on the node's own page points at
-nothing, is made the plan's when the draft is rendered. A kept node's
+nothing, is made the plan's when the draft is rendered. A title past
+GitHub's 256 characters is cut, not refused — at its last clause (`—`,
+`:`, `;`) when that leaves more than half, else at its last word — and
+the full title opens the node's goal; the stage says so. A repair round
+is the agent's pass over again, so nothing dev can fix itself spends
+one. A kept node's
 body is the author's and neither rule rewrites it.
 
 The model of the proposal pass is `--model`, else the checkout's

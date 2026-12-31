@@ -30,8 +30,12 @@ module Dev
       # rendered from.
       class MalformedError < RuntimeError; end
 
-      # GitHub's issue title limit.
+      # GitHub's issue title limit. A title past it is cut, never refused:
+      # the round is the agent's five minutes, and the cut is dev's to make.
       TITLE_LIMIT = 256
+      # Where an overlong title is cut by preference: the last clause
+      # boundary at or before the limit, when it leaves more than half.
+      CLAUSE_BOUNDARIES = T.let([" — ", ": ", "; "].freeze, T::Array[String])
       OWNER_REPO = %r{\A[\w.-]+/[\w.-]+\z}
       # A slug as the section writes it: lowercase letters, digits and
       # hyphens, a letter first — never a number, which would read as a ref.
@@ -105,14 +109,23 @@ module Dev
       sig { returns(T::Array[String]) }
       attr_reader :target_repos
 
+      # @return [Array<String>] what the parser adjusted rather than refused,
+      #   for the operator: a title cut to the limit
+      sig { returns(T::Array[String]) }
+      attr_reader :notes
+
       # @param entries [Array<Entry>]
       # @param amends [Array<Amendment>]
       # @param target_repos [Array<String>]
-      sig { params(entries: T::Array[Entry], amends: T::Array[Amendment], target_repos: T::Array[String]).void }
-      def initialize(entries:, amends:, target_repos: [])
+      # @param notes [Array<String>]
+      sig do
+        params(entries: T::Array[Entry], amends: T::Array[Amendment], target_repos: T::Array[String], notes: T::Array[String]).void
+      end
+      def initialize(entries:, amends:, target_repos: [], notes: [])
         @entries = entries
         @amends = amends
         @target_repos = target_repos
+        @notes = notes
       end
 
       class << self
@@ -131,14 +144,15 @@ module Dev
           nodes = data["nodes"]
           raise MalformedError, "the proposal lists no nodes (\"nodes\" must be a non-empty array)" unless nodes.is_a?(Array) && !nodes.empty?
 
-          entries = nodes.each_with_index.map { |node, index| entry(node, index, nodes.size, default_repo, default_org) }
+          notes = T.let([], T::Array[String])
+          entries = nodes.each_with_index.map { |node, index| entry(node, index, nodes.size, default_repo, default_org, notes) }
           slugs = entries.map(&:slug)
           duplicate = slugs.find { |slug| slugs.count(slug) > 1 }
           raise MalformedError, "two nodes share the slug #{duplicate.inspect} — slugs are the reconciliation key" if duplicate
 
           new(
             entries: entries, amends: amendments(data["amends"], default_repo, default_org),
-            target_repos: target_repos(data["target_repos"]),
+            target_repos: target_repos(data["target_repos"]), notes: notes,
           )
         end
 
@@ -163,18 +177,26 @@ module Dev
         # @param node [Object] one element of `nodes`
         # @param index [Integer] its position
         # @param count [Integer] how many nodes there are
+        # @param notes [Array<String>] where a cut title is recorded
         # @return [Entry]
         # @raise [MalformedError]
         sig do
-          params(node: T.untyped, index: Integer, count: Integer, default_repo: String, default_org: T.nilable(String))
-            .returns(Entry)
+          params(
+            node: T.untyped, index: Integer, count: Integer, default_repo: String, default_org: T.nilable(String), notes: T::Array[String],
+          ).returns(Entry)
         end
-        def entry(node, index, count, default_repo, default_org)
+        def entry(node, index, count, default_repo, default_org, notes)
           raise MalformedError, "node #{index} is not an object" unless node.is_a?(Hash)
 
           where = "node #{index}"
-          title = text(node, "title", where)
-          raise MalformedError, "#{where}'s title is longer than #{TITLE_LIMIT} characters" if title.size > TITLE_LIMIT
+          full_title = text(node, "title", where)
+          title = fit_title(full_title)
+          goal = text(node, "goal", where)
+          if title != full_title
+            notes << "#{where}'s title was #{full_title.size} characters — cut to #{title.size} at a #{title.size == TITLE_LIMIT ? "word" : "clause"}; " \
+              "the full title opens its goal"
+            goal = "#{full_title}\n\n#{goal}"
+          end
 
           where = "node #{index} (#{title.inspect})"
           Entry.new(
@@ -183,7 +205,7 @@ module Dev
             repo: repo(node["repo"], default_repo, where),
             manual: node["manual"] == true,
             model: optional_text(node, "model", where),
-            goal: text(node, "goal", where),
+            goal: goal,
             success_criteria: texts(node, "success_criteria", where),
             in_text: text(node, "in", where),
             out_text: text(node, "out", where),
@@ -192,6 +214,22 @@ module Dev
             consumes: consumptions(node["consumes"], index, count, where, default_repo, default_org),
             design: optional_text(node, "design", where),
           )
+        end
+
+        # A title within the limit: as written; past it, cut at the last
+        # clause boundary at or before the limit when that leaves more than
+        # half, else at the last word, trailing punctuation dropped.
+        #
+        # @param title [String]
+        # @return [String]
+        sig { params(title: String).returns(String) }
+        def fit_title(title)
+          return title if title.size <= TITLE_LIMIT
+
+          head = T.must(title[0, TITLE_LIMIT + 1])
+          clause = CLAUSE_BOUNDARIES.filter_map { |boundary| head.rindex(boundary) }.max
+          cut = clause && clause > TITLE_LIMIT / 2 ? clause : (head.rindex(" ") || TITLE_LIMIT)
+          T.must(head[0, cut]).rstrip.sub(/[[:punct:]\s]+\z/, "")
         end
 
         # @param value [Object] the node's "slug", if any

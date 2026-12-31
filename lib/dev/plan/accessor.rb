@@ -2247,7 +2247,9 @@ module Dev
         2.times do
           prompt = SplitPrompt.new(plan: plan, repos: repos, champion: champion, slugs: slugs, repair: repair).render
           output = @ui.spin("Proposing the decomposition#{" again" if repair} with the agent") { run_split_agent(prompt, model:, err:) }
-          return SplitProposal.parse(output, default_repo: root.ref.owner_repo, default_org: @settings.default_org)
+          proposal = SplitProposal.parse(output, default_repo: root.ref.owner_repo, default_org: @settings.default_org)
+          proposal.notes.each { |note| @ui.note(note) }
+          return proposal
         rescue SplitProposal::MalformedError => e
           @ui.note("the proposal was refused: #{e.message}")
           repair = e.message

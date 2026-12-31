@@ -57,6 +57,40 @@ class Dev::Plan::SplitProposalTest < Minitest::Test
     proposal.target_repos == ["d3mlabs/demo", "d3mlabs/fleet"]
   end
 
+  test "an overlong title is cut to the limit at its last clause, the full title opens the goal, and the proposal notes it" do
+    Given "a 300-character title with a colon and a dash in it"
+    head = "The publisher: #{"a" * 120} — #{"b" * 110}"
+    title = "#{head}; #{"c" * 60}"
+    title.size == 300
+
+    When
+    proposal = Dev::Plan::SplitProposal.parse(self.class.json([self.class.node("title" => title)]), default_repo: REPO)
+
+    Then
+    entry = proposal.entries.fetch(0)
+    entry.title == head
+    entry.title.size <= Dev::Plan::SplitProposal::TITLE_LIMIT
+    entry.goal == "#{title}\n\nWhy."
+    proposal.notes == ["node 0's title was #{title.size} characters — cut to #{head.size} at a clause; the full title opens its goal"]
+  end
+
+  test "an overlong title with no clause boundary past its middle is cut at a word" do
+    Given
+    title = "#{"word " * 60}end"
+
+    When
+    entry = Dev::Plan::SplitProposal.parse(self.class.json([self.class.node("title" => title)]), default_repo: REPO).entries.fetch(0)
+
+    Then
+    entry.title == ("word " * 51).strip
+    entry.title.size <= Dev::Plan::SplitProposal::TITLE_LIMIT
+  end
+
+  test "a title within the limit is kept as written and the proposal notes nothing" do
+    Expect
+    Dev::Plan::SplitProposal.parse(self.class.json([self.class.node]), default_repo: REPO).notes == []
+  end
+
   test "a proposal without target_repos reaches no repo beyond its nodes'" do
     Expect
     Dev::Plan::SplitProposal.parse(self.class.json([self.class.node]), default_repo: REPO).target_repos == []
@@ -78,7 +112,6 @@ class Dev::Plan::SplitProposalTest < Minitest::Test
     "no nodes"                              | json([])                                                                       | "lists no nodes"
     "a node that is not an object"          | json([1])                                                                      | "node 0 is not an object"
     "an empty title"                        | json([node("title" => " ")])                                                   | "lacks a non-empty \"title\""
-    "an overlong title"                     | json([node("title" => "x" * 257)])                                             | "longer than 256"
     "a repo not owner/repo"                 | json([node("repo" => "demo")])                                                 | "repo must be owner/repo"
     "an empty goal"                         | json([node("goal" => "")])                                                     | "lacks a non-empty \"goal\""
     "no success criteria"                   | json([node("success_criteria" => [])])                                         | "\"success_criteria\" list"
