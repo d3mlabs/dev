@@ -498,9 +498,17 @@ module Dev
         refuse(@acts.pause(@record, model: @model))
       end
 
-      # `b`: the driver's flag lifted — the next pass, at once, dispatches
-      # what is ready — unless a failure finding stands: the plan does
-      # not build until fixed, and the `✗` rows say where.
+      # `b`: driving from the plan (plans#139, *driving is claiming*) —
+      # the plan claimed for the driver's identity when nobody drives it,
+      # its marks lifted, the driver's flag lifted so the next pass, at
+      # once, dispatches what is ready — unless a failure finding stands:
+      # the plan does not build until fixed, and the `✗` rows say where.
+      # The act's word is the footer's when it wrote to the plan or was
+      # refused: the claim said, the marks lifted, another identity's
+      # plan refused naming the login; a flag alone lifted shows as the
+      # posture, as `p`'s does. A record from before the identity was
+      # kept has nothing to claim with, and a model read off the stream
+      # no driver to read; each says so.
       #
       # @return [void]
       sig { void }
@@ -511,7 +519,21 @@ module Dev
           return
         end
 
-        refuse(@acts.drive(@record, model: @model))
+        plan = @record.driver.ref.relative_to(from)
+        identity = @record.driver.identity
+        if identity.nil?
+          @notice = "cannot build — this driver's record names no identity to claim #{plan} for; `dev plan open #{plan} --local` starts one that does"
+          return
+        end
+
+        reach = @model.reach
+        if reach.nil?
+          @notice = "cannot build — no plan files to read #{plan}'s driver from; `f` refreshes them"
+          return
+        end
+
+        result = @acts.drive(@record.driver.ref, identity: identity, reach: reach, model: @model, record: @record)
+        @notice = result.line(from: from) unless result.is_a?(BoardActs::Acted) && result.claimed.nil? && result.lifted.empty?
       end
 
       # `f`: the driver woken, nothing else — its next pass is at once,
@@ -555,7 +577,7 @@ module Dev
       # A flag act's word for the footer: the refusal, when it was one —
       # a done act's word is the posture the model now shows.
       #
-      # @param result [BoardActs::Acted, BoardActs::Refused] a pause's or a drive's
+      # @param result [BoardActs::Acted, BoardActs::Refused] a pause's
       # @return [void]
       sig { params(result: BoardActs::Result).void }
       def refuse(result)

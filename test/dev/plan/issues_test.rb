@@ -39,8 +39,34 @@ class Dev::Plan::IssuesTest < Minitest::Test
     Dev::Plan::Issues.public_instance_methods(false).sort == [
       :add_blocked_by, :add_labels, :add_sub_issue, :assign, :blocked_by, :close_completed, :collaborator_permission,
       :comment, :comments, :create, :default_branch, :edit_comment, :get, :labels, :remove_label, :reorder_sub_issues,
-      :sub_issues, :update, :viewer_login,
+      :sub_issues, :unassign, :update, :viewer_login,
     ]
+  end
+
+  # plans#139, *driving is claiming* (dev#1296): the claim is an assignee
+  # write and its readback; the release its undoing.
+  test "the fake's assign and unassign keep the assignees as GitHub would and answer them read back; a write that changes nothing is the port's typed refusal" do
+    Given
+    issues = FakePlanIssues.new
+    ref = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 1)
+    issues.seed_assignee(ref, "jp")
+    stuck = FakePlanIssues.new.stick_assignees!
+    stuck_with_jp = FakePlanIssues.new.stick_assignees!
+    stuck_with_jp.seed_assignee(ref, "jp")
+
+    When
+    assigned = issues.assign(ref, "d3mlabs-buildhost")
+    unassigned = issues.unassign(ref, "jp")
+
+    Then
+    assigned == ["jp", "d3mlabs-buildhost"]
+    unassigned == ["d3mlabs-buildhost"]
+    issues.assignees(ref) == ["d3mlabs-buildhost"]
+    issues.writes == [[:assign, "d3mlabs/demo#1", "d3mlabs-buildhost"], [:unassign, "d3mlabs/demo#1", "jp"]]
+    assert_raises(Dev::Plan::Issues::AssigneeUnchangedError) { stuck.assign(ref, "jp") }.message ==
+      "jp could not be assigned to d3mlabs/demo#1: not among its assignees after the write"
+    assert_raises(Dev::Plan::Issues::AssigneeUnchangedError) { stuck_with_jp.unassign(ref, "jp") }.message ==
+      "jp could not be unassigned from d3mlabs/demo#1: still among its assignees after the write"
   end
 
   test "the port is abstract: only an adapter or a fake stands behind it" do

@@ -64,6 +64,7 @@ class Dev::Plan::BuildRecordTest < Minitest::Test
     JSON.parse((created.dir / "driver.json").read) == {
       "ref" => "#{REPO}#1", "pid" => Process.pid, "command" => "dev plan build #{REPO}#1 --local",
       "started_at" => "2026-12-23T15:00:00Z", "checkout" => "/src/demo", "attended" => false, "reach" => false, "local" => false, "rework" => nil,
+      "identity" => nil,
     }
     opened.driver.to_h == driver.to_h
     opened.log_path(7) == Pathname(dir) / "builds" / ID / "7.log"
@@ -302,6 +303,35 @@ class Dev::Plan::BuildRecordTest < Minitest::Test
     JSON.parse((created.dir / "driver.json").read).fetch("rework") == { "cap" => 2, "identity" => "JPDuchesne" }
     Dev::Plan::BuildRecord.open(created.dir).driver.rework == rule
     Dev::Plan::BuildRecord.open(older).driver.rework.nil?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  # plans#139, *driving is claiming* (dev#1296): the identity the driver
+  # drives as is the record's, so the board's `b` claims for it; a record
+  # from before the field carries none, and `b` over it claims nothing.
+  test "driver.json keeps the driver's identity as its login, read back as the identity; a record without one reads none" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-record-")
+    records = Dev::Plan::BuildRecords.new(root: Pathname(dir))
+    identity = Dev::Plan::DriverIdentity.new(login: "JPDuchesne")
+    local = Dev::Plan::BuildRecord::Driver.new(
+      ref: ref("demo#1"), pid: Process.pid, command: "dev plan build #{REPO}#1 --local", started_at: Time.utc(2026, 12, 23, 15),
+      checkout: Pathname("/src/demo"), local: true, identity: identity,
+    )
+    older = Pathname(dir) / "older"
+    older.mkpath
+    (older / "driver.json").write(JSON.generate("ref" => "d3mlabs/demo#1", "pid" => 1, "command" => "c", "started_at" => "2026-12-23T15:00:00Z", "checkout" => "/c"))
+    (older / "stream.ndjson").write("")
+
+    When
+    created = records.create(id: ID, driver: local)
+
+    Then
+    JSON.parse((created.dir / "driver.json").read).fetch("identity") == "JPDuchesne"
+    Dev::Plan::BuildRecord.open(created.dir).driver.identity == identity
+    Dev::Plan::BuildRecord.open(older).driver.identity.nil?
 
     Cleanup
     FileUtils.rm_rf(dir)

@@ -3,9 +3,11 @@
 
 require "pathname"
 require "set"
+require_relative "../value_equality"
 require_relative "build_event"
 require_relative "derivation"
 require_relative "dispatch"
+require_relative "driver_identity"
 require_relative "executor"
 require_relative "graph_reader"
 require_relative "issue_ref"
@@ -132,6 +134,12 @@ module Dev
       ReworkRequested = T.type_alias { T.proc.params(ref: IssueRef).returns(T::Boolean) }
       # The node's rework request taken back: dispatched, or dropped.
       ClearRework = T.type_alias { T.proc.params(ref: IssueRef).void }
+      # A blocker outside the subtree claimed for the identity at the
+      # moment a `reach` pass would start it (plans#139, *driving is
+      # claiming*; dev#1296): the assignee write, answered with the
+      # assignees read back — which may name another relay that claimed
+      # first, and then the node is theirs.
+      Claim = T.type_alias { T.proc.params(ref: IssueRef, identity: DriverIdentity).returns(T::Array[String]) }
       # The most ticks an idle loop stretches its wait to (dev#1222).
       IDLE_TICKS = 8
       # The clock and sleeper a driver runs on; a test hands its own.
@@ -145,6 +153,23 @@ module Dev
       # without a record — is asked no rework, and has none to clear.
       DEFAULT_REWORK_REQUESTED = T.let(->(_ref) { false }, ReworkRequested)
       DEFAULT_CLEAR_REWORK = T.let(->(_ref) {}, ClearRework)
+
+      # What a `reach` build does in one plan beyond the ref's subtree
+      # (dev#1163; plans#139, *driving is claiming*): the leaves it runs
+      # there — its own, and the unowned ones it claims as it starts them
+      # — and the leaves it waits on, each another identity's to drive.
+      class Departure < T::Struct
+        extend T::Sig
+        include Dev::ValueEquality::Derived
+
+        const :runs, T::Array[IssueRef]
+        const :waits_on, T::Hash[IssueRef, DriverIdentity]
+
+        sig { override.returns(T::Array[T.anything]) }
+        def equality_members
+          [runs, waits_on]
+        end
+      end
 
       # One reconcile's result: what was read, derived and started.
       class Pass
@@ -302,6 +327,12 @@ module Dev
       #   requester (dev#1298), after the node's and its plan's human
       #   assignees and before the driver; nil for the long driver, which
       #   no event ticks
+      # @param claim [Proc, nil] how a `reach` pass claims a blocker outside
+      #   the subtree nobody drives, the moment it would start it
+      #   (plans#139, *driving is claiming*) — the assignee write through
+      #   the issues port; nil claims nothing, and such a blocker stays
+      #   `driven-by` nobody — a dry driver's, and a bare build's, which
+      #   never leaves the subtree
       sig do
         params(
           graph_reader: GraphReader,
@@ -327,12 +358,14 @@ module Dev
           rework_ledger: T.nilable(ReworkLedger),
           tick_lock: TickLock,
           sender: T.nilable(String),
+          claim: T.nilable(Claim),
         ).void
       end
       def initialize(graph_reader:, executor:, listener:, driver:, runner:, watch_tick:, reach: false, model: nil, dry: false,
         driver_run: nil, clock: DEFAULT_CLOCK, sleeper: DEFAULT_SLEEPER, paused: DEFAULT_PAUSED, attended: false,
         meter: ReadMeter.new, refresh: DEFAULT_REFRESH, wake: nil, rework_requested: DEFAULT_REWORK_REQUESTED,
-        clear_rework: DEFAULT_CLEAR_REWORK, rework_rule: nil, rework_ledger: nil, tick_lock: DEFAULT_TICK_LOCK, sender: nil)
+        clear_rework: DEFAULT_CLEAR_REWORK, rework_rule: nil, rework_ledger: nil, tick_lock: DEFAULT_TICK_LOCK, sender: nil, claim: nil)
+        @claim = claim
         @graph_reader = graph_reader
         @executor = executor
         @listener = listener
@@ -370,20 +403,26 @@ module Dev
       end
 
       # The plans a `reach` build enters beyond the ref's subtree, each
-      # with the leaves it runs there — what the CLI says before the first
-      # pass, as information. Empty without `reach`: a bare build never
-      # leaves the subtree.
+      # with the leaves it runs there and the leaves it waits on — a
+      # blocker another identity drives is theirs to start (plans#139,
+      # *driving is claiming*), so the build waits on it as on any
+      # external blocker, naming them — what the CLI says before the
+      # first pass, as information. Empty without `reach`: a bare build
+      # never leaves the subtree.
       #
       # @param plan [IssueRef]
-      # @return [Hash{IssueRef => Array<IssueRef>}] by the plan's root
-      sig { params(plan: IssueRef).returns(T::Hash[IssueRef, T::Array[IssueRef]]) }
+      # @return [Hash{IssueRef => Departure}] by the plan's root
+      sig { params(plan: IssueRef).returns(T::Hash[IssueRef, Departure]) }
       def departures(plan)
         return {} unless @reach
 
         reach = @graph_reader.reach(plan)
         _runs, derivation = derive(reach)
         pending = upstream_leaves(reach).reject { |ref| derivation.satisfies_dependents?(ref) }
-        pending.group_by { |ref| reach.plan_root_of(ref).ref }
+        pending.group_by { |ref| reach.plan_root_of(ref).ref }.transform_values do |refs|
+          waits_on = refs.to_h { |ref| [ref, anothers_driver(reach, ref)] }.compact
+          Departure.new(runs: refs - waits_on.keys, waits_on: waits_on)
+        end
       end
 
       # One pass: read, derive, report, start what is ready — nothing
@@ -508,6 +547,7 @@ module Dev
         unless paused || @dry
           drop_stale_reworks(reach, derived)
           say_spent_reworks(reach, derived)
+          reach, derived = claim_blockers(reach, runs, derived)
         end
         members.each { |ref| emit_state(reach, ref, derived.fetch(ref), runs[ref]) }
         ready = paused ? [] : scheduled(reach).select { |ref| startable?(reach, ref, derived, runs) }
@@ -821,6 +861,51 @@ module Dev
       sig { params(reach: Reach).returns(T::Array[IssueRef]) }
       def upstream_leaves(reach)
         reach.leaves(reach.nodes.keys.select { |ref| reach.upstream.include?(ref) })
+      end
+
+      # Each blocker outside the subtree the pass would start and nobody
+      # drives, claimed for this identity at that moment (plans#139,
+      # *driving is claiming*): the leaf derived `driven-by` nobody — it
+      # would be ready — assigned through the claim, the assignees read
+      # back onto the reach, and the pass derived again over it, so the
+      # states said and the starts made read the claim. A readback that
+      # names another relay leaves the leaf theirs: `driven-by` them,
+      # never started here. Nothing without a claim to make (a dry
+      # driver), under a bare build (which never leaves the subtree), or
+      # with nothing to claim.
+      #
+      # @param reach [Reach]
+      # @param runs [Hash{IssueRef => Run}]
+      # @param derived [Hash{IssueRef => Derivation::Derived}] the pass's derivation before the claims
+      # @return [Array(Reach, Hash{IssueRef => Derivation::Derived})] the reach and derivation after them
+      # @raise [Issues::Error] the store's refusal of a claim, or a readback without the login
+      sig do
+        params(reach: Reach, runs: T::Hash[IssueRef, Run], derived: T::Hash[IssueRef, Derivation::Derived])
+          .returns([Reach, T::Hash[IssueRef, Derivation::Derived]])
+      end
+      def claim_blockers(reach, runs, derived)
+        claim = @claim
+        return [reach, derived] if claim.nil? || !@reach
+
+        unowned = upstream_leaves(reach).select { |ref| derived.fetch(ref).state == State::DrivenBy && derived.fetch(ref).driver.nil? }
+        return [reach, derived] if unowned.empty?
+
+        claimed = unowned.reduce(reach) { |graph, ref| graph.with_node(graph.node(ref).with_assignees(claim.call(ref, @driver))) }
+        [claimed, derivation_of(claimed, runs).call]
+      end
+
+      # Whose a leaf is when not this driver's (plans#139, *driving is
+      # claiming*): the identity driving it, for a leaf the build waits
+      # on; nil for a leaf this identity drives or nobody does — the
+      # build's own to start, or to claim as it starts it.
+      #
+      # @param reach [Reach]
+      # @param ref [IssueRef] a leaf
+      # @return [DriverIdentity, nil]
+      sig { params(reach: Reach, ref: IssueRef).returns(T.nilable(DriverIdentity)) }
+      def anothers_driver(reach, ref)
+        driver = reach.driver_of(ref)
+        driver == @driver ? nil : driver
       end
 
       # Ready — the state alone: a leaf whose pass succeeded and whose

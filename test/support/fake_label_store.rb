@@ -40,14 +40,14 @@ class FakeLabelStore < FakePlanIssues
   end
 
   def add_labels(ref, names)
-    refuse(ref, "POST") if @refuse
+    refuse_label_write(ref, "POST") if @refuse
     @writes << [:add, ref.to_s, names]
     @labels[ref.to_s] |= names unless @stick
     labels(ref)
   end
 
   def remove_label(ref, name)
-    refuse(ref, "DELETE") if @refuse
+    refuse_label_write(ref, "DELETE") if @refuse
     @writes << [:remove, ref.to_s, name]
     @labels[ref.to_s].delete(name) unless @stick
     labels(ref)
@@ -55,7 +55,7 @@ class FakeLabelStore < FakePlanIssues
 
   private
 
-  def refuse(ref, method)
+  def refuse_label_write(ref, method)
     raise Dev::Plan::Issues::Error, "gh api repos/#{ref.owner_repo}/issues/#{ref.number}/labels failed (#{method}): HTTP 403"
   end
 end

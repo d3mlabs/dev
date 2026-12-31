@@ -25,6 +25,13 @@ module Dev
       # error subclasses it.
       class Error < RuntimeError; end
 
+      # The assignees read back after a write do not show it: the login
+      # is not among them after an `assign`, or still among them after
+      # an `unassign`. The readback is the verdict (plans#139, *driving
+      # is claiming*), so a write the forge took without effect is this,
+      # never a silent success.
+      class AssigneeUnchangedError < Error; end
+
       # An issue as the forge holds it. `id` is the forge's numeric issue
       # id — what the sub-issue and dependency endpoints key on, distinct
       # from the per-repo `number`; `updated_at` is what `push` records as
@@ -112,14 +119,32 @@ module Dev
       sig { abstract.params(parent: IssueRef, refs: T::Array[IssueRef]).void }
       def reorder_sub_issues(parent, refs); end
 
-      # Assign logins to an issue — a manual node to its plan's champion.
+      # Assign a login to an issue, beside whoever is already assigned —
+      # a manual node to its plan's champion, a plan to the identity
+      # that claims it (plans#139, *driving is claiming*). The answer is
+      # the issue's assignees after the write, the readback the caller
+      # judges by.
       #
       # @param ref [Dev::Plan::IssueRef]
-      # @param logins [Array<String>]
+      # @param login [String]
       # @return [Array<String>] the issue's assignees, read back
-      # @raise [Error] when the write fails or a login is not assignable
-      sig { abstract.params(ref: IssueRef, logins: T::Array[String]).returns(T::Array[String]) }
-      def assign(ref, logins); end
+      # @raise [AssigneeUnchangedError] the login is not among the assignees read back
+      # @raise [Error] when the write fails or the login is not assignable
+      sig { abstract.params(ref: IssueRef, login: String).returns(T::Array[String]) }
+      def assign(ref, login); end
+
+      # Take one login off an issue's assignees — a driving identity
+      # released, so a node inherits its plan's driver again and a root
+      # becomes nobody's. The answer is the issue's assignees after the
+      # write.
+      #
+      # @param ref [Dev::Plan::IssueRef]
+      # @param login [String]
+      # @return [Array<String>] the issue's assignees, read back
+      # @raise [AssigneeUnchangedError] the login is still among the assignees read back
+      # @raise [Error] when the write fails
+      sig { abstract.params(ref: IssueRef, login: String).returns(T::Array[String]) }
+      def unassign(ref, login); end
 
       # Record that `issue` is blocked by `blocker` — the edge the driver
       # walks and `dev plan pull` renders.

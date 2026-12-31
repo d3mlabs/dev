@@ -108,10 +108,10 @@ class MirroringPlanIssues < FakePlanIssues
     @refuse_assign = true
   end
 
-  def assign(ref, logins)
+  def assign(ref, login)
     raise Dev::Plan::Issues::Error, "gh api repos/#{ref.owner_repo}/issues/#{ref.number}/assignees failed: HTTP 422" if @refuse_assign
 
-    @facts.fetch(ref)[:assignees] |= logins
+    @facts.fetch(ref)[:assignees] |= [login]
     mirror(ref)
     @facts.fetch(ref)[:assignees].dup
   end

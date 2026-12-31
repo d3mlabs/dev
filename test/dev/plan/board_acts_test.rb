@@ -86,12 +86,22 @@ class Dev::Plan::BoardActsTest < Minitest::Test
   # A board's model over plans#1: demo#10 in the labels given, demo#11
   # waiting on it — derived as the board derives it, over no runs.
   def model_of(labels: [], paused: false)
+    Dev::Plan::BoardModel.derive(reach: reach_of(labels: labels), runs: {}, upstream: false, paused: paused)
+  end
+
+  # plans#1's reach: the plan in the plan labels and assignees given,
+  # demo#10 its base in the labels given, demo#11 waiting on it.
+  def reach_of(labels: [], plan_labels: [], assignees: [])
     store = FakePlanStore.new
-      .add("plans#1", title: "The plan")
+      .add("plans#1", title: "The plan", labels: plan_labels, assignees: assignees)
       .add("demo#10", title: "Base", parent: "plans#1", labels: labels)
       .add("demo#11", title: "Dependent", parent: "plans#1", blocked_by: ["demo#10"])
-    reach = Dev::Plan::GraphReader.new(store: store).reach(ref("plans#1"))
-    Dev::Plan::BoardModel.derive(reach: reach, runs: {}, upstream: false, paused: paused)
+    Dev::Plan::GraphReader.new(store: store).reach(ref("plans#1"))
+  end
+
+  # The identity a drive claims for.
+  def identity(login = "jp")
+    Dev::Plan::DriverIdentity.new(login: login)
   end
 
   # @return [Array] each row's state and reason
@@ -111,6 +121,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
         Acts::Acted.new(act: Acts::Act::Hold, ref: ref("demo#10"), written: false),
         Acts::Acted.new(act: Acts::Act::Resume, ref: ref("demo#10"), written: true, lifted: [HELD]),
         Acts::Acted.new(act: Acts::Act::Hold, ref: ref("demo#11"), written: true),
+        Acts::Acted.new(act: Acts::Act::Hold, ref: ref("demo#10"), written: true, claimed: identity),
       ],
     )
     assert_value_semantics(
@@ -119,6 +130,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
       unequal_to: [
         Acts::Refused.new(act: Acts::Act::Hold, ref: ref("demo#10"), reason: "could not be held — HTTP 403"),
         Acts::Refused.new(act: Acts::Act::Resume, ref: ref("demo#10"), reason: "does not carry `held` after the write"),
+        Acts::Refused.new(act: Acts::Act::Hold, ref: ref("demo#10"), reason: "does not carry `held` after the write", driver: identity),
       ],
     )
   end
@@ -279,27 +291,156 @@ class Dev::Plan::BoardActsTest < Minitest::Test
     "the resume" | :resume | ["held"] | Acts::Act::Resume | "could not be resumed" | "DELETE"
   end
 
-  test "pause sets the record's flag and reads it back; drive lifts it and reads it back" do
+  test "pause sets the record's flag and reads it back; drive by the plan's own driver lifts it and reads it back, claiming nothing" do
     Given
     dir = Dir.mktmpdir("dev-plan-acts-")
     record = record_in(dir)
-    acts = Acts.new(issues: FakeLabelStore.new, store: FakePlanStore.new)
+    issues = FakeLabelStore.new
+    acts = Acts.new(issues: issues, store: FakePlanStore.new)
 
     When
     paused = acts.pause(record)
     paused_flag = record.paused?
-    driving = acts.drive(record)
+    driving = acts.drive(ref("plans#1"), identity: identity, reach: reach_of(assignees: ["jp"]), record: record)
 
     Then
     paused == Acts::Acted.new(act: Acts::Act::Pause, ref: ref("plans#1"), written: true)
     paused_flag
     driving == Acts::Acted.new(act: Acts::Act::Drive, ref: ref("plans#1"), written: true)
     !record.paused?
+    issues.writes == []
     paused.line(from: PLANS) == "paused the driver of plans#1"
-    driving.line == "set the driver of #{PLANS}#1 driving"
+    driving.line == "driving #{PLANS}#1"
 
     Cleanup
     FileUtils.rm_rf(dir)
+  end
+
+  # plans#139, *driving is claiming* (dev#1296): `b` and `build` are this
+  # one act — the claim, the marks, the flag — each judged by its readback.
+  test "drive on a plan nobody drives claims it for the identity — assigned, read back — lifts its hold, lifts the flag and wakes the driver, in one line" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-acts-")
+    record = record_in(dir)
+    record.pause
+    issues = FakeLabelStore.new.seed(ref("plans#1"), "held", "ai")
+    acts = Acts.new(issues: issues, store: FakePlanStore.new)
+    model = Dev::Plan::BoardModel.derive(reach: reach_of(plan_labels: ["held", "ai"]), runs: {}, upstream: false, paused: true)
+    before = derived(model)
+
+    When
+    result = acts.drive(ref("plans#1"), identity: identity, reach: reach_of(plan_labels: ["held", "ai"]), model: model, record: record)
+
+    Then "the assignee write, then the hold's removal; the readbacks onto the model — the plan's driver, the rows unheld, the flag"
+    result == Acts::Acted.new(act: Acts::Act::Drive, ref: ref("plans#1"), written: true, lifted: [HELD], claimed: identity)
+    result.line(from: PLANS) == "driving plans#1 — claimed for `jp` and lifted held"
+    issues.writes == [[:assign, "#{PLANS}#1", "jp"], [:remove, "#{PLANS}#1", "held"]]
+    issues.assignees(ref("plans#1")) == ["jp"]
+    issues.labels(ref("plans#1")) == ["ai"]
+    before == [["demo#10", State::Held, "held by its plan"], ["demo#11", State::Held, "held by its plan"]]
+    derived(model) == [["demo#10", State::Ready, nil], ["demo#11", State::Blocked, "blocked by #{REPO}#10 (ready)"]]
+    model.reach.driver_of(ref("plans#1")) == identity
+    model.paused == false
+    !record.paused?
+    record.woken_at.is_a?(Time)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "drive on a plan another identity drives is refused naming the login, nothing written, the flag kept" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-acts-")
+    record = record_in(dir)
+    record.pause
+    issues = FakeLabelStore.new.seed(ref("plans#1"), "held")
+    acts = Acts.new(issues: issues, store: FakePlanStore.new)
+
+    When
+    result = acts.drive(ref("plans#1"), identity: identity, reach: reach_of(plan_labels: ["held"], assignees: ["alice"]), record: record)
+
+    Then
+    result == Acts::Refused.new(act: Acts::Act::Drive, ref: ref("plans#1"), reason: "is driven by `alice`", driver: identity("alice"))
+    result.line(from: PLANS) == "plans#1 is driven by `alice`"
+    issues.writes == []
+    issues.labels(ref("plans#1")) == ["held"]
+    record.paused?
+    record.woken_at.nil?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "the build user among a plan's assignees is its driver: a developer's drive is refused naming it, the build user's drive claims nothing" do
+    Given
+    assignees = ["alice", Dev::Plan::DriverIdentity::BUILD_USER_LOGIN]
+    acts = Acts.new(issues: FakeLabelStore.new, store: FakePlanStore.new)
+
+    When
+    developer = acts.drive(ref("plans#1"), identity: identity("alice"), reach: reach_of(assignees: assignees))
+    relay = acts.drive(ref("plans#1"), identity: identity(Dev::Plan::DriverIdentity::BUILD_USER_LOGIN), reach: reach_of(assignees: assignees))
+
+    Then
+    developer == Acts::Refused.new(
+      act: Acts::Act::Drive, ref: ref("plans#1"), reason: "is driven by `#{Dev::Plan::DriverIdentity::BUILD_USER_LOGIN}`",
+      driver: identity(Dev::Plan::DriverIdentity::BUILD_USER_LOGIN),
+    )
+    relay == Acts::Acted.new(act: Acts::Act::Drive, ref: ref("plans#1"), written: false)
+    relay.line(from: PLANS) == "plans#1 is already driven, and carries no mark"
+  end
+
+  test "a claim whose readback names another driver — a relay that claimed first — is refused as theirs, the readback onto the model" do
+    Given "a store that lists the other relay first, as GitHub lists the earlier assignee"
+    issues = FakeLabelStore.new
+    issues.seed_assignee(ref("plans#1"), "bob")
+    acts = Acts.new(issues: issues, store: FakePlanStore.new)
+    model = Dev::Plan::BoardModel.derive(reach: reach_of, runs: {}, upstream: false)
+
+    When "the reach read before bob's claim says nobody drives"
+    result = acts.drive(ref("plans#1"), identity: identity, reach: reach_of, model: model)
+
+    Then
+    result == Acts::Refused.new(act: Acts::Act::Drive, ref: ref("plans#1"), reason: "is driven by `bob` after the write", driver: identity("bob"))
+    issues.writes == [[:assign, "#{PLANS}#1", "jp"]]
+    model.reach.driver_of(ref("plans#1")).nil?
+  end
+
+  test "a claim the store refuses, or whose readback lacks the login, is a Refused with the port's words: #{label}" do
+    Given
+    issues = FakeLabelStore.new
+    posture.call(issues)
+    acts = Acts.new(issues: issues, store: FakePlanStore.new)
+
+    When
+    result = acts.drive(ref("plans#1"), identity: identity, reach: reach_of)
+
+    Then
+    result.is_a?(Acts::Refused)
+    result.driver.nil?
+    result.line(from: PLANS) == "plans#1 could not be driven from — #{words}"
+
+    Where
+    label                    | posture                                  | words
+    "the readback lacks it"  | ->(store) { store.stick_assignees! }     | "jp could not be assigned to #{PLANS}#1: not among its assignees after the write"
+    "the store refuses"      | ->(store) { store.refuse_assign! }       | "gh api repos/#{PLANS}/issues/1/assignees failed: HTTP 403"
+  end
+
+  test "the verb hands no record: a drive claims and lifts the marks on the store alone, and a mark the readback keeps is the refusal" do
+    Given
+    issues = FakeLabelStore.new.seed(ref("plans#1"), "held", "failed")
+    stuck = FakeLabelStore.new.seed(ref("plans#1"), "held").stick!
+    acts = Acts.new(issues: issues, store: FakePlanStore.new)
+
+    When
+    result = acts.drive(ref("plans#1"), identity: identity, reach: reach_of(plan_labels: ["held", "failed"]))
+    refused = Acts.new(issues: stuck, store: FakePlanStore.new).drive(ref("plans#1"), identity: identity, reach: reach_of(plan_labels: ["held"]))
+
+    Then
+    result == Acts::Acted.new(act: Acts::Act::Drive, ref: ref("plans#1"), written: true, lifted: [HELD, FAILED], claimed: identity)
+    result.line(from: PLANS) == "driving plans#1 — claimed for `jp` and lifted held and cleared failed"
+    issues.labels(ref("plans#1")) == []
+    refused == Acts::Refused.new(act: Acts::Act::Drive, ref: ref("plans#1"), reason: "still carries `held` after the write")
+    stuck.assignees(ref("plans#1")) == ["jp"]
   end
 
   test "a pause the system refuses — the record's directory gone — is a Refused with the system's words" do
@@ -331,11 +472,11 @@ class Dev::Plan::BoardActsTest < Minitest::Test
     acts = Acts.new(issues: FakeLabelStore.new, store: FakePlanStore.new)
 
     When
-    result = acts.drive(record)
+    result = acts.drive(ref("plans#1"), identity: identity, reach: reach_of(assignees: ["jp"]), record: record)
 
     Then
     result == Acts::Refused.new(act: Acts::Act::Drive, ref: ref("plans#1"), reason: "is still paused after the write")
-    result.line(from: PLANS) == "the driver of plans#1 is still paused after the write"
+    result.line(from: PLANS) == "plans#1 is still paused after the write"
     record.paused?
 
     Cleanup
@@ -453,11 +594,11 @@ class Dev::Plan::BoardActsTest < Minitest::Test
     paused = acts.pause(record, model: model)
     paused_in_model = model.paused
     woken_by_pause = record.woken_at
-    driving = acts.drive(record, model: model)
+    driving = acts.drive(ref("plans#1"), identity: identity, reach: reach_of(assignees: ["jp"]), model: model, record: record)
     driving_in_model = model.paused
     woken_by_drive = record.woken_at
     record.paused_path.mkpath
-    refused = acts.drive(record, model: model)
+    refused = acts.drive(ref("plans#1"), identity: identity, reach: reach_of(assignees: ["jp"]), model: model, record: record)
 
     Then
     paused.is_a?(Acts::Acted)
@@ -483,12 +624,12 @@ class Dev::Plan::BoardActsTest < Minitest::Test
     acts = Acts.new(issues: FakeLabelStore.new, store: FakePlanStore.new)
 
     When
-    result = acts.drive(record)
+    result = acts.drive(ref("plans#1"), identity: identity, reach: reach_of(assignees: ["jp"]), record: record)
 
     Then
     result.is_a?(Acts::Refused)
     result.act == Acts::Act::Drive
-    result.line(from: PLANS).start_with?("the driver of plans#1 could not be set driving — No such file or directory")
+    result.line(from: PLANS).start_with?("plans#1 could not be driven from — No such file or directory")
 
     Cleanup
     FileUtils.rm_rf(dir)

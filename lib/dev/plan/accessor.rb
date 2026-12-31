@@ -95,6 +95,13 @@ module Dev
       # write; or the store refused the write, the message its words.
       class HoldError < RuntimeError; end
 
+      # `build` from a ref another identity drives (plans#139, *driving
+      # is claiming*): its driving assignee, or its nearest ancestor's,
+      # is another login — a developer's laptop, the build user's relays
+      # — and this driver would only converge on their runs. The message
+      # names the login.
+      class DrivenByAnotherError < RuntimeError; end
+
       # The push edits a section a node links while that node's pass is
       # dispatched or running: the pass read the previous text and would
       # open its PR against it. `--force` pushes anyway; a `held` plan is
@@ -1213,7 +1220,8 @@ module Dev
       # @raise [DriverIdentity::NotAssignableError] no identity to drive as: `plan.driver` unset under an App or bot token
       # @raise [ChecksFailedError] the validity rules found a failure
       # @raise [DriverRunningError] a driver of the ref is running on GitHub
-      # @raise [HoldError] the hold did not lift
+      # @raise [DrivenByAnotherError] another identity drives the ref (plans#139)
+      # @raise [HoldError] the claim or the hold did not read back as written
       # @raise [Orchestrator::BlockedLeafError] a bare build of a leaf whose blocker has no PR
       # @raise [DriverFailedError] the local driver ended without success
       sig do
@@ -1246,11 +1254,12 @@ module Dev
           refuse_running_driver(graph, executor, ui) if !dry && !driver.hosted?
           # Who drives is settled before anything is lifted — a refusal leaves the marks as they were.
           identity = driver_identity(ui)
-          lift_marks(issue, ui, dry:)
+          drive_from(issue, identity, graph, listener, ui, dry:)
           orchestrator = Orchestrator.new(
             graph_reader: @graph_reader, executor: executor, listener: listener, driver: identity,
             runner: runner, watch_tick: watch_tick, reach: reach, model: model, dry: dry,
             driver_run: driver.run_url, meter: @meter, sleeper: @sleeper, tick_lock: tick_lock(ui), sender: driver.sender,
+            claim: claim(dry),
           )
           note_departures(orchestrator, issue, ui) if reach
           orchestrator.run(issue, watch: !dry && watch)
@@ -1327,7 +1336,8 @@ module Dev
       # @raise [ProjectPolicy::MalformedPolicyError] a local driver over a dev.yml whose `plan:` block it cannot read
       # @raise [DriverIdentity::NotAssignableError] no identity to drive as: `plan.driver` unset under an App or bot token
       # @raise [ChecksFailedError] the validity rules found a failure, and the driver is not paused
-      # @raise [HoldError] the hold did not lift
+      # @raise [DrivenByAnotherError] another identity drives the ref, and the driver is not paused (plans#139)
+      # @raise [HoldError] the claim or the hold did not read back as written
       # @raise [Orchestrator::BlockedLeafError] a bare build of a leaf whose blocker has no PR
       # @raise [Dev::Settings::MissingSettingError] under `dispatched`, no pool configured to dispatch to
       # @raise [BuildStoppedError] stopped before the first pass
@@ -1359,6 +1369,7 @@ module Dev
         facts = BuildRecord::Driver.new(
           ref: issue, pid: Process.pid, command: build_command(issue, local: !dispatched, reach:, dry:, jobs:, model:, paused:),
           started_at: Time.now, checkout: @project_root, attended: attended, reach: reach, local: !dispatched, rework: rework_rule,
+          identity: identity,
         )
         written = build_records.create(id: record, driver: facts)
         written.pause if paused
@@ -1377,8 +1388,8 @@ module Dev
           # Silent: the files are the fact, and the driver's log is the stream's render alone (dev#1155).
           @reach_mirror.refresh(graph) unless dry
           executor = @executor_factory.call(!dispatched, cap.limit, $stderr, @ui, written)
-          # The opener lifts nothing: a held plan opens held, for the operator to resume by key or by verb.
-          lift_marks(issue, @ui, dry:) unless paused
+          # The opener claims and lifts nothing: a plan opens as it is, for the operator to claim by `b` or resume by key or by verb.
+          drive_from(issue, identity, graph, listener, @ui, dry:) unless paused
           orchestrator = Orchestrator.new(
             graph_reader: @graph_reader, executor: executor, listener: listener, driver: identity,
             runner: runner, watch_tick: watch_tick, reach: reach, model: model,
@@ -1386,7 +1397,7 @@ module Dev
             refresh: pass_refresh(dry), sleeper: @sleeper, wake: -> { written.woken_at },
             rework_requested: ->(node) { written.rework_requested?(node) }, clear_rework: ->(node) { written.clear_rework(node) },
             rework_rule: rework_rule, rework_ledger: rework_rule && ReworkLedger.new(issues: @issues),
-            tick_lock: tick_lock(@ui),
+            tick_lock: tick_lock(@ui), claim: claim(dry),
           )
           note_departures(orchestrator, issue, @ui) if reach
           orchestrator.run(issue, watch: !dry)
@@ -1813,26 +1824,74 @@ module Dev
         DriverIdentity.resolve(declared: @settings.plan_driver) { viewer_login(ui) }
       end
 
-      # Lift the hold and clear `failed` on the ref the operator gave — and
-      # on nothing the build recurses into (plans#104, *only the ref a
-      # human gave is lifted*; plans#133, a build of the ref is the retry
-      # that also starts the node). Dry: said, not done.
+      # How a `--reach` driver claims a blocker outside the subtree at
+      # the moment it would start it (plans#139, *driving is claiming*):
+      # the assignee write through the port, answered with the assignees
+      # read back. A dry driver claims nothing.
+      #
+      # @param dry [Boolean]
+      # @return [Orchestrator::Claim, nil] nil under `dry`
+      sig { params(dry: T::Boolean).returns(T.nilable(Orchestrator::Claim)) }
+      def claim(dry)
+        return nil if dry
+
+        ->(ref, identity) { @issues.assign(ref, identity.login) }
+      end
+
+      # Drive from the ref the operator gave (plans#139, *driving is
+      # claiming*), through the act the board's `b` is: claimed for the
+      # identity when nobody drives it, said in one line; refused,
+      # naming the login, when another identity does — the ref's row on
+      # the stream first, so a `--json` reader sees whose it is; the hold
+      # lifted and `failed` cleared on it — and on nothing the build
+      # recurses into (plans#104, *only the ref a human gave is lifted*;
+      # plans#133, a build of the ref is the retry that also starts the
+      # node). Dry: said, not done.
       #
       # @param issue [IssueRef]
+      # @param identity [DriverIdentity] the identity driving
+      # @param reach [Reach] the ref's reach, as just read
+      # @param listener [Orchestrator::Listener] where the refusal's state event goes
       # @param ui [Dev::Ui]
       # @param dry [Boolean]
       # @return [void]
-      # @raise [HoldError]
-      sig { params(issue: IssueRef, ui: Dev::Ui, dry: T::Boolean).void }
-      def lift_marks(issue, ui, dry:)
-        marks_on(issue, ui).each do |mark|
-          if dry
-            ui.note(mark.dry(issue))
-          else
-            remove_mark(issue, mark, ui)
-            ui.note(mark.lifted(issue))
-          end
+      # @raise [DrivenByAnotherError] another identity drives the ref
+      # @raise [HoldError] the claim or a mark did not read back as written, or the store refused the write
+      sig { params(issue: IssueRef, identity: DriverIdentity, reach: Reach, listener: Orchestrator::Listener, ui: Dev::Ui, dry: T::Boolean).void }
+      def drive_from(issue, identity, reach, listener, ui, dry:)
+        return say_dry_drive(issue, identity, reach, ui) if dry
+
+        # No record: a verb's driver is this process, un-paused, with nobody to wake.
+        result = ui.spin("Driving from #{issue}") { @board_acts.drive(issue, identity: identity, reach: reach) }
+        driver = result.is_a?(BoardActs::Refused) ? result.driver : nil
+        if driver
+          derived = Derivation::Derived.new(state: State::DrivenBy, driver: driver)
+          listener.call(BuildEvent::NodeState.new(node: reach.node(issue), derived: derived, run: nil, external: false, driver: driver))
         end
+        done = acted(result)
+        claimed = done.claimed
+        ui.note("{{v}} claimed #{issue} for `#{claimed.login}` — its driver until released") if claimed
+        done.lifted.each { |mark| ui.note(mark.lifted(issue)) }
+      end
+
+      # What a dry build would write to the ref: the claim, or whose the
+      # ref is; each mark it would lift.
+      #
+      # @param issue [IssueRef]
+      # @param identity [DriverIdentity] the identity that would drive
+      # @param reach [Reach] the ref's reach, as just read
+      # @param ui [Dev::Ui]
+      # @return [void]
+      sig { params(issue: IssueRef, identity: DriverIdentity, reach: Reach, ui: Dev::Ui).void }
+      def say_dry_drive(issue, identity, reach, ui)
+        driver = reach.driver_of(issue)
+        if driver.nil?
+          ui.note("{{i}} would claim #{issue} for `#{identity.login}`")
+        elsif driver != identity
+          ui.note("{{i}} #{issue} is driven by `#{driver.login}` — a build would refuse")
+        end
+        labels = ui.spin("Reading #{issue}'s labels") { @issues.labels(issue) }
+        ResumableMark::ALL.select { |mark| labels.include?(mark.label) }.each { |mark| ui.note(mark.dry(issue)) }
       end
 
       # An act's result as done — a verb ends on a refusal, the store's
@@ -1840,39 +1899,22 @@ module Dev
       #
       # @param result [BoardActs::Acted, BoardActs::Refused]
       # @return [BoardActs::Acted]
-      # @raise [HoldError] the act was refused
+      # @raise [DrivenByAnotherError] the act was refused because another identity drives the ref
+      # @raise [HoldError] the act was refused for any other reason
       sig { params(result: BoardActs::Result).returns(BoardActs::Acted) }
       def acted(result)
-        raise HoldError, result.line if result.is_a?(BoardActs::Refused)
+        return result if result.is_a?(BoardActs::Acted)
+        raise DrivenByAnotherError, result.line if result.driver
 
-        result
-      end
-
-      # The marks `resume` lifts that the issue carries, `held` first.
-      #
-      # @param issue [IssueRef]
-      # @param ui [Dev::Ui]
-      # @return [Array<ResumableMark>]
-      sig { params(issue: IssueRef, ui: Dev::Ui).returns(T::Array[ResumableMark]) }
-      def marks_on(issue, ui)
-        labels = ui.spin("Reading #{issue}'s labels") { @issues.labels(issue) }
-        ResumableMark::ALL.select { |mark| labels.include?(mark.label) }
-      end
-
-      # @param issue [IssueRef]
-      # @param mark [ResumableMark]
-      # @param ui [Dev::Ui]
-      # @return [void]
-      # @raise [HoldError] when the label is still on the issue after the write
-      sig { params(issue: IssueRef, mark: ResumableMark, ui: Dev::Ui).void }
-      def remove_mark(issue, mark, ui)
-        after = ui.spin(mark.spin(issue)) { @issues.remove_label(issue, mark.label) }
-        raise HoldError, "#{issue} still carries `#{mark.label}` after the write" if after.include?(mark.label)
+        raise HoldError, result.line
       end
 
       # Before a `--reach` build's first pass: the plans it enters beyond
       # the ref's subtree and the nodes it runs there, said once each as
-      # information. Nothing is asked — the flag was the answer (dev#1163).
+      # information — and, apart, the plans it waits on because another
+      # identity drives the blocker there (plans#139, *driving is
+      # claiming*), the owner named. Nothing is asked — the flag was the
+      # answer (dev#1163).
       #
       # @param orchestrator [Orchestrator]
       # @param issue [IssueRef]
@@ -1882,8 +1924,11 @@ module Dev
       def note_departures(orchestrator, issue, ui)
         departures = ui.spin("Reading what #{issue} waits on beyond its subtree") { orchestrator.departures(issue) }
         from = issue.owner_repo
-        departures.each do |plan, refs|
-          ui.note("{{i}} enters #{plan.relative_to(from)} — runs #{refs.map { |ref| ref.relative_to(from) }.join(", ")}")
+        departures.each do |plan, departure|
+          runs = departure.runs.map { |ref| ref.relative_to(from) }
+          ui.note("{{i}} enters #{plan.relative_to(from)} — runs #{runs.join(", ")}") unless runs.empty?
+          waits = departure.waits_on.map { |ref, driver| "#{ref.relative_to(from)} (driven by `#{driver.login}`)" }
+          ui.note("{{i}} waits on #{plan.relative_to(from)} — #{waits.join(", ")}") unless waits.empty?
         end
       end
 
@@ -2738,7 +2783,7 @@ module Dev
       sig { params(ref: IssueRef, champion: String).returns(String) }
       def mark_manual(ref, champion)
         @ui.spin("Labelling it `#{Node::MANUAL_LABEL}`") { @issues.add_labels(ref, [Node::MANUAL_LABEL]) }
-        @ui.spin("Assigning it to @#{champion}") { @issues.assign(ref, [champion]) }
+        @ui.spin("Assigning it to @#{champion}") { @issues.assign(ref, champion) }
         " — manual, assigned to @#{champion}"
       rescue Issues::Error => e
         raise PlacementError, "#{ref} is created and linked, but marking it manual failed: #{e.message}"

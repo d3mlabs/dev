@@ -4,6 +4,7 @@
 require "json"
 require "pathname"
 require "dev/plan"
+require "support/pulled_plan_files"
 
 # A driver's stream for a board test (dev#1155): the `dev-plan-build/1`
 # objects a driver writes — a node's state, a dispatch, a check finding,
@@ -198,11 +199,14 @@ module BoardStreamFixtures
   #
   # @param reach [Boolean] whether the build is a `--reach` one
   # @param parent_runs [Array<Dev::Plan::BuildRecord::RunRecord>] the node runs the record holds besides demo#22's
+  # @param identity [Dev::Plan::DriverIdentity, nil] the identity the driver drives as (dev#1296); nil for a record from before it was kept
   # @return [Array(Dev::Plan::BuildRecords, Dev::Plan::BuildRecord)] the records, and the driver's
-  def records_of(dir, parent: parent_stream, pid: stand_in_driver, reach: true, parent_runs: [demo_10_run])
+  def records_of(dir, parent: parent_stream, pid: stand_in_driver, reach: true, parent_runs: [demo_10_run],
+    identity: Dev::Plan::DriverIdentity.new(login: PulledPlanFiles::DRIVER_LOGIN))
     records = Dev::Plan::BuildRecords.new(root: Pathname(dir) / "builds")
     facts = Dev::Plan::BuildRecord::Driver.new(
       ref: ref("plans#1"), pid: pid, command: "dev plan build #{PLANS}#1 --local", started_at: Time.now, checkout: Pathname(dir), reach: reach, local: true,
+      identity: identity,
     )
     record = records.create(id: PARENT_ID, driver: facts)
     parent.each { |event| record.stream_path.open("a") { |stream| stream.write("#{JSON.generate(event)}\n") } }

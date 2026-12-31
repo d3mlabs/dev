@@ -10,7 +10,9 @@ require "dev/plan/issues"
 # does (the labels after the write, the comment as posted, the issue as
 # updated). `edit_remotely` simulates a GH-side edit (web UI or another
 # machine) that bumps updated_at; `refuse_placement!` makes the placement
-# writes fail as gh does for an issue the token cannot write.
+# writes fail as gh does for an issue the token cannot write, and
+# `refuse_assign!` the assignee writes; `stick_assignees!` makes the
+# assignee writes change nothing, so the port's readback refuses them.
 class FakePlanIssues < Dev::Plan::Issues
   # @return [Array<Array>] every write, in order: `[:add_sub_issue, "owner/repo#n", id]`, …
   attr_reader :writes
@@ -28,10 +30,13 @@ class FakePlanIssues < Dev::Plan::Issues
     @sub_issues = Hash.new { |hash, key| hash[key] = [] }
     @blocked_by = Hash.new { |hash, key| hash[key] = [] }
     @label_sets = Hash.new { |hash, key| hash[key] = [] }
+    @assignee_sets = Hash.new { |hash, key| hash[key] = [] }
     @comments = Hash.new { |hash, key| hash[key] = [] }
     @closed = []
     @writes = []
     @refuse_placement = false
+    @stick_assignees = false
+    @refuse_assign = false
     # Numbers are per repo, as GitHub's are (the same number names a
     # different issue in each repo); ids are global, as GitHub's are.
     @next_number = Hash.new(1)
@@ -51,6 +56,31 @@ class FakePlanIssues < Dev::Plan::Issues
   # Seed a label as though set outside dev (a held plan from another session).
   def seed_label(ref, name)
     @label_sets[ref.to_s] = (labels(ref) + [name]).uniq
+  end
+
+  # Seed an assignee as though set outside dev (a plan handed to someone on GitHub).
+  def seed_assignee(ref, login)
+    @assignee_sets[ref.to_s] = (assignees(ref) + [login]).uniq
+  end
+
+  # Make every assignee write change nothing — an assign answers without
+  # the login, an unassign with it still on — as GitHub does for a login
+  # it cannot assign; the port then raises its readback error.
+  def stick_assignees!
+    @stick_assignees = true
+    self
+  end
+
+  # Make every assignee write fail as gh does for an issue the token
+  # cannot write.
+  def refuse_assign!
+    @refuse_assign = true
+    self
+  end
+
+  # @return [Array<String>] the issue's assignees as the writes left them
+  def assignees(ref)
+    @assignee_sets[ref.to_s].dup
   end
 
   # The native sub-issues of a plan, as `dev plan pull` renders them.
@@ -137,9 +167,26 @@ class FakePlanIssues < Dev::Plan::Issues
     @writes << [:reorder_sub_issues, parent.to_s, refs.map(&:to_s)]
   end
 
-  def assign(ref, logins)
-    @writes << [:assign, ref.to_s, logins]
-    logins.dup
+  # Assignees as GitHub holds them: a write answers the logins read back,
+  # and one the readback does not show is the port's typed refusal.
+  def assign(ref, login)
+    refuse("repos/#{ref.owner_repo}/issues/#{ref.number}/assignees") if @refuse_assign
+    @writes << [:assign, ref.to_s, login]
+    @assignee_sets[ref.to_s] = (assignees(ref) + [login]).uniq unless @stick_assignees
+    after = assignees(ref)
+    raise Dev::Plan::Issues::AssigneeUnchangedError, "#{login} could not be assigned to #{ref}: not among its assignees after the write" unless after.include?(login)
+
+    after
+  end
+
+  def unassign(ref, login)
+    refuse("repos/#{ref.owner_repo}/issues/#{ref.number}/assignees") if @refuse_assign
+    @writes << [:unassign, ref.to_s, login]
+    @assignee_sets[ref.to_s] = assignees(ref) - [login] unless @stick_assignees
+    after = assignees(ref)
+    raise Dev::Plan::Issues::AssigneeUnchangedError, "#{login} could not be unassigned from #{ref}: still among its assignees after the write" if after.include?(login)
+
+    after
   end
 
   def add_blocked_by(issue, blocker)

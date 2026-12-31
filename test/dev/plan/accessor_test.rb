@@ -3560,7 +3560,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Then "#1's label is gone and #2's stays; the held prerequisite never ran and #10 waits on it"
     issues.labels(demo_ref(1)) == []
     issues.labels(demo_ref(2)) == ["held"]
-    ui.rows.include?([:spin, "Lifting the hold on #{REPO}#1", 1])
+    ui.rows.include?([:spin, "Driving from #{REPO}#1", 1])
     notes(ui).include?("{{v}} lifted the hold on #{REPO}#1 — its nodes may run; a held plan it reaches stays held.")
     executor.dispatches.empty?
     notes(ui).include?("⛔ blocked     demo#10  Base")
@@ -3624,6 +3624,157 @@ class Dev::Plan::AccessorTest < Minitest::Test
     notes(ui).include?("would clear `failed` on #{REPO}#1")
     notes(ui).include?("would dispatch demo#10 of demo#1")
     !notes(ui).include?("{{i}} --local implies --watch: a node finishes inside this process.")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  # plans#139, *driving is claiming* (dev#1296): `build <ref>` goes through
+  # BoardActs#drive — the claim when the plan is nobody's, the refusal
+  # naming whose it is — before anything is lifted or started.
+  test "build of a plan nobody drives claims it for the driving identity, says so in one line, and drives it: the nodes read the login" do
+    Given "a plan with no assignee; the store follows the assignee write, as GitHub does"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    store = linear_plan_store(driver: OPERATOR)
+    store.add("#{REPO}#1", title: "Plan", assignees: [])
+    accessor, issues, executor = build_plan_env(dir, store, ui: ui)
+    issues.define_singleton_method(:assign) do |ref, login|
+      super(ref, login).tap { |after| store.add("#{REPO}#1", title: "Plan", assignees: after) }
+    end
+
+    When
+    accessor.build("1", environment: {})
+
+    Then
+    issues.writes.include?([:assign, "#{REPO}#1", OPERATOR])
+    issues.assignees(demo_ref(1)) == [OPERATOR]
+    ui.rows.include?([:spin, "Driving from #{REPO}#1", 1])
+    notes(ui).include?("{{v}} claimed #{REPO}#1 for `#{OPERATOR}` — its driver until released")
+    executor.dispatches.map(&:node) == [demo_ref(10)]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build of a plan another identity drives is refused naming the login — nothing claimed, lifted or started — the plan's row on the stream first" do
+    Given "alice's plan, held"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, issues, executor = build_plan_env(dir, linear_plan_store(plan_labels: ["held"], driver: "alice"), ui: ui)
+    issues.seed_label(demo_ref(1), "held")
+
+    When
+    error = assert_raises(Dev::Plan::Accessor::DrivenByAnotherError) { accessor.build("1", environment: {}) }
+
+    Then
+    error.message == "#{REPO}#1 is driven by `alice`"
+    issues.writes == []
+    issues.labels(demo_ref(1)) == ["held"]
+    executor.dispatches.empty?
+    notes(ui).include?("🪪 driven-by   demo#1  Plan")
+    notes(ui).include?("                       ↳ driven by `alice`")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build --json of a plan another identity drives writes the plan's `driven-by` state with the login before refusing" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    out = StringIO.new
+    accessor, = build_plan_env(dir, linear_plan_store(driver: "alice"), ui: RecordingUi.new)
+
+    When
+    assert_raises(Dev::Plan::Accessor::DrivenByAnotherError) { accessor.build("1", json: true, out: out, err: StringIO.new, environment: {}) }
+
+    Then
+    events = out.string.lines.map { |line| JSON.parse(line) }.reject { |event| event.fetch("event") == "check" }
+    events.map { |event| event.values_at("event", "ref", "state", "driver") } == [["state", "#{REPO}#1", "driven-by", "alice"]]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a claim whose readback lacks the login is the hold error, the port's words; a claim another relay wins is refused as theirs" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    store = linear_plan_store
+    store.add("#{REPO}#1", title: "Plan", assignees: [])
+    accessor, issues, executor = build_plan_env(dir, store, ui: RecordingUi.new)
+    issues.stick_assignees!
+    raced_dir = Dir.mktmpdir("ai-flow-acc-test-")
+    raced, raced_issues, = build_plan_env(raced_dir, store, ui: RecordingUi.new)
+    raced_issues.seed_assignee(demo_ref(1), "bob")
+
+    When
+    stuck = assert_raises(Dev::Plan::Accessor::HoldError) { accessor.build("1", environment: {}) }
+    won = assert_raises(Dev::Plan::Accessor::DrivenByAnotherError) { raced.build("1", environment: {}) }
+
+    Then
+    stuck.message == "#{REPO}#1 could not be driven from — #{OPERATOR} could not be assigned to #{REPO}#1: not among its assignees after the write"
+    won.message == "#{REPO}#1 is driven by `bob` after the write"
+    executor.dispatches.empty?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+    FileUtils.rm_rf(raced_dir)
+  end
+
+  test "build --dry of a plan #{label} says what a build would do about its driver, claiming nothing" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    store = linear_plan_store
+    store.add("#{REPO}#1", title: "Plan", assignees: assignees)
+    accessor, issues, executor = build_plan_env(dir, store, ui: ui)
+
+    When
+    accessor.build("1", dry: true, environment: {})
+
+    Then
+    issues.writes == []
+    executor.dispatches.empty?
+    notes(ui).include?("{{i}} would claim #{REPO}#1 for `#{OPERATOR}`") == (assignees == [])
+    notes(ui).include?("{{i}} #{REPO}#1 is driven by `alice` — a build would refuse") == (assignees == ["alice"])
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                    | assignees
+    "nobody drives"          | []
+    "the operator drives"    | ["operator"]
+    "alice drives"           | ["alice"]
+  end
+
+  test "build --reach claims a blocker in a plan nobody drives and runs it; one another identity drives is waited on, the owner named" do
+    Given "demo#1's node waits on demo#20 of demo#2, handed to nobody, and on demo#30 of demo#3, alice's; the store follows the assignee write"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    store = FakePlanStore.new
+      .add("#{REPO}#1", title: "Plan", assignees: [OPERATOR])
+      .add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", blocked_by: ["#{REPO}#20", "#{REPO}#30"])
+      .add("#{REPO}#2", title: "Other plan")
+      .add("#{REPO}#20", title: "Prereq", parent: "#{REPO}#2")
+      .add("#{REPO}#3", title: "Alice's plan", assignees: ["alice"])
+      .add("#{REPO}#30", title: "Her prereq", parent: "#{REPO}#3")
+    accessor, issues, executor = build_plan_env(dir, store, ui: ui)
+    issues.define_singleton_method(:assign) do |ref, login|
+      super(ref, login).tap { |after| store.add("#{REPO}#20", title: "Prereq", parent: "#{REPO}#2", assignees: after) }
+    end
+
+    When
+    accessor.build("1", reach: true, environment: {})
+
+    Then "demo#20 is claimed and dispatched; demo#30 is alice's — an external blocker, never started, its row naming her"
+    issues.writes == [[:assign, "#{REPO}#20", OPERATOR]]
+    executor.dispatches.map(&:node) == [demo_ref(20)]
+    notes(ui).include?("{{i}} enters demo#2 — runs demo#20")
+    notes(ui).include?("{{i}} waits on demo#3 — demo#30 (driven by `alice`)")
+    notes(ui).include?("🪪 driven-by   demo#30  Her prereq (demo#3)")
+    notes(ui).include?("                        ↳ driven by `alice`")
+    notes(ui).include?("                        ↳ blocked by demo#20 (ready), demo#30 (driven-by)")
 
     Cleanup
     FileUtils.rm_rf(dir)

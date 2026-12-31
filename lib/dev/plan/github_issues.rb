@@ -135,22 +135,38 @@ module Dev
         raise Error, "#{parent}'s sub-issues read back as #{read_back.join(", ")}, not the order written" unless read_back == refs.map(&:to_s)
       end
 
-      # Assign logins to an issue — a manual node to its plan's champion.
+      # Assign a login to an issue beside its assignees. GitHub answers
+      # the issue after the write, and silently leaves out a login it
+      # cannot assign (no repo access), so the assignees read back are
+      # the verdict.
       #
       # @param ref [Dev::Plan::IssueRef]
-      # @param logins [Array<String>]
+      # @param login [String]
       # @return [Array<String>] the issue's assignees, read back
-      # @raise [Error] when the write fails or a login is not assignable
-      sig { override.params(ref: IssueRef, logins: T::Array[String]).returns(T::Array[String]) }
-      def assign(ref, logins)
-        out = gh_api("repos/#{ref.owner_repo}/issues/#{ref.number}/assignees", method: "POST", input: JSON.generate({ assignees: logins }))
-        assignees = T.cast(JSON.parse(out), T::Hash[String, T.untyped]).fetch("assignees").map { |user| user.fetch("login").to_s }
-        unassigned = logins - assignees
-        raise Error, "#{unassigned.join(", ")} could not be assigned to #{ref}" unless unassigned.empty?
+      # @raise [AssigneeUnchangedError] the login is not among the assignees read back: not assignable
+      # @raise [Error] when the write fails
+      sig { override.params(ref: IssueRef, login: String).returns(T::Array[String]) }
+      def assign(ref, login)
+        assignees = write_assignees(ref, login, method: "POST")
+        raise AssigneeUnchangedError, "#{login} could not be assigned to #{ref}: not among its assignees after the write" unless assignees.include?(login)
 
         assignees
-      rescue JSON::ParserError, KeyError, TypeError, NoMethodError => e
-        raise Error, "unexpected gh api response: #{e.message}"
+      end
+
+      # Take one login off an issue's assignees. The assignees read back
+      # are the verdict, as for `assign`.
+      #
+      # @param ref [Dev::Plan::IssueRef]
+      # @param login [String]
+      # @return [Array<String>] the issue's assignees, read back
+      # @raise [AssigneeUnchangedError] the login is still among the assignees read back
+      # @raise [Error] when the write fails
+      sig { override.params(ref: IssueRef, login: String).returns(T::Array[String]) }
+      def unassign(ref, login)
+        assignees = write_assignees(ref, login, method: "DELETE")
+        raise AssigneeUnchangedError, "#{login} could not be unassigned from #{ref}: still among its assignees after the write" if assignees.include?(login)
+
+        assignees
       end
 
       # Record that `issue` is blocked by `blocker` — the edge `/build --split`
@@ -376,6 +392,23 @@ module Dev
       sig { params(json: String).returns(T::Array[String]) }
       def label_names(json)
         T.cast(JSON.parse(json), T::Array[T::Hash[String, T.untyped]]).map { |label| label.fetch("name").to_s }
+      rescue JSON::ParserError, KeyError, TypeError, NoMethodError => e
+        raise Error, "unexpected gh api response: #{e.message}"
+      end
+
+      # One write to the issue's assignees endpoint — a POST adds, a
+      # DELETE removes — answered with the assignees of the issue GitHub
+      # returns after it.
+      #
+      # @param ref [Dev::Plan::IssueRef]
+      # @param login [String]
+      # @param method [String] `POST` or `DELETE`
+      # @return [Array<String>] the issue's assignees, read back
+      # @raise [Error] when the write fails or the response is not an issue
+      sig { params(ref: IssueRef, login: String, method: String).returns(T::Array[String]) }
+      def write_assignees(ref, login, method:)
+        out = gh_api("repos/#{ref.owner_repo}/issues/#{ref.number}/assignees", method: method, input: JSON.generate({ assignees: [login] }))
+        T.cast(JSON.parse(out), T::Hash[String, T.untyped]).fetch("assignees").map { |user| user.fetch("login").to_s }
       rescue JSON::ParserError, KeyError, TypeError, NoMethodError => e
         raise Error, "unexpected gh api response: #{e.message}"
       end

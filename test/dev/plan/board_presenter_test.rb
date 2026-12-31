@@ -923,6 +923,96 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  # plans#139, *driving is claiming* (dev#1296): `b` is the same act as
+  # `dev plan build` — the claim when the plan is nobody's, said on the
+  # footer; another identity's plan refused naming them.
+  test "b on a plan nobody drives claims it for the record's identity and lifts its hold: the footer says the claim, the store reads the assignee, the flag lifts" do
+    Given "an opened plan — held, unassigned — whose driver started paused"
+    dir = Dir.mktmpdir("dev-plan-board-")
+    issues = FakeLabelStore.new.seed(ref("plans#1"), "held")
+    presenter, view, record = presenter_over(dir, plan: leaf_plan(assignees: [], plan_labels: ["held"]), parent: [pause_event(true)], issues: issues)
+    record.pause
+    presenter.on_snapshot
+    before = view.last_frame
+
+    When
+    presenter.on_key(Key::Build)
+
+    Then "the rows read the readbacks in the same frame: the hold gone, as the driver's next pass will derive them"
+    view.last_frame.footer == "driving plans#1 — claimed for `operator` and lifted held"
+    issues.writes == [[:assign, "#{PLANS}#1", "operator"], [:remove, "#{PLANS}#1", "held"]]
+    issues.assignees(ref("plans#1")) == ["operator"]
+    !record.paused?
+    record.woken_at.is_a?(Time)
+    before.rows.any? { |row| row.mark == Dev::Plan::State::Held }
+    view.last_frame.rows.none? { |row| row.mark == Dev::Plan::State::Held }
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "b on a plan another identity drives is refused on the footer, naming the login; nothing written, the flag standing" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    issues = FakeLabelStore.new
+    presenter, view, record = presenter_over(dir, plan: leaf_plan(assignees: ["alice"]), parent: [pause_event(true)], issues: issues)
+    record.pause
+    presenter.on_snapshot
+
+    When
+    presenter.on_key(Key::Build)
+
+    Then
+    view.last_frame.footer == "plans#1 is driven by `alice`"
+    view.last_frame.keys == PAUSED_PLAN_KEYS
+    issues.writes == []
+    record.paused?
+    record.woken_at.nil?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "b over a record from before the identity was kept has nothing to claim with, and says so; the flag standing" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    records, record = records_of(dir, parent: [pause_event(true)], identity: nil)
+    pull_files(dir, leaf_plan(assignees: []))
+    view = FakeBoardView.new(size: [12, 120])
+    presenter = Dev::Plan::BoardPresenter.new(view: view, record: record, acts: Dev::Plan::BoardActs.new(issues: FakeLabelStore.new, store: FakePlanStore.new), records: records)
+    feed(presenter, record)
+    presenter.on_snapshot
+    presenter.on_tick(ended: false)
+    record.pause
+
+    When
+    presenter.on_key(Key::Build)
+
+    Then
+    view.last_frame.footer == "cannot build — this driver's record names no identity to claim plans#1 for; `dev plan open plans#1 --local` starts one that does"
+    record.paused?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "b over rows read off the stream — no plan files pulled — has no driver to read, and says so" do
+    Given "a record whose driver predates the files"
+    dir = Dir.mktmpdir("dev-plan-board-")
+    presenter, view, record = presenter_over(dir, plan: nil, parent: [pause_event(true)])
+    record.pause
+
+    When
+    presenter.on_key(Key::Build)
+
+    Then
+    view.last_frame.footer == "cannot build — no plan files to read plans#1's driver from; `f` refreshes them"
+    record.paused?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "b with a failure finding standing is refused: the footer counts the failures and points at the ✗ rows; the flag stays — #{failures.size} failure(s)" do
     Given
     dir = Dir.mktmpdir("dev-plan-board-")
@@ -960,9 +1050,9 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
 
     Then "the refusal is the footer until the next key; the keys line still offers b, the flag standing"
     view.frames.fetch(2).footer == PAUSED
-    view.frames.fetch(3).footer == "the driver of plans#1 is still paused after the write"
+    view.frames.fetch(3).footer == "plans#1 is still paused after the write"
     view.frames.fetch(3).keys == PAUSED_PLAN_KEYS
-    view.frames.fetch(4).footer == "the driver of plans#1 is still paused after the write"
+    view.frames.fetch(4).footer == "plans#1 is still paused after the write"
     view.frames.fetch(4).keys == PAUSED_PLAN_KEYS
     record.paused?
     record.woken_at.nil?

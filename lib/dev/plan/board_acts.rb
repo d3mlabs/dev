@@ -4,9 +4,11 @@
 require_relative "../value_equality"
 require_relative "board_model"
 require_relative "build_record"
+require_relative "driver_identity"
 require_relative "issue_ref"
 require_relative "issues"
 require_relative "node"
+require_relative "reach"
 require_relative "resumable_mark"
 require_relative "rework_ledger"
 require_relative "store"
@@ -46,6 +48,14 @@ module Dev
     # the one comment the driver counts its passes in, edited back to
     # none, so the `rework` derivation starts the passes over — the one
     # exit from a cap spent, as from a hold and from a failure.
+    #
+    # Driving is claiming (plans#139; dev#1296): `drive` is what `dev
+    # plan build <ref>` and the board's `b` both do before anything
+    # runs — the ref assigned to the driving identity when nobody drives
+    # it, judged by the driver derived from the assignees read back;
+    # refused, naming the login, when another identity does; the ref's
+    # marks lifted; a driver's `paused` flag lifted. `open` claims
+    # nothing: a plan opens as it is, for `b` to claim.
     class BoardActs
       extend T::Sig
 
@@ -58,7 +68,8 @@ module Dev
           Resume = new("resume")
           # The driver's `paused` flag set: the board's `p`.
           Pause = new("pause")
-          # The driver's `paused` flag lifted: the board's `b`.
+          # Driving from an issue — the claim, its marks lifted, the
+          # driver's `paused` flag lifted: `dev plan build`, the board's `b`.
           Drive = new("drive")
           # A rework request into the driver's record: `dev plan rework`.
           Rework = new("rework")
@@ -67,14 +78,14 @@ module Dev
 
       # The acts on the driver's record rather than the store: their
       # subject is the driver of the ref, not the ref.
-      RECORD_ACTS = T.let([Act::Pause, Act::Drive].freeze, T::Array[Act])
+      RECORD_ACTS = T.let([Act::Pause].freeze, T::Array[Act])
 
       # What a write the store or the system refused says of each act,
       # before their own words.
       NOT_DONE = T.let(
         {
           Act::Hold => "could not be held", Act::Resume => "could not be resumed",
-          Act::Pause => "could not be paused", Act::Drive => "could not be set driving",
+          Act::Pause => "could not be paused", Act::Drive => "could not be driven from",
           Act::Rework => "could not be asked to rework",
         }.freeze,
         T::Hash[Act, String],
@@ -91,10 +102,13 @@ module Dev
         # Whether anything was written: false when the readback already
         # stood as asked — an issue already held, one carrying neither mark.
         const :written, T::Boolean
-        # The marks a resume lifted, in the order said; empty otherwise.
+        # The marks a resume or a drive lifted, in the order said; empty otherwise.
         const :lifted, T::Array[ResumableMark], default: []
         # Whether a resume reset the rework count on the node's PR (dev#1338).
         const :count_reset, T::Boolean, default: false
+        # The identity a drive claimed the ref for (plans#139, *driving
+        # is claiming*); nil when the identity already drove it.
+        const :claimed, T.nilable(DriverIdentity), default: nil
 
         # What a resume says of the count it reset.
         COUNT_RESET = "reset the rework count"
@@ -103,9 +117,11 @@ module Dev
         # held`, `resumed demo#10 — lifted held and cleared failed`,
         # `resumed demo#10 — cleared failed and reset the rework count`,
         # `demo#10 is neither held nor failed, and carries no rework
-        # count`, `paused the driver of plans#1`, `set the driver of
-        # plans#1 driving`, `rework asked for demo#10 — the row follows at
-        # the driver's next pass`, `a rework of demo#10 is already asked`.
+        # count`, `paused the driver of plans#1`, `driving plans#1 —
+        # claimed for `jp` and lifted held`, `driving plans#1`, `plans#1
+        # is already driven, and carries no mark`, `rework asked for
+        # demo#10 — the row follows at the driver's next pass`, `a
+        # rework of demo#10 is already asked`.
         #
         # @param from [String, nil] "owner/repo" the ref is shortened against; nil spells it whole
         # @return [String]
@@ -117,7 +133,7 @@ module Dev
           when Act::Hold then written ? "held #{subject}" : "#{subject} is already held"
           when Act::Resume then written ? "resumed #{subject} — #{resumed_words}" : "#{subject} is neither held nor failed, and carries no rework count"
           when Act::Pause then "paused #{subject}"
-          when Act::Drive then "set #{subject} driving"
+          when Act::Drive then written ? "driving #{subject}#{driven_words}" : "#{subject} is already driven, and carries no mark"
           when Act::Rework then written ? "rework asked for #{subject} — the row follows at the driver's next pass" : "a rework of #{subject} is already asked"
           else T.absurd(kind)
           end
@@ -125,7 +141,7 @@ module Dev
 
         sig { override.returns(T::Array[T.anything]) }
         def equality_members
-          [act, ref, written, lifted, count_reset]
+          [act, ref, written, lifted, count_reset, claimed]
         end
 
         private
@@ -134,6 +150,15 @@ module Dev
         sig { returns(String) }
         def resumed_words
           (lifted.map(&:resumed) + (count_reset ? [COUNT_RESET] : [])).join(" and ")
+        end
+
+        # @return [String] what a drive wrote to the issue, after a dash — the
+        #   claim, the marks lifted — or nothing when it wrote only the driver's flag
+        sig { returns(String) }
+        def driven_words
+          identity = claimed
+          words = (identity ? ["claimed for `#{identity.login}`"] : []) + lifted.map(&:resumed)
+          words.empty? ? "" : " — #{words.join(" and ")}"
         end
       end
 
@@ -148,8 +173,13 @@ module Dev
         # The issue acted on; the driver's ref for the record's acts.
         const :ref, IssueRef
         # Why, said of the subject: `does not carry `held` after the
-        # write`, `could not be held — gh api … HTTP 403`.
+        # write`, `could not be held — gh api … HTTP 403`, `is driven by
+        # `jp``.
         const :reason, String
+        # The identity that drives the ref when that is the refusal
+        # (plans#139, *driving is claiming*): what a verb raises its
+        # driven-by error on; nil for every other reason.
+        const :driver, T.nilable(DriverIdentity), default: nil
 
         # @param from [String, nil] "owner/repo" the ref is shortened against; nil spells it whole
         # @return [String] `demo#10 still carries `held` after the write`
@@ -160,8 +190,17 @@ module Dev
 
         sig { override.returns(T::Array[T.anything]) }
         def equality_members
-          [act, ref, reason]
+          [act, ref, reason, driver]
         end
+      end
+
+      # What lifting an issue's marks left: the marks it carried, the
+      # labels the store last answered, and the mark it still carries
+      # after its removal, if one — the marks after that one untouched.
+      class Lift < T::Struct
+        const :marks, T::Array[ResumableMark]
+        const :after, T::Array[String]
+        const :stuck, T.nilable(ResumableMark)
       end
 
       # What every act answers.
@@ -229,20 +268,16 @@ module Dev
       sig { params(ref: IssueRef, model: T.nilable(BoardModel), record: T.nilable(BuildRecord)).returns(Result) }
       def resume(ref, model: nil, record: nil)
         pull_request = @store.fetch_leaf(ref).pull_request
-        after = @issues.labels(ref)
-        marks = ResumableMark::ALL.select { |mark| after.include?(mark.label) }
-        stuck = marks.find do |mark|
-          after = @issues.remove_label(ref, mark.label)
-          after.include?(mark.label)
-        end
+        lift = lift_marks(ref)
+        stuck = lift.stuck
         return Refused.new(act: Act::Resume, ref: ref, reason: "still carries `#{stuck.label}` after the write") if stuck
 
         count_reset = !pull_request.nil? && !pull_request.merged? && @ledger.reset(pull_request, node: ref)
-        return Acted.new(act: Act::Resume, ref: ref, written: false) if marks.empty? && !count_reset
+        return Acted.new(act: Act::Resume, ref: ref, written: false) if lift.marks.empty? && !count_reset
 
         # The labels as the store answers them — unchanged when only the count was reset — and the driver woken either way.
-        apply_labels(ref, after, model, record)
-        Acted.new(act: Act::Resume, ref: ref, written: true, lifted: marks, count_reset: count_reset)
+        apply_labels(ref, lift.after, model, record)
+        Acted.new(act: Act::Resume, ref: ref, written: true, lifted: lift.marks, count_reset: count_reset)
       rescue Issues::Error, Store::UnreadableError, Store::RateLimitedError, SystemCallError => e
         Refused.new(act: Act::Resume, ref: ref, reason: not_done(Act::Resume, e))
       end
@@ -264,23 +299,52 @@ module Dev
         Refused.new(act: Act::Pause, ref: record.driver.ref, reason: not_done(Act::Pause, e))
       end
 
-      # The driver's flag lifted — its next pass dispatches what is ready
-      # — judged by the flag read back off the record. The removal itself
-      # never raises (a flag it cannot remove is left), so the readback
-      # is the verdict; the wake after it may.
+      # Driving from a ref (plans#139, *driving is claiming*; dev#1296),
+      # in the sequence *a tick* gives: the ref's driver read off the
+      # reach — its own driving assignee, else its nearest ancestor's —
+      # and when it is nobody's, the identity assigned to it and judged
+      # by the driver the assignees read back derive (a race the other
+      # relay won reads back as theirs); another identity's is refused
+      # naming the login, nothing written; the identity's own is nothing
+      # to claim. Then the ref's marks lifted as `resume` lifts them,
+      # one readback each; then, for a driver's record, its `paused`
+      # flag lifted and read back (the removal itself never raises — a
+      # flag it cannot remove is left — so the readback is the verdict),
+      # and the driver woken, so its next pass reads what was written.
+      # `dev plan build <ref>` and the board's `b` are both this call.
       #
-      # @param record [BuildRecord] the driver's
-      # @param model [BoardModel, nil] the board's model the readback is applied to; none from a verb
+      # @param ref [IssueRef] the plan, sub-plan or leaf to drive from
+      # @param identity [DriverIdentity] the identity driving
+      # @param reach [Reach] the ref's reach, as the store last read it — where the ref's driver is derived
+      # @param model [BoardModel, nil] the board's model the readbacks are applied to; none from a verb
+      # @param record [BuildRecord, nil] the driver's record whose flag is lifted and whose wake is touched; none from a verb
       # @return [Acted, Refused]
-      sig { params(record: BuildRecord, model: T.nilable(BoardModel)).returns(Result) }
-      def drive(record, model: nil)
-        record.unpause
-        return Refused.new(act: Act::Drive, ref: record.driver.ref, reason: "is still paused after the write") if record.paused?
+      # @raise [KeyError] a ref the reach never loaded
+      sig do
+        params(ref: IssueRef, identity: DriverIdentity, reach: Reach, model: T.nilable(BoardModel), record: T.nilable(BuildRecord)).returns(Result)
+      end
+      def drive(ref, identity:, reach:, model: nil, record: nil)
+        driver = reach.driver_of(ref)
+        return Refused.new(act: Act::Drive, ref: ref, reason: "is driven by `#{driver.login}`", driver: driver) if driver && driver != identity
 
-        apply_paused(false, model, record)
-        Acted.new(act: Act::Drive, ref: record.driver.ref, written: true)
-      rescue SystemCallError => e
-        Refused.new(act: Act::Drive, ref: record.driver.ref, reason: not_done(Act::Drive, e))
+        claimed = driver.nil? ? claim(ref, identity, model) : nil
+        return claimed if claimed.is_a?(Refused)
+
+        lift = lift_marks(ref)
+        stuck = lift.stuck
+        return Refused.new(act: Act::Drive, ref: ref, reason: "still carries `#{stuck.label}` after the write") if stuck
+
+        model&.apply_labels(ref, lift.after) unless lift.marks.empty?
+        if record
+          record.unpause
+          return Refused.new(act: Act::Drive, ref: ref, reason: "is still paused after the write") if record.paused?
+
+          model&.apply_paused(false)
+          record.wake
+        end
+        Acted.new(act: Act::Drive, ref: ref, written: !claimed.nil? || !lift.marks.empty? || !record.nil?, lifted: lift.marks, claimed: claimed)
+      rescue Issues::Error, SystemCallError => e
+        Refused.new(act: Act::Drive, ref: ref, reason: not_done(Act::Drive, e))
       end
 
       # A rework of a node asked of its driver (dev#1334; dispatched under
@@ -310,6 +374,46 @@ module Dev
       end
 
       private
+
+      # The claim: the identity assigned to the ref, judged by the driver
+      # the assignees read back derive (`DriverIdentity.among`, the rule
+      # every relay reads a node's driver by). Another identity there
+      # after the write — a relay that claimed first, a human the store
+      # listed between the read and the write — is theirs, not ours.
+      #
+      # @param ref [IssueRef] the ref nobody drives
+      # @param identity [DriverIdentity] the identity claiming it
+      # @param model [BoardModel, nil] the board's model the readback is applied to; none from a verb
+      # @return [DriverIdentity, Refused] the identity, now the ref's driver; or the refusal naming whose it is
+      # @raise [Issues::Error] the store's refusal of the write, or a readback without the login
+      sig { params(ref: IssueRef, identity: DriverIdentity, model: T.nilable(BoardModel)).returns(T.any(DriverIdentity, Refused)) }
+      def claim(ref, identity, model)
+        after = @issues.assign(ref, identity.login)
+        other = DriverIdentity.among(after)
+        return Refused.new(act: Act::Drive, ref: ref, reason: "is driven by `#{other}` after the write", driver: other) unless other == identity
+
+        model&.apply_assignees(ref, after)
+        identity
+      end
+
+      # The marks the ref carries lifted, one readback each in
+      # `ResumableMark::ALL`'s order: the first mark the store still
+      # answers after its removal stops the lifting, the marks after it
+      # untouched.
+      #
+      # @param ref [IssueRef]
+      # @return [Lift] the marks carried, the labels last answered, the mark stuck if one
+      # @raise [Issues::Error] the store's refusal of a read or a write
+      sig { params(ref: IssueRef).returns(Lift) }
+      def lift_marks(ref)
+        after = @issues.labels(ref)
+        marks = ResumableMark::ALL.select { |mark| after.include?(mark.label) }
+        stuck = marks.find do |mark|
+          after = @issues.remove_label(ref, mark.label)
+          after.include?(mark.label)
+        end
+        Lift.new(marks: marks, after: after, stuck: stuck)
+      end
 
       # Why a rework of the node is not to be asked, if it is not.
       #
