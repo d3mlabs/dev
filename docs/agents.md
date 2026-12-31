@@ -262,7 +262,9 @@ PR — GitHub's `mergeable` and the check rollup on its head commit — and
 a PR that conflicts or whose checks failed is no base: the dependent
 reads `blocked by dev#10 (built, PR conflicting — <pr url>)`, the
 blocker stays `built` (the PR is a row under it, never a state of the
-node) and is never dispatched again — a hand mends the branch. A PR
+node) and is dispatched again only when a hand asks for a rework of it
+— `x` on its row at the board, or `dev plan rework <node>` (*Driving a
+plan*, below). A PR
 GitHub has not finished judging (`mergeable` unknown, checks running) is
 a wait, not a base yet; a commit with no checks at all counts as green.
 A PR carrying the `workflows-patch` label is no base whatever its checks
@@ -841,7 +843,8 @@ when one has no PR to stand on — `ai-flow#253 is blocked by ai-flow#252
 (ready) — a blocker with no PR to stack on; \`--reach\` builds it
 first` — or when the PR it has cannot merge — `… is blocked by
 ai-flow#252 (built, PR conflicting — <pr url>) — a blocker whose PR is
-no base until it merges cleanly and green`, which no selection mends.
+no base until it merges cleanly and green`, which no selection mends (a
+rework does: *A conflicting or red PR*, below).
 No question is asked, on a terminal or off one. `--reach`
 selects the **reach** instead: the subtree plus, transitively, every
 node its nodes are blocked by, in whatever plan; before the first pass
@@ -878,6 +881,51 @@ the first pass, a PR or a closure outranks it; the driver does not retry
 it. A node whose run exited busy keeps that state the same way. A node
 whose run succeeded is not started again while GitHub has yet to show
 its mark: the next read shows the PR or the closure.
+
+**A conflicting or red PR.** A built node whose PR reads 💥
+`conflicting` (its head does not merge into its base) or ❌ `red` (a
+check failed) is no base for its dependents, and the driver does not
+take it up on its own (plans#128's phase 0: the hand's path); a hand
+asks for the **rework**, and the driver runs it. From [the
+board](#the-board), `x` on the node's row or on its PR row; from a
+terminal, `dev plan rework <node>`. Both are one act, `BoardActs#rework`:
+a request — an empty file, `rework/<node number>` under the local
+driver's record (*The record*, below) — written and read back, the
+driver woken; the footer or the verb's last line says what it came to
+(`rework asked for dev#10 — the row follows at the driver's next
+pass`; `a rework of dev#10 is already asked`; or the refusal — a node
+with no open PR, a PR that is a base (⏳ `pending`, ✋ `mergeable`, 🧩
+`patch`: `dev#10 has a PR whose standing is mergeable, not conflicting
+or red — nothing to rework`), a pass of the node in flight, a driver
+that is not running or is a dispatched one — `is built by a dispatched
+driver (build <id>) — a rework runs under a local one: \`dev plan open
+<plan> --local\``). Nothing of the request goes to GitHub, and no row
+changes at the key: the node's details read `rework: requested — the
+driver's next pass reworks the PR` until then. At its next pass the
+driver dispatches `dev plan build-node <plan> <node> --rework` for a
+`built` node whose PR is still 💥 or ❌ and whose record carries the
+request, clearing the request as it dispatches — one request is one
+pass — and the row reads ⏳ `running` from the run record, then the
+PR's standing from GitHub once the pass pushed. A request on a PR that
+became a base, merged or went between the ask and the pass is dropped
+undispatched and said (`rework of dev#10 dropped — its PR is mergeable
+— <pr url>`; the `rework` event of the stream, below); a paused driver
+neither dispatches nor drops one, and keeps it for the pass after the
+flag lifts. The pass is [the node's pass](#building-a-node) on its
+existing branch rather than a fresh one: a worktree on the PR's head,
+the branch squashed to one commit from its fork point and rebased onto
+the PR's base — a rebase that stops on conflicts is handed to the agent
+as the unmerged paths and continued after it; markers left fail the
+pass with the branch as it was — then `dev up`, the agent's pass with
+the repo's verbs, and a push to the same branch under the same PR. No
+new PR, no new branch: the PR keeps its number, its review thread and
+its row, and a dependent stacked on its head rebases onto the new one
+as it does when any blocker moves. The pass's built comment says what
+the rebase came to. `build-node --rework` runs on this machine alone:
+a dispatched driver's record takes no request, and the Actions
+executor refuses a rework dispatch naming `--local` — the dispatched
+rework pass, the `rework` derivation that asks for one without a hand
+and the cap per PR are plans#128's later phases.
 
 **The executor.** Without a flag the build dispatches: each node's pass
 is a `workflow_dispatch` of the plan workflow stub (`dev-plan.yml`, the
@@ -1047,9 +1095,11 @@ link moves whole to its own line rather than being cut:
 
 A built node's PR is a line of its own under the node's, set in by one
 level: the PR's standing in the state column — ⏳ `pending` while its
-checks run or GitHub has yet to say whether it merges, ❌ `red` when it
-conflicts or a check failed, ✋ `mergeable` once it can merge, 🧩
-`patch` while it carries `workflows-patch` — then the PR's
+checks run or GitHub has yet to say whether it merges, 💥 `conflicting`
+when its head does not merge into its base (whatever its checks say of
+a head about to be rewritten), ❌ `red` when a check failed, ✋
+`mergeable` once it can merge, 🧩 `patch` while it carries
+`workflows-patch` — then the PR's
 `owner/repo#n`, its title, on a 🧩 line the notice `workflow patch
 awaits an operator push`, and its page. A merged PR is the node's
 `done`: no PR line.
@@ -1198,12 +1248,14 @@ files as every row does, so a sub-plan whose driver has not started
 reads its nodes' states all the same. A built node's open PR
 is a row of its own under the node, indented as a plan's children
 are: the PR's standing in the state column (⏳ `pending` while checks
-run or mergeability is not yet computed, 💥 `conflicting` when it
-conflicts, ❌ `red` when a check failed, ✋ `mergeable` once it can
-merge — the table dev#1180 fixed — 🧩 `patch` while it carries
-`workflows-patch`, with the notice `workflow patch awaits an operator
-push`), then the PR's `owner/repo#n`, title and page; a merged PR has
-no row, the node reads `done`.
+run or mergeability is not yet computed, 💥 `conflicting` when its
+head does not merge into its base, whatever its checks say, ❌ `red`
+when a check failed, ✋ `mergeable` once it can merge — the table
+dev#1180 fixed, the conflict a standing of its own since plans#128 —
+🧩 `patch` while it carries `workflows-patch`, with the notice
+`workflow patch awaits an operator push`), then the PR's
+`owner/repo#n`, title and page; a merged PR has no row, the node reads
+`done`. A 💥 or ❌ row is what `x` reworks (below).
 The check findings the driver wrote as `check` events (`graph --check`'s,
 said before its first pass) are sublines under their rows — `✗` a
 failure, `i` a notice, each cut to the width — a finding about the plan
@@ -1260,11 +1312,28 @@ failures, ✗ rows`). Every written act also touches the record's
 `wake`, an empty file whose mtime the waiting driver reads every
 second: its next pass is at once, and it reads the same facts the
 board already shows. `f` touches the wake alone — the driver passes
-again and refreshes the files, nothing else changes. The keys line
+again and refreshes the files, nothing else changes. `x` asks the
+driver that builds the focused node for a rework of its 💥 `conflicting`
+or ❌ `red` PR (plans#128, dev#1335) — on the node's own row or on its
+PR row, a sub-plan's node asked of the sub-plan's driver: the request
+is written into that driver's record and read back, the driver woken,
+and the footer says what it came to — `rework asked for ai-flow#253 —
+the row follows at the driver's next pass`, `a rework of ai-flow#253 is
+already asked`, or the refusal (`ai-flow#252 has a PR whose standing
+is mergeable, not conflicting or red — nothing to rework`, `plans#106
+has no open PR to rework`, a pass in flight, a store that would not
+answer) — and no row changes at the key: the row reads ⏳ `running`
+from the run record once the driver dispatches the rework, and the
+PR's standing from GitHub after (*A conflicting or red PR*, above).
+Over a driver that ended nothing is written — its record has no next
+pass — and the footer names what starts one (`no driver of plans#106
+is running — build <id> is finished; \`dev plan open plans#106 --local\`
+starts one`). The keys line
 names what the focused row and the driver answer: `h` on a row that is
 not held, `r` on a `held` or `failed` one, nothing of the kind on a PR
-row; `p` while a running driver drives, `b` while it is paused, `f`
-while it runs, none of the three once the driver ended; always
+row; `x` on a node whose PR is 💥 or ❌ and on that PR row, while the
+driver runs; `p` while a running driver drives, `b` while it is paused,
+`f` while it runs, none of the four once the driver ended; always
 `↑↓ ⏎ ←→ o q`.
 
 ```
@@ -1295,7 +1364,9 @@ alone), its last pass as the run record holds it — status, outcome,
 exit status, the run's `local:<id>`, when it was dispatched and ended,
 its log and its worktree — the one the pass works in while it runs, the
 kept one after a failure, `none — removed by the pass` after a PR or a
-closure; the run's page when the run is GitHub's — and its findings in
+closure; the run's page when the run is GitHub's — the rework request
+the driver's record carries for it (`rework: requested — the driver's
+next pass reworks the PR`, else `none`), and its findings in
 full, each wrapped under its label rather than cut. `l`
 opens the pass log following the file (Esc back to the details) — or,
 when the run is GitHub's, a dispatched driver's node having no log
@@ -1312,6 +1383,7 @@ run:       running · local:20261223T101631Z-0b4e
            dispatched 2026-12-23T10:16:31Z
 log:       /Users/me/.local/state/dev/plan-builds/20261223T101502Z-7c21/254.log
 worktree:  /Users/me/src/github.com/d3mlabs/ai-flow/.git/dev/worktrees/254
+rework:    none
 findings:  none
 
 l log · o open issue · esc back · q detach
@@ -1331,9 +1403,12 @@ driver the in-process executor starts — writes
 `$XDG_STATE_HOME/dev/plan-builds/<dispatch id>/` (default
 `~/.local/state/dev/plan-builds/…`, `DEV_PLAN_BUILDS_DIR` to move it):
 `driver.json` (the ref, the driver's pid, its command line, when it
-started, the checkout it ran from, and `attended` — whether a board
+started, the checkout it ran from, `attended` — whether a board
 sits over it, so it idles at a lull rather than ending; a record from
-before the field reads as unattended), `stream.ndjson` (its own `--json`
+before the field reads as unattended — and `local` — whether it runs
+its passes on this machine, the one kind of driver a rework request
+reaches; a record from before the field reads it off its command),
+`stream.ndjson` (its own `--json`
 stream, every event, appended as emitted), `driver.log` (the driver's
 own stdout and stderr — the log above, as the watcher that started it
 placed them), and per pass `<node number>.log` — the child's stdout and
@@ -1345,7 +1420,12 @@ sets and lifts, read by the driver before every pass starts anything
 empty file whose mtime is the one fact: touched by every act a board
 writes and by its `f`, read every second by the driver waiting between
 passes, which passes again at once when it moved; nothing is ever
-written into it, and a driver from before it never reads it. A sub-plan's
+written into it, and a driver from before it never reads it; and,
+while a hand's rework is asked and not yet dispatched, `rework/<node
+number>` — one empty file per node, written by the board's `x` or `dev
+plan rework <node>`, read by a local driver at each pass and removed as
+it dispatches the rework or drops the request (*A conflicting or red
+PR*). A sub-plan's
 driver writes its record under the id its parent dispatched it by
 (`DEV_PLAN_DISPATCH_ID` on its environment); a driver in a job on
 GitHub writes nothing. The record is not the build: delete any record
@@ -1485,11 +1565,12 @@ frame, spins and notes go to stderr). Every line carries `schema`
 
 ```json
 {"schema":"dev-plan-build/1","event":"check","plan":"d3mlabs/plans#95","level":"notice","ref":"d3mlabs/ai-flow#253","message":"…"}
-{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"ready","glyph":"🟢","reason":null,"pr":null,"pull_request":null,"run":null,"external":true,"sub_plan":false,"nodes":0}
+{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"ready","glyph":"🟢","reason":null,"pr":null,"pull_request":null,"run":null,"external":true,"sub_plan":false,"nodes":0,"rework_requested":false}
 {"schema":"dev-plan-build/1","event":"dispatch","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","id":"20261221T134737Z-aa49","driver_run":null,"run":"https://github.com/d3mlabs/ai-flow/actions/runs/1234","sub_plan":false,"bases":[],"dry":false}
-{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"queued","glyph":"🕒","reason":null,"pr":null,"pull_request":null,"run":"https://github.com/d3mlabs/ai-flow/actions/runs/1234","external":true,"sub_plan":false,"nodes":0}
-{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"built","glyph":"🛠️","reason":null,"pr":"https://github.com/d3mlabs/ai-flow/pull/260","pull_request":{"ref":"d3mlabs/ai-flow#260","url":"https://github.com/d3mlabs/ai-flow/pull/260","head":"ai/252-executor-port","title":"Executor port: the Plan::Executor port","mergeable":"mergeable","checks":"pending","workflows_patch":false,"patch_comment":null,"standing":"pending","glyph":"⏳"},"run":null,"external":true,"sub_plan":false,"nodes":0}
+{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"queued","glyph":"🕒","reason":null,"pr":null,"pull_request":null,"run":"https://github.com/d3mlabs/ai-flow/actions/runs/1234","external":true,"sub_plan":false,"nodes":0,"rework_requested":false}
+{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"built","glyph":"🛠️","reason":null,"pr":"https://github.com/d3mlabs/ai-flow/pull/260","pull_request":{"ref":"d3mlabs/ai-flow#260","url":"https://github.com/d3mlabs/ai-flow/pull/260","head":"ai/252-executor-port","title":"Executor port: the Plan::Executor port","mergeable":"mergeable","checks":"pending","workflows_patch":false,"patch_comment":null,"standing":"pending","glyph":"⏳"},"run":null,"external":true,"sub_plan":false,"nodes":0,"rework_requested":false}
 {"schema":"dev-plan-build/1","event":"pause","plan":"d3mlabs/plans#95","paused":true}
+{"schema":"dev-plan-build/1","event":"rework","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","dropped":true,"pr":"https://github.com/d3mlabs/ai-flow/pull/260","standing":"mergeable"}
 {"schema":"dev-plan-build/1","event":"tally","plan":"d3mlabs/plans#95","built":["d3mlabs/ai-flow#231"],"failed":["d3mlabs/ai-flow#253"],"busy":[],"held":[],"not_planned":[],"manual":[],"stopped":[],"worktrees":{"d3mlabs/ai-flow#253":"/Users/me/src/github.com/d3mlabs/ai-flow/.git/dev/worktrees/253"},"logs":{"d3mlabs/ai-flow#253":"/Users/me/.local/state/dev/plan-builds/20261221T134737Z-aa49/253.log"}}
 ```
 
@@ -1509,8 +1590,14 @@ PR's `ref` (`owner/repo#n`), `url`, `head`, `title`, the `mergeable`
 `success` / `failure` / `none`) GitHub read, `workflows_patch` (true
 while the PR carries the `workflows-patch` label) with `patch_comment`
 (the comment holding the patch, null without one), and the `standing`
-they make (`patch` / `pending` / `red` / `mergeable`) with its `glyph` — null on
-every other node, `pr` keeping the URL as before; `dispatch` is one run
+they make (`patch` / `pending` / `conflicting` / `red` / `mergeable`,
+in the order they are tested — a conflicting PR with red checks is
+`conflicting`) with its `glyph` — null on
+every other node, `pr` keeping the URL as before — and
+`rework_requested`, whether the driver's record carries a hand's
+rework request for the node (true from the ask until the pass that
+dispatches or drops it; false on every node of a driver without a
+record); `dispatch` is one run
 started, with the dispatch `id`, the driver's own run URL when it has
 one (a driver on GitHub) and the run the executor answered (the run's
 page when dispatched, `local:<id>` under `--local`), followed by one
@@ -1524,7 +1611,16 @@ next `state` is the pass after the hold; `pause` is the driver's
 `paused` flag as the pass read it (`"paused":true` — that pass and
 every pass until the next `pause` derive and report and start nothing;
 `false` — the ready nodes dispatch), said only when the value changes,
-a driver driving until it says otherwise, with no node's `ref`; `tally` closes the stream
+a driver driving until it says otherwise, with no node's `ref`;
+`rework` is a hand's rework request the driver dropped undispatched
+(`dropped` true) — the node's PR became a base, merged or went between
+the ask and the pass, so there is nothing to rework — with the node's
+`ref` and `plan`, the open PR's `pr` and `standing` (null once it
+merged or without one), said before the pass's `state` events so the
+rows already read without the request (the terminal line reads `rework
+of ai-flow#252 dropped — its PR is mergeable — <pr url>`); a request
+the pass dispatches is said as its `dispatch`, the pass being `dev plan
+build-node … --rework`; `tally` closes the stream
 with the refs that ended built, failed, busy,
 held, not planned or manual, under `stopped` the refs whose pass a stop
 ended (empty on a build that ran to its end; a reader of an older

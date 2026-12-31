@@ -800,8 +800,9 @@ module Dev
       # blocker with none is refused naming it and the selection that
       # builds it first — a `reach` build runs the blocker instead. A
       # blocker that is built but whose PR is no base (conflicting, red;
-      # dev#1180) is refused naming the PR: no selection mends it, a hand
-      # does, and the driver never re-dispatches it (plans#128).
+      # dev#1180) is refused naming the PR: no selection mends it — a
+      # rework does, and the driver dispatches one only for the request a
+      # hand wrote into its record (`startable?`, dev#1334; plans#128).
       #
       # @param reach [Reach]
       # @param derived [Hash{IssueRef => Derivation::Derived}]
