@@ -19,6 +19,7 @@ require "dev/plan/build_records"
 require "dev/plan/driver_process"
 require "dev/plan/driver_watcher"
 require "support/fake_plan_issues"
+require "support/fake_plan_store"
 
 scenario, root, id = ARGV
 records = Dev::Plan::BuildRecords.new(root: Pathname(root))
@@ -30,7 +31,7 @@ driver = Dev::Plan::DriverProcess.spawn(
 )
 # Off a terminal no board sits, so no key acts: the fake port behind the acts is never asked.
 watcher = Dev::Plan::DriverWatcher.new(
-  driver: driver, records: records, id: id, acts: Dev::Plan::BoardActs.new(issues: FakePlanIssues.new), ui: Dev::NoUi.new(out: $stdout),
+  driver: driver, records: records, id: id, acts: Dev::Plan::BoardActs.new(issues: FakePlanIssues.new, store: FakePlanStore.new), ui: Dev::NoUi.new(out: $stdout),
   out: $stdout, err: $stderr, screen: nil, json: false,
 )
 exit(watcher.run.exitstatus)

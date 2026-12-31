@@ -577,11 +577,11 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
       "           dispatched 2026-12-23T10:00:00Z · ended 2026-12-23T10:05:00Z",
       "log:       /tmp/builds/0001/10.log",
       "worktree:  /tmp/wt/10",
+      "rework:    none",
       "findings:  2 findings (1 failure)",
       "  ✗ depends on demo#99, which is not a node of the plan and will never be, the ref being in another",
       "    org's repo",
       "  i its PR targets main",
-      "",
       "",
       "",
       "",
@@ -641,8 +641,8 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     tree = stream_facts(parent: stream, child: [])
 
     When
-    running = details_lines(tree, model_of(tree).row(ref("demo#10")), run: nil, notice: "a notice", width: 80, height: 8)
-    done = details_lines(tree, model_of(tree).row(ref("demo#11")), run: nil, width: 80, height: 8)
+    running = details_lines(tree, model_of(tree).row(ref("demo#10")), run: nil, notice: "a notice", width: 80, height: 9)
+    done = details_lines(tree, model_of(tree).row(ref("demo#11")), run: nil, width: 80, height: 9)
 
     Then
     running == [
@@ -651,6 +651,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
       "plan:      plans#1",
       "pr:        none",
       "run:       https://github.com/d3mlabs/demo/actions/runs/777",
+      "rework:    none",
       "findings:  none",
       "a notice",
       "l log · o open issue · esc back · q detach",

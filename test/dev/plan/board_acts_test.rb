@@ -8,6 +8,7 @@ require "test_helper"
 require "dev/plan"
 require "support/fake_label_store"
 require "support/fake_plan_store"
+require "support/plan_pull_requests"
 
 # The one service behind `dev plan hold`/`resume` and the board's keys
 # (dev#1278; plans#135): each act a write, a readback and the verdict
@@ -31,11 +32,55 @@ class Dev::Plan::BoardActsTest < Minitest::Test
   end
 
   # A driver's record under a temp dir: the flag's file is the record's.
-  def record_in(dir)
+  # A dispatched driver's unless `local`.
+  def record_in(dir, local: false)
     driver = Dev::Plan::BuildRecord::Driver.new(
-      ref: ref("plans#1"), pid: Process.pid, command: "dev plan open #{PLANS}#1", started_at: Time.now, checkout: Pathname(dir),
+      ref: ref("plans#1"), pid: Process.pid, command: "dev plan open #{PLANS}#1#{" --local" if local}", started_at: Time.now,
+      checkout: Pathname(dir), local: local,
     )
     Dev::Plan::BuildRecords.new(root: Pathname(dir) / "builds").create(id: "20261230T100000Z-0001", driver: driver)
+  end
+
+  # A run record of demo#10's pass in the record, completed with the
+  # outcome, or in flight without one.
+  def run_in(record, outcome: nil)
+    record.write_run(
+      Dev::Plan::BuildRecord::RunRecord.new(
+        ref: ref("demo#10"), dispatch_id: "20261230T100100Z-0010", status: outcome ? Dev::Plan::Run::Status::Completed : Dev::Plan::Run::Status::InProgress,
+        outcome: outcome, exit_status: outcome && 0, pid: 4242, dispatched_at: Time.utc(2026, 12, 30, 10, 1),
+        ended_at: outcome && Time.utc(2026, 12, 30, 10, 2),
+      ),
+    )
+  end
+
+  # The plan's store with demo#10 built on the PR given (none unless told).
+  def store_with(pull_request: nil)
+    FakePlanStore.new
+      .add("plans#1", title: "The plan")
+      .add("demo#10", title: "Base", parent: "plans#1", pull_request: pull_request)
+      .add("demo#11", title: "Dependent", parent: "plans#1", blocked_by: ["demo#10"])
+  end
+
+  # demo#10's PR in the standing given.
+  def pr(mergeable: Dev::Plan::PullRequest::Mergeability::Mergeable, checks: Dev::Plan::PullRequest::Checks::Success, merged: false, labels: [])
+    PlanPullRequests.pull_request(
+      url: "https://github.com/#{REPO}/pull/110", head: "ai/10-base", mergeable: mergeable, checks: checks, merged: merged, labels: labels,
+    )
+  end
+
+  # demo#10's PR by the name of what it waits on, for a Where row: none,
+  # merged, or one per standing.
+  def pr_of(kind)
+    case kind
+    when :none then nil
+    when :merged then pr(merged: true)
+    when :mergeable then pr
+    when :pending then pr(checks: Dev::Plan::PullRequest::Checks::Pending)
+    when :patch then pr(mergeable: Dev::Plan::PullRequest::Mergeability::Conflicting, labels: [Dev::Plan::PullRequest::WORKFLOWS_PATCH_LABEL])
+    when :conflicting then pr(mergeable: Dev::Plan::PullRequest::Mergeability::Conflicting)
+    when :red then pr(checks: Dev::Plan::PullRequest::Checks::Failure)
+    else raise ArgumentError, kind.inspect
+    end
   end
 
   # A board's model over plans#1: demo#10 in the labels given, demo#11
@@ -81,7 +126,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
   test "hold puts `held` on an issue and reads it back; one already held has nothing written and says so" do
     Given
     issues = FakeLabelStore.new.seed(ref("demo#10"), "ai")
-    acts = Acts.new(issues: issues)
+    acts = Acts.new(issues: issues, store: FakePlanStore.new)
 
     When
     first = acts.hold(ref("demo#10"))
@@ -100,7 +145,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
   test "resume lifts #{label}, `held` first, and names what it lifted; an issue carrying neither has nothing written" do
     Given
     issues = FakeLabelStore.new.seed(ref("demo#10"), *carried)
-    acts = Acts.new(issues: issues)
+    acts = Acts.new(issues: issues, store: FakePlanStore.new)
 
     When
     result = acts.resume(ref("demo#10"))
@@ -122,7 +167,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
   test "a label write whose readback disagrees is refused by what the store answers, never by what was asked: #{label}" do
     Given "a store whose writes change nothing"
     issues = FakeLabelStore.new.seed(ref("demo#10"), *carried).stick!
-    acts = Acts.new(issues: issues)
+    acts = Acts.new(issues: issues, store: FakePlanStore.new)
 
     When
     result = acts.public_send(act, ref("demo#10"))
@@ -143,7 +188,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
   test "a resume whose first mark sticks stops there: the marks after it are not written" do
     Given
     issues = FakeLabelStore.new.seed(ref("demo#10"), "held", "failed").stick!
-    acts = Acts.new(issues: issues)
+    acts = Acts.new(issues: issues, store: FakePlanStore.new)
 
     When
     result = acts.resume(ref("demo#10"))
@@ -156,7 +201,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
   test "a write the store refuses is a Refused with the store's words, never a raise: #{label}" do
     Given
     issues = FakeLabelStore.new.seed(ref("demo#10"), *carried).refuse!
-    acts = Acts.new(issues: issues)
+    acts = Acts.new(issues: issues, store: FakePlanStore.new)
 
     When
     result = acts.public_send(act, ref("demo#10"))
@@ -175,7 +220,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
     Given
     dir = Dir.mktmpdir("dev-plan-acts-")
     record = record_in(dir)
-    acts = Acts.new(issues: FakeLabelStore.new)
+    acts = Acts.new(issues: FakeLabelStore.new, store: FakePlanStore.new)
 
     When
     paused = acts.pause(record)
@@ -199,7 +244,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
     dir = Dir.mktmpdir("dev-plan-acts-")
     record = record_in(dir)
     FileUtils.rm_rf(record.paused_path.dirname)
-    acts = Acts.new(issues: FakeLabelStore.new)
+    acts = Acts.new(issues: FakeLabelStore.new, store: FakePlanStore.new)
 
     When
     result = acts.pause(record)
@@ -220,7 +265,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
     dir = Dir.mktmpdir("dev-plan-acts-")
     record = record_in(dir)
     record.paused_path.mkpath
-    acts = Acts.new(issues: FakeLabelStore.new)
+    acts = Acts.new(issues: FakeLabelStore.new, store: FakePlanStore.new)
 
     When
     result = acts.drive(record)
@@ -240,7 +285,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
     dir = Dir.mktmpdir("dev-plan-acts-")
     record = record_in(dir)
     model = model_of
-    acts = Acts.new(issues: FakeLabelStore.new.seed(ref("demo#10"), "ai"))
+    acts = Acts.new(issues: FakeLabelStore.new.seed(ref("demo#10"), "ai"), store: FakePlanStore.new)
     before = derived(model)
 
     When
@@ -262,7 +307,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
     dir = Dir.mktmpdir("dev-plan-acts-")
     record = record_in(dir)
     model = model_of(labels: carried)
-    acts = Acts.new(issues: FakeLabelStore.new.seed(ref("demo#10"), *carried))
+    acts = Acts.new(issues: FakeLabelStore.new.seed(ref("demo#10"), *carried), store: FakePlanStore.new)
 
     When
     result = acts.resume(ref("demo#10"), model: model, record: record)
@@ -290,7 +335,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
     model = model_of(labels: carried)
     issues = FakeLabelStore.new.seed(ref("demo#10"), *carried)
     posture.call(issues)
-    acts = Acts.new(issues: issues)
+    acts = Acts.new(issues: issues, store: FakePlanStore.new)
     before = derived(model)
 
     When
@@ -320,7 +365,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
     record = record_in(dir)
     row = Dev::Plan::BoardModel::Row.from_h({ "ref" => "#{REPO}#10", "plan" => "#{PLANS}#1", "title" => "Base", "state" => "ready" })
     model = Dev::Plan::BoardModel.new(rows: [row])
-    acts = Acts.new(issues: FakeLabelStore.new)
+    acts = Acts.new(issues: FakeLabelStore.new, store: FakePlanStore.new)
 
     When
     result = acts.hold(ref("demo#10"), model: model, record: record)
@@ -339,7 +384,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
     dir = Dir.mktmpdir("dev-plan-acts-")
     record = record_in(dir)
     model = model_of
-    acts = Acts.new(issues: FakeLabelStore.new)
+    acts = Acts.new(issues: FakeLabelStore.new, store: FakePlanStore.new)
 
     When
     paused = acts.pause(record, model: model)
@@ -372,7 +417,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
     dir = Dir.mktmpdir("dev-plan-acts-")
     record = record_in(dir)
     record.define_singleton_method(:unpause) { FileUtils.rm_rf(dir) }
-    acts = Acts.new(issues: FakeLabelStore.new)
+    acts = Acts.new(issues: FakeLabelStore.new, store: FakePlanStore.new)
 
     When
     result = acts.drive(record)
@@ -389,7 +434,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
   test "the verbs hand no model and no record: a hold and a resume act on the store alone" do
     Given
     issues = FakeLabelStore.new.seed(ref("demo#10"), "held")
-    acts = Acts.new(issues: issues)
+    acts = Acts.new(issues: issues, store: FakePlanStore.new)
 
     When
     resumed = acts.resume(ref("demo#10"))
@@ -399,5 +444,130 @@ class Dev::Plan::BoardActsTest < Minitest::Test
     resumed == Acts::Acted.new(act: Acts::Act::Resume, ref: ref("demo#10"), written: true, lifted: [HELD])
     held == Acts::Acted.new(act: Acts::Act::Hold, ref: ref("demo#10"), written: true)
     issues.labels(ref("demo#10")) == ["held"]
+  end
+
+  # dev#1334: a rework is asked of the local driver — a request in its
+  # record, read back, the driver woken — and nothing of it goes to GitHub.
+  test "rework on a built node whose PR is #{label} writes the request into the local driver's record, reads it back, wakes the driver and says the row follows; asked again, nothing is written and it says so" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-acts-")
+    record = record_in(dir, local: true)
+    issues = FakeLabelStore.new
+    acts = Acts.new(issues: issues, store: store_with(pull_request: pr_of(standing)))
+
+    When
+    first = acts.rework(ref("demo#10"), record: record)
+    again = acts.rework(ref("demo#10"), record: record)
+
+    Then "the request is the record's file; the store saw no write; the wake was touched"
+    first == Acts::Acted.new(act: Acts::Act::Rework, ref: ref("demo#10"), written: true)
+    again == Acts::Acted.new(act: Acts::Act::Rework, ref: ref("demo#10"), written: false)
+    first.line(from: REPO) == "rework asked for demo#10 — the row follows at the driver's next pass"
+    again.line(from: REPO) == "a rework of demo#10 is already asked"
+    record.rework_requested?(ref("demo#10"))
+    record.rework_path(ref("demo#10")).size.zero?
+    record.woken_at.is_a?(Time)
+    issues.writes == []
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    standing     | label
+    :conflicting | "💥 conflicting"
+    :red         | "❌ red"
+  end
+
+  test "rework is refused, nothing written and the driver not woken, when #{label}" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-acts-")
+    record = record_in(dir, local: local)
+    run_in(record) if in_flight
+    acts = Acts.new(issues: FakeLabelStore.new, store: store_with(pull_request: pr_of(standing)))
+
+    When
+    result = acts.rework(ref("demo#10"), record: record)
+
+    Then
+    result == Acts::Refused.new(act: Acts::Act::Rework, ref: ref("demo#10"), reason: reason)
+    result.line(from: REPO) == "demo#10 #{reason}"
+    !record.rework_requested?(ref("demo#10"))
+    record.woken_at.nil?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                                 | local | standing     | in_flight | reason
+    "the node has no PR"                  | true  | :none        | false     | "has no open PR to rework"
+    "the node's PR merged"                | true  | :merged      | false     | "has no open PR to rework"
+    "the PR is mergeable"                 | true  | :mergeable   | false     | "has a PR whose standing is mergeable, not conflicting or red — nothing to rework"
+    "the PR is pending"                   | true  | :pending     | false     | "has a PR whose standing is pending, not conflicting or red — nothing to rework"
+    "the PR awaits a workflow patch"      | true  | :patch       | false     | "has a PR whose standing is patch, not conflicting or red — nothing to rework"
+    "a pass of the node is in flight"     | true  | :conflicting | true      | "has a pass in flight (20261230T100100Z-0010) — ask again once it ends"
+    "the record is a dispatched driver's" | false | :conflicting | false     | "is built by a dispatched driver (build 20261230T100000Z-0001) — a rework runs under a local one: `dev plan open d3mlabs/plans#1 --local`"
+  end
+
+  test "rework on a node whose pass ended is not in flight: the ended run is no refusal" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-acts-")
+    record = record_in(dir, local: true)
+    run_in(record, outcome: Dev::Plan::Run::Outcome::Success)
+    acts = Acts.new(issues: FakeLabelStore.new, store: store_with(pull_request: pr_of(:red)))
+
+    When
+    result = acts.rework(ref("demo#10"), record: record)
+
+    Then
+    result == Acts::Acted.new(act: Acts::Act::Rework, ref: ref("demo#10"), written: true)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a rework whose readback disagrees — the request not there after the write — is a Refused" do
+    Given "a record whose request write lands nowhere"
+    dir = Dir.mktmpdir("dev-plan-acts-")
+    record = record_in(dir, local: true)
+    record.define_singleton_method(:request_rework) { |_ref| nil }
+    acts = Acts.new(issues: FakeLabelStore.new, store: store_with(pull_request: pr(mergeable: Dev::Plan::PullRequest::Mergeability::Conflicting)))
+
+    When
+    result = acts.rework(ref("demo#10"), record: record)
+
+    Then
+    result == Acts::Refused.new(act: Acts::Act::Rework, ref: ref("demo#10"), reason: "does not carry a rework request after the write")
+    record.woken_at.nil?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a rework the store or the system refuses is a Refused with their words: #{label}" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-acts-")
+    record = record_in(dir, local: true)
+    store = store_with(pull_request: pr(mergeable: Dev::Plan::PullRequest::Mergeability::Conflicting))
+    store.refuse_next(Dev::Plan::Store::UnreadableError.new("demo#10 cannot be read: HTTP 403")) if unreadable
+    # The system's refusal of the write: the record's directory is not this process's to write into.
+    record.define_singleton_method(:request_rework) { |_ref| raise Errno::EACCES, record.dir.to_s } unless unreadable
+    acts = Acts.new(issues: FakeLabelStore.new, store: store)
+
+    When
+    result = acts.rework(ref("demo#10"), record: record)
+
+    Then
+    result.is_a?(Acts::Refused)
+    result.act == Acts::Act::Rework
+    result.line(from: REPO).start_with?("demo#10 could not be asked to rework — #{words}")
+    record.woken_at.nil?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                           | unreadable | words
+    "the node cannot be read"       | true       | "demo#10 cannot be read: HTTP 403"
+    "the record refuses the write"  | false      | "Permission denied"
   end
 end

@@ -297,8 +297,9 @@ module Dev
       def details_frame(ref, width, height)
         # Enter opened a row of the model, and a refresh that drops it closes the details: the row is there.
         row = T.must(@model.row(ref))
-        run = record_of(row).runs.find { |candidate| candidate.ref == ref }
-        @composer.details(@stream, row, run: run, notice: @notice, width: width, height: height)
+        record = record_of(row)
+        run = record.runs.find { |candidate| candidate.ref == ref }
+        @composer.details(@stream, row, run: run, notice: @notice, width: width, height: height, rework_requested: record.rework_requested?(ref))
       end
 
       # @param ref [IssueRef] the leaf whose log is viewed

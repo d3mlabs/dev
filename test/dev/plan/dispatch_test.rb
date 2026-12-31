@@ -57,6 +57,20 @@ class Dev::Plan::DispatchTest < Minitest::Test
     node_dispatch.inputs.keys == Dev::Plan::DispatchWorkflow::INPUTS
   end
 
+  test "a dispatch is no rework unless said; a rework is not among the workflow's inputs — the pools cannot rework (dev#1334)" do
+    Given
+    rework = Dev::Plan::Dispatch.new(
+      plan: Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 104), node: Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/dev", number: 1078),
+      requester: "JPDuchesne", id: "20261219T091502Z-7f3a1b", runner: "local", rework: true,
+    )
+
+    Expect
+    node_dispatch.rework == false
+    rework.rework == true
+    rework.inputs.keys == Dev::Plan::DispatchWorkflow::INPUTS
+    !rework.inputs.key?("rework")
+  end
+
   test "mint_id is `<utc instant>-<nonce>`, and two minted in one second differ by their nonce" do
     Given
     at = Time.utc(2026, 12, 19, 9, 15, 2)

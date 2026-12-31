@@ -371,8 +371,6 @@ module Dev
         # The one place the GitHub adapter is named: every verb writes
         # through the port, so a test stands a fake behind it (plans#137).
         @issues = T.let(issues || GithubIssues.new(executor: command_line), Issues)
-        # The one implementation of hold, resume, pause and drive (plans#135): the verbs and the board's keys act through it.
-        @board_acts = T.let(BoardActs.new(issues: @issues), BoardActs)
         @settings = T.let(settings || Dev::Settings.new, T.untyped)
         @merge_base = T.let(merge_base || MergeBase.new, MergeBase)
         # The reach as pulled plan files (plans#137): what a local driver writes before its first pass and after every pass.
@@ -382,6 +380,8 @@ module Dev
         # driver reads per pass (plans#136); an injected store writes nothing into it.
         @meter = T.let(ReadMeter.new, ReadMeter)
         @store = T.let(store || GitHubStore.new(executor: command_line, meter: @meter), Store)
+        # The one implementation of hold, resume, pause, drive and rework (plans#135): the verbs and the board's keys act through it.
+        @board_acts = T.let(BoardActs.new(issues: @issues, store: @store), BoardActs)
         @graph_reader = T.let(GraphReader.new(store: @store), GraphReader)
         @split_rehearsal = T.let(SplitRehearsal.new(graph_reader: @graph_reader, store: @store, clock: clock), SplitRehearsal)
         @graph_renderer = T.let(GraphRenderer.new, GraphRenderer)
@@ -1241,7 +1241,11 @@ module Dev
       # the orchestrator's one reader of the kind (dev#1225): read before
       # every pass starts anything, and written before the first pass
       # under `paused`, so a driver started that way derives and reports
-      # and dispatches nothing until the flag lifts. A driver started
+      # and dispatches nothing until the flag lifts. The record's rework
+      # requests are the orchestrator's too (dev#1334): a request on a
+      # built node whose PR is 💥 or ❌ dispatches `build-node --rework`,
+      # cleared as it does; one on a PR that is a base again is dropped
+      # and said. A driver started
       # paused is the opener's (`dev plan open`, dev#1227): the ref's
       # marks are not lifted — a held plan opens held — and a check
       # failure is said on the stream, where the board draws it, not a
@@ -1310,7 +1314,7 @@ module Dev
         sweep_records
         facts = BuildRecord::Driver.new(
           ref: issue, pid: Process.pid, command: build_command(issue, local: !dispatched, reach:, dry:, jobs:, model:, paused:),
-          started_at: Time.now, checkout: @project_root, attended: attended, reach: reach,
+          started_at: Time.now, checkout: @project_root, attended: attended, reach: reach, local: !dispatched,
         )
         written = build_records.create(id: record, driver: facts)
         written.pause if paused
@@ -1337,6 +1341,7 @@ module Dev
             runner: runner, driver_runner: driver_runner, watch_tick: watch_tick, reach: reach, model: model,
             dry: dry, driver_run: driver.run_url, paused: -> { written.paused? }, attended: attended, meter: @meter,
             refresh: pass_refresh(dry), sleeper: @sleeper, wake: -> { written.woken_at },
+            rework_requested: ->(node) { written.rework_requested?(node) }, clear_rework: ->(node) { written.clear_rework(node) },
           )
           note_departures(orchestrator, issue, @ui) if reach
           orchestrator.run(issue, watch: !dry)
@@ -1501,6 +1506,32 @@ module Dev
         issue = parse_ref(ref)
         @ui.frame("Resuming #{issue}") do
           acted = acted(@ui.spin("Lifting the marks on #{issue}") { @board_acts.resume(issue) })
+          @ui.note("{{v}} #{acted.line}.")
+        end
+      end
+
+      # `dev plan rework <node>` — ask the local driver of the node's plan
+      # for a rework of the node (dev#1334): a `build-node --rework` pass
+      # on its 💥 conflicting or ❌ red PR at the driver's next pass. The
+      # act is `BoardActs#rework`, a request written into the driver's
+      # record and read back; this finds the record — the newest build of
+      # the node's plan on this machine, as `watch <ref>` finds one — and
+      # renders the result. Nothing goes to GitHub.
+      #
+      # @param ref [String] the node, as typed
+      # @return [void]
+      # @raise [UsageError] a malformed ref
+      # @raise [Store::UnreadableError] the node cannot be read
+      # @raise [NoBuildError] no driver of the node's plan has a record on this machine
+      # @raise [DriverNotRunningError] the plan's newest driver is not running: nothing would read the request
+      # @raise [HoldError] the act refused: no open PR, a PR that is a base, a pass in flight, a dispatched driver's record
+      sig { params(ref: String).void }
+      def rework(ref)
+        node = parse_ref(ref)
+        @ui.frame("Asking a rework of #{node}") do
+          plan = @ui.spin("Reading #{node}") { @store.fetch_leaf(node) }.parent || node
+          record = running_driver_record(plan)
+          acted = acted(@ui.spin("Asking the driver of #{plan} (#{record.id}) for a rework of #{node}") { @board_acts.rework(node, record: record) })
           @ui.note("{{v}} #{acted.line}.")
         end
       end
@@ -2003,6 +2034,28 @@ module Dev
       def find_build(ref)
         record = BuildRecords.id?(ref) ? build_records.record(ref) : build_records.newest(parse_ref(ref))
         raise NoBuildError, "no local build of #{ref} on this machine — `dev plan watch` lists them" if record.nil?
+
+        record
+      end
+
+      # The newest build of the plan on this machine, its driver running
+      # — the one a rework request reaches (dev#1334); a finished or
+      # abandoned driver would never read it.
+      #
+      # @param plan [IssueRef] the node's plan
+      # @return [BuildRecord]
+      # @raise [NoBuildError] nothing on this machine built the plan
+      # @raise [DriverNotRunningError] the newest build's driver is not running
+      sig { params(plan: IssueRef).returns(BuildRecord) }
+      def running_driver_record(plan)
+        record = build_records.newest(plan)
+        raise NoBuildError, "no local driver of #{plan} has a record on this machine — `dev plan open #{plan} --local` starts one" if record.nil?
+
+        status = record.status
+        unless status == BuildRecord::Status::Running
+          raise DriverNotRunningError,
+            "no driver of #{plan} is running — build #{record.id} is #{status.serialize}; `dev plan open #{plan} --local` starts one"
+        end
 
         record
       end

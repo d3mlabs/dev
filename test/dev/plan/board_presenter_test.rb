@@ -10,6 +10,7 @@ require "support/board_stream_fixtures"
 require "support/fake_board_view"
 require "support/fake_label_store"
 require "support/fake_plan_executor"
+require "support/fake_plan_store"
 require "support/pulled_plan_files"
 
 # The board's presenter (plans#135, *MVP with a passive view*; dev#1280,
@@ -82,7 +83,7 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     runs.each { |run| record.write_run(run) }
     pull_files(dir, plan) if plan
     view = FakeBoardView.new(size: size)
-    presenter = Dev::Plan::BoardPresenter.new(view: view, record: record, acts: Dev::Plan::BoardActs.new(issues: issues), records: records)
+    presenter = Dev::Plan::BoardPresenter.new(view: view, record: record, acts: Dev::Plan::BoardActs.new(issues: issues, store: FakePlanStore.new), records: records)
     feed(presenter, record)
     feed(presenter, records.record(CHILD_ID)) if child
     presenter.on_snapshot if plan
@@ -286,7 +287,7 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     details.facts.map { |fact| [fact.label, fact.text] } == [
       ["state", "⏳ running"], ["plan", "plans#2"], ["pr", "none"],
       ["run", "in_progress · local:20261223T100100Z-0022"], ["", "dispatched 2026-12-23T10:01:00Z"],
-      ["log", (Pathname(dir) / "builds" / CHILD_ID / "22.log").to_s], ["worktree", "none"], ["findings", "none"],
+      ["log", (Pathname(dir) / "builds" / CHILD_ID / "22.log").to_s], ["worktree", "none"], ["rework", "none"], ["findings", "none"],
     ]
     details.keys == "l log · o open issue · esc back · q detach"
     log.screen == Screen::Log
@@ -401,6 +402,31 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     label      | reach | rows
     "--reach"  | true  | [["plans#1", 0], ["demo#10", 1], ["demo#110", 2], ["plans#2", 1], ["plans#3", 0], ["demo#30", 1], ["demo#130", 2]]
     "bare"     | false | [["plans#1", 0], ["demo#10", 1], ["demo#110", 2], ["plans#2", 1]]
+  end
+
+  test "a node's details list the rework request the record carries for it, read off the record that drives the node — #{label} (dev#1334)" do
+    Given "a request for demo#10 in the parent's record, and one for demo#22 in the sub-plan driver's"
+    dir = Dir.mktmpdir("dev-plan-board-")
+    presenter, view, record = presenter_over(dir)
+    Dev::Plan::BuildRecord.open(record.dir.parent / CHILD_ID).request_rework(ref("demo#22")) if child_asked
+    record.request_rework(ref("demo#10")) if parent_asked
+
+    When
+    keys.each { |key| presenter.on_key(key) }
+
+    Then
+    view.last_frame.screen == Screen::Details
+    view.last_frame.facts.find { |fact| fact.label == "rework" }.text == text
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                                     | keys                                                                    | parent_asked | child_asked | text
+    "demo#10, asked of the parent's driver"   | TO_LEAF + [Key::Enter]                                                  | true         | false       | "requested — the driver's next pass reworks the PR"
+    "demo#10, not asked"                      | TO_LEAF + [Key::Enter]                                                  | false        | true        | "none"
+    "demo#22, asked of the sub-plan's driver" | TO_SUB_PLAN + [Key::Right, Key::Down, Key::Down, Key::Down, Key::Enter] | false        | true        | "requested — the driver's next pass reworks the PR"
+    "demo#22, not asked"                      | TO_SUB_PLAN + [Key::Right, Key::Down, Key::Down, Key::Down, Key::Enter] | true         | false       | "none"
   end
 
   test "on_snapshot replaces the model whole from the files as they now stand: a node built since draws built; a node the refresh dropped gives its details back to the board" do

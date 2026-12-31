@@ -10,6 +10,7 @@ require "dev/plan"
 require "support/board_stream_fixtures"
 require "support/fake_board_view"
 require "support/fake_label_store"
+require "support/fake_plan_store"
 require "support/pulled_plan_files"
 require "support/recording_ui"
 
@@ -28,7 +29,7 @@ class Dev::Plan::BoardSessionTest < Minitest::Test
   Outcome = Dev::Plan::BoardPresenter::Outcome
 
   def session_over(records, record, view, ui: RecordingUi.new, issues: FakeLabelStore.new, ended: Dev::Plan::BoardSession::NEVER_ENDED)
-    presenter = Dev::Plan::BoardPresenter.new(view: view, record: record, acts: Dev::Plan::BoardActs.new(issues: issues), records: records)
+    presenter = Dev::Plan::BoardPresenter.new(view: view, record: record, acts: Dev::Plan::BoardActs.new(issues: issues, store: FakePlanStore.new), records: records)
     Dev::Plan::BoardSession.new(presenter: presenter, view: view, records: records, record: record, ui: ui, ended: ended, poll_interval: 0.01)
   end
 

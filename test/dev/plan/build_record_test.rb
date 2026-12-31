@@ -63,7 +63,7 @@ class Dev::Plan::BuildRecordTest < Minitest::Test
     created.stream_path.read == ""
     JSON.parse((created.dir / "driver.json").read) == {
       "ref" => "#{REPO}#1", "pid" => Process.pid, "command" => "dev plan build #{REPO}#1 --local",
-      "started_at" => "2026-12-23T15:00:00Z", "checkout" => "/src/demo", "attended" => false, "reach" => false,
+      "started_at" => "2026-12-23T15:00:00Z", "checkout" => "/src/demo", "attended" => false, "reach" => false, "local" => false,
     }
     opened.driver.to_h == driver.to_h
     opened.log_path(7) == Pathname(dir) / "builds" / ID / "7.log"
@@ -241,6 +241,83 @@ class Dev::Plan::BuildRecordTest < Minitest::Test
     Dev::Plan::BuildRecord.open(created.dir).driver.plans_dir == Pathname("/src/demo/.cursor/plans")
     Dev::Plan::BuildRecord.open(older).driver.reach == false
     Dev::Plan::BuildRecord.open(older).driver.plans_dir == Pathname("/c/.cursor/plans")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "driver.json says whether the driver is local: written as the facts had it, read back; a record from before the field reads it off its command — #{label} (dev#1334)" do
+    Given "a local driver's record, and a record written before `local` was a fact"
+    dir = Dir.mktmpdir("dev-plan-record-")
+    records = Dev::Plan::BuildRecords.new(root: Pathname(dir))
+    local = Dev::Plan::BuildRecord::Driver.new(
+      ref: ref("demo#1"), pid: Process.pid, command: "dev plan build #{REPO}#1 --local", started_at: Time.utc(2026, 12, 23, 15),
+      checkout: Pathname("/src/demo"), local: true,
+    )
+    older = Pathname(dir) / "older"
+    older.mkpath
+    (older / "driver.json").write(JSON.generate("ref" => "d3mlabs/demo#1", "pid" => 1, "command" => command, "started_at" => "2026-12-23T15:00:00Z", "checkout" => "/c"))
+    (older / "stream.ndjson").write("")
+
+    When
+    created = records.create(id: ID, driver: local)
+
+    Then
+    JSON.parse((created.dir / "driver.json").read).fetch("local") == true
+    Dev::Plan::BuildRecord.open(created.dir).driver.local == true
+    Dev::Plan::BuildRecord.open(older).driver.local == older_local
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                            | command                                  | older_local
+    "`--local` in the command"       | "dev plan build d3mlabs/demo#1 --local"  | true
+    "`dev plan open … --local`"      | "dev plan open d3mlabs/demo#1 --local"   | true
+    "`--watch`: a dispatched driver" | "dev plan build d3mlabs/demo#1 --watch"  | false
+    "a bare command"                 | "c"                                      | false
+  end
+
+  test "a rework request is the `rework/<node number>` file (dev#1334): absent until asked — a record from before the requests has none — present and empty once asked, read by another process, gone once cleared, clearing twice harmless; the status is running throughout" do
+    Given "a record of this process, and the same record opened as a driver would"
+    dir = Dir.mktmpdir("dev-plan-record-")
+    records = Dev::Plan::BuildRecords.new(root: Pathname(dir))
+    record = records.create(id: ID, driver: driver)
+    reader = Dev::Plan::BuildRecord.open(record.dir)
+
+    When
+    before = [record.rework_requested?(ref("demo#10")), reader.rework_requested?(ref("demo#10"))]
+    record.request_rework(ref("demo#10"))
+    while_asked = [record.rework_requested?(ref("demo#10")), reader.rework_requested?(ref("demo#10")), reader.rework_requested?(ref("demo#11"))]
+    record.clear_rework(ref("demo#10"))
+    record.clear_rework(ref("demo#10"))
+
+    Then "one file per node asked, under `rework/`, empty; the other node's absent; the record's files otherwise untouched"
+    before == [false, false]
+    while_asked == [true, true, false]
+    record.rework_path(ref("demo#10")) == record.dir / "rework" / "10"
+    !record.rework_requested?(ref("demo#10"))
+    !reader.rework_requested?(ref("demo#10"))
+    record.status == Dev::Plan::BuildRecord::Status::Running
+    record.dir.children.map { |path| path.basename.to_s }.sort == ["driver.json", "rework", "stream.ndjson"]
+    (record.dir / "rework").children.empty?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a rework request's file is empty, and a request asked twice is one file (dev#1334)" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-record-")
+    record = Dev::Plan::BuildRecords.new(root: Pathname(dir)).create(id: ID, driver: driver)
+
+    When
+    record.request_rework(ref("demo#10"))
+    record.request_rework(ref("demo#10"))
+
+    Then
+    (record.dir / "rework").children.map { |path| path.basename.to_s } == ["10"]
+    record.rework_path(ref("demo#10")).size.zero?
 
     Cleanup
     FileUtils.rm_rf(dir)
