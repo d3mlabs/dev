@@ -19,7 +19,8 @@ class Dev::Lifecycle::FileSelectionTest < Minitest::Test
   def stage_under(root)
     stage = root / "stage"
     %w[bin/dev lib/dev.rb lib/dev/cli.rb lib/scratch/tmp.rb share/skills/a.md VERSION LICENSE README.md
-       deploy/d3mlabs/config.yml deploy/d3mlabs/Brewfile dev.yml deps.lock .gitignore .github/workflows/ci.yml].each do |relative|
+       deploy/d3mlabs/config.yml deploy/d3mlabs/Brewfile dev.yml deps.lock .gitignore .github/workflows/ci.yml
+       workflows/ai-commands.yml].each do |relative|
       (stage / relative).dirname.mkpath
       (stage / relative).write(relative)
     end
@@ -41,6 +42,8 @@ class Dev::Lifecycle::FileSelectionTest < Minitest::Test
     selected(stage, "deploy/d3mlabs/config.yml", "deploy/d3mlabs/Brewfile") == ["deploy/d3mlabs/Brewfile", "deploy/d3mlabs/config.yml"]
     # Unanchored, as in gitignore, a name matches at any depth.
     selected(stage, "a.md") == ["share/skills/a.md"]
+    # A target's /workflows entry carries the callers its adopters render, not the repo's own under .github (dev#1318).
+    selected(stage, "/workflows") == ["workflows/ai-commands.yml"]
 
     Cleanup
     FileUtils.rm_rf(root)
@@ -76,7 +79,8 @@ class Dev::Lifecycle::FileSelectionTest < Minitest::Test
 
     Expect
     selected(stage, "!deploy", "!*.lock", "!.github", "!lib/scratch/") ==
-      [".gitignore", "LICENSE", "README.md", "VERSION", "bin/dev", "dev.yml", "lib/alias.rb", "lib/dev/cli.rb", "lib/dev.rb", "share/skills/a.md"]
+      [".gitignore", "LICENSE", "README.md", "VERSION", "bin/dev", "dev.yml", "lib/alias.rb", "lib/dev/cli.rb", "lib/dev.rb", "share/skills/a.md",
+       "workflows/ai-commands.yml"]
 
     Cleanup
     FileUtils.rm_rf(root)
@@ -92,7 +96,7 @@ class Dev::Lifecycle::FileSelectionTest < Minitest::Test
     Expect
     SELECTION.all.whole?
     !SELECTION.parse(["bin"]).whole?
-    SELECTION.all.select(stage).size == 15
+    SELECTION.all.select(stage).size == 16
     SELECTION.all.select(stage).include?(Pathname("lib/alias.rb"))
     SELECTION.all.select(empty) == []
 

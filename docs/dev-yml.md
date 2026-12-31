@@ -928,6 +928,18 @@ and links what it finds under the consumer's `.agents/skills/dev/`
 ([agents.md — Skills](agents.md#skills)), so a skill reaches an adopter
 with the pin that brings the tool, at the version the lock names.
 
+A target that runs a process in its adopters — workflow jobs the
+adopter's repo must call — lists `/workflows` among its files: each
+`workflows/<file>.yml` under the repo root is the caller an adopter
+commits, as the package's template. A consumer whose row says `carries:
+:workflows` has `dev deps update` render each of them to its
+`.github/workflows/<file>` under a marker line naming the package and
+the locked version ([dependencies.md — Carried
+workflows](dependencies.md#carried-workflows)). The template is copied,
+never edited for a repo's fact: what differs per adopter is an input or
+a `vars.*` variable the workflow reads. The repo's own callers stay under
+`.github/workflows/`, outside the selection.
+
 ### rubygem
 
 ```yaml

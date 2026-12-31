@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "dev/deps/carry"
 require "dev/deps/declaration"
 require "dev/deps/dependency_target"
 require "dev/deps/package_address"
@@ -43,7 +44,7 @@ class Dev::Deps::ScopedDeclarationTest < Minitest::Test
     scoped.options == { "target" => "Windows" }
   end
 
-  test "defaults to the default scope, every published target, no materialization" do
+  test "defaults to the default scope, every published target, no materialization, no carry" do
     Given "a scoped declaration with only an atom"
     scoped = Dev::Deps::ScopedDeclaration.new(declaration: atom)
 
@@ -51,6 +52,20 @@ class Dev::Deps::ScopedDeclarationTest < Minitest::Test
     scoped.scope == Dev::Deps::Scope.new
     scoped.targets == []
     scoped.materialization == {}
+    scoped.carries == []
+    !scoped.carries?(Dev::Deps::Carry::Workflows)
+  end
+
+  test "carries what the row acknowledges carrying out of its package, frozen, as an axis of equality (dev#1318)" do
+    Given "one atom, carrying its workflows and not"
+    carrying = Dev::Deps::ScopedDeclaration.new(declaration: atom(name: "ai-flow", integration: :gh), carries: [Dev::Deps::Carry::Workflows])
+    consuming = Dev::Deps::ScopedDeclaration.new(declaration: atom(name: "ai-flow", integration: :gh))
+
+    Expect
+    carrying.carries == [Dev::Deps::Carry::Workflows]
+    carrying.carries.frozen?
+    carrying.carries?(Dev::Deps::Carry::Workflows)
+    carrying != consuming
   end
 
   test "carries the targets the row narrows the pin to, in dev's grammar, frozen (dev#838)" do
@@ -152,7 +167,7 @@ class Dev::Deps::ScopedDeclarationTest < Minitest::Test
     linux = Dev::Deps::DependencyTarget.parse("boost-linux64", dependency: "boost")
     original = Dev::Deps::ScopedDeclaration.new(
       declaration: atom, scope: Dev::Deps::Scope.new(group: :app), targets: [linux],
-      materialization: { "asset_pattern" => "boost-*.zip" },
+      materialization: { "asset_pattern" => "boost-*.zip" }, carries: [Dev::Deps::Carry::Workflows],
     )
     target_scope = Dev::Deps::Scope.new(group: :editor, environment: Dev::Deps::Environment::Host.new(os: :darwin))
 
@@ -164,6 +179,7 @@ class Dev::Deps::ScopedDeclarationTest < Minitest::Test
     rescoped.declaration == atom
     rescoped.targets == [linux]
     rescoped.materialization == { "asset_pattern" => "boost-*.zip" }
+    rescoped.carries == [Dev::Deps::Carry::Workflows]
     original.scope == Dev::Deps::Scope.new(group: :app)
   end
 
