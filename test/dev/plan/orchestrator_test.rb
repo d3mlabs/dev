@@ -827,7 +827,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
 
     Where
     label            | mergeable                                         | checks                                  | holdup           | standing
-    "conflicting"    | Dev::Plan::PullRequest::Mergeability::Conflicting | Dev::Plan::PullRequest::Checks::Success | "conflicting"    | "red"
+    "conflicting"    | Dev::Plan::PullRequest::Mergeability::Conflicting | Dev::Plan::PullRequest::Checks::Success | "conflicting"    | "conflicting"
     "red"            | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Failure | "checks failed"  | "red"
     "still checking" | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Pending | "checks running" | "pending"
   end

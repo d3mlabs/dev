@@ -9,7 +9,9 @@ require "support/plan_pull_requests"
 # checks GitHub read make its standing — the glyph of its row — and
 # whether a dependent may stack on it. Under `workflows-patch` (dev#1181)
 # a workflow diff awaits an operator's push: the PR is no base whatever
-# GitHub says of its head.
+# GitHub says of its head. A head that does not merge is its own standing
+# (plans#128), ahead of a failed check: a conflicting PR with red checks
+# reads 💥, and `holdups` still names both.
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::PullRequestTest < Minitest::Test
   PullRequest = Dev::Plan::PullRequest
@@ -31,16 +33,24 @@ class Dev::Plan::PullRequestTest < Minitest::Test
     pr.checks_green? == [PullRequest::Checks::Success, PullRequest::Checks::None].include?(checks)
 
     Where
-    mergeable                              | checks                       | standing                         | glyph | base
-    PullRequest::Mergeability::Mergeable   | PullRequest::Checks::Success | PullRequest::Standing::Mergeable | "✋"   | true
-    PullRequest::Mergeability::Mergeable   | PullRequest::Checks::None    | PullRequest::Standing::Mergeable | "✋"   | true
-    PullRequest::Mergeability::Mergeable   | PullRequest::Checks::Pending | PullRequest::Standing::Pending   | "⏳"   | false
-    PullRequest::Mergeability::Unknown     | PullRequest::Checks::Success | PullRequest::Standing::Pending   | "⏳"   | false
-    PullRequest::Mergeability::Unknown     | PullRequest::Checks::Pending | PullRequest::Standing::Pending   | "⏳"   | false
-    PullRequest::Mergeability::Conflicting | PullRequest::Checks::Success | PullRequest::Standing::Red       | "❌"   | false
-    PullRequest::Mergeability::Mergeable   | PullRequest::Checks::Failure | PullRequest::Standing::Red       | "❌"   | false
-    PullRequest::Mergeability::Unknown     | PullRequest::Checks::Failure | PullRequest::Standing::Red       | "❌"   | false
-    PullRequest::Mergeability::Conflicting | PullRequest::Checks::Pending | PullRequest::Standing::Red       | "❌"   | false
+    mergeable                              | checks                       | standing                           | glyph | base
+    PullRequest::Mergeability::Mergeable   | PullRequest::Checks::Success | PullRequest::Standing::Mergeable   | "✋"   | true
+    PullRequest::Mergeability::Mergeable   | PullRequest::Checks::None    | PullRequest::Standing::Mergeable   | "✋"   | true
+    PullRequest::Mergeability::Mergeable   | PullRequest::Checks::Pending | PullRequest::Standing::Pending     | "⏳"   | false
+    PullRequest::Mergeability::Unknown     | PullRequest::Checks::Success | PullRequest::Standing::Pending     | "⏳"   | false
+    PullRequest::Mergeability::Unknown     | PullRequest::Checks::Pending | PullRequest::Standing::Pending     | "⏳"   | false
+    PullRequest::Mergeability::Conflicting | PullRequest::Checks::Success | PullRequest::Standing::Conflicting | "💥"   | false
+    PullRequest::Mergeability::Conflicting | PullRequest::Checks::None    | PullRequest::Standing::Conflicting | "💥"   | false
+    PullRequest::Mergeability::Conflicting | PullRequest::Checks::Pending | PullRequest::Standing::Conflicting | "💥"   | false
+    PullRequest::Mergeability::Conflicting | PullRequest::Checks::Failure | PullRequest::Standing::Conflicting | "💥"   | false
+    PullRequest::Mergeability::Mergeable   | PullRequest::Checks::Failure | PullRequest::Standing::Red         | "❌"   | false
+    PullRequest::Mergeability::Unknown     | PullRequest::Checks::Failure | PullRequest::Standing::Red         | "❌"   | false
+  end
+
+  test "every standing has a glyph of its own, serialized as its word" do
+    Expect
+    PullRequest::Standing.values.map(&:serialize) == ["patch", "pending", "conflicting", "red", "mergeable"]
+    PullRequest::Standing.values.map(&:glyph) == ["🧩", "⏳", "💥", "❌", "✋"]
   end
 
   test "holdups name what keeps the PR from being a base, mergeability first: #{holdups.inspect}" do
@@ -93,7 +103,7 @@ class Dev::Plan::PullRequestTest < Minitest::Test
     hash == {
       "ref" => "d3mlabs/dev#30", "url" => URL, "head" => "ai/10-base", "title" => "Base",
       "mergeable" => "conflicting", "checks" => "pending", "workflows_patch" => false, "patch_comment" => nil,
-      "standing" => "red", "glyph" => "❌",
+      "standing" => "conflicting", "glyph" => "💥",
     }
     PullRequest.from_h(JSON.parse(JSON.generate(hash))) == pr
     !PullRequest.from_h(hash).merged?

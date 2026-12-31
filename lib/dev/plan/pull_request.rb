@@ -59,10 +59,11 @@ module Dev
       # checks — the PR row's glyph and word (dev#1180). A workflow patch
       # awaiting its push comes first: the PR is not whole, and the push
       # moves its head, so whatever GitHub computed is for a head about to
-      # change (dev#1181). Then a conflict or a failed check needs a hand
-      # on the branch whatever else is pending; a mergeability not yet
-      # computed or checks still running is a wait; mergeable and green
-      # awaits a hand to merge it.
+      # change (dev#1181). Then a head that does not merge asks for a
+      # rebase, whatever its checks say of a head about to be rewritten
+      # (plans#128); then a failed check needs a fix on the branch whatever
+      # else is pending; a mergeability not yet computed or checks still
+      # running is a wait; mergeable and green awaits a hand to merge it.
       class Standing < T::Enum
         extend T::Sig
 
@@ -71,7 +72,9 @@ module Dev
           Patch = new("patch")
           # Checks running, or mergeability not yet computed: wait.
           Pending = new("pending")
-          # Conflicting, or a check failed: a hand is needed on the branch.
+          # The head does not merge into the base: a rebase is needed.
+          Conflicting = new("conflicting")
+          # A check failed: a fix is needed on the branch.
           Red = new("red")
           # Mergeable and green: awaiting merge.
           Mergeable = new("mergeable")
@@ -87,7 +90,8 @@ module Dev
           sig { params(mergeable: Mergeability, checks: Checks, workflows_patch: T::Boolean).returns(Standing) }
           def of(mergeable, checks, workflows_patch:)
             return Patch if workflows_patch
-            return Red if mergeable == Mergeability::Conflicting || checks == Checks::Failure
+            return Conflicting if mergeable == Mergeability::Conflicting
+            return Red if checks == Checks::Failure
             return Pending if mergeable == Mergeability::Unknown || checks == Checks::Pending
 
             Mergeable
@@ -95,12 +99,14 @@ module Dev
         end
 
         # @return [String] the standing's glyph: 🧩 a patch to push, ⏳ wait,
-        #   ❌ a hand on the branch, ✋ a hand to merge — exhaustive by `T.absurd`
+        #   💥 a rebase, ❌ a fix on the branch, ✋ a hand to merge — exhaustive
+        #   by `T.absurd`
         sig { returns(String) }
         def glyph
           case self
           when Patch then "🧩"
           when Pending then "⏳"
+          when Conflicting then "💥"
           when Red then "❌"
           when Mergeable then "✋"
           else T.absurd(self)
