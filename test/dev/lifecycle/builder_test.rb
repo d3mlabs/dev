@@ -47,6 +47,11 @@ class Dev::Lifecycle::BuilderTest < Minitest::Test
     format("%o", path.lstat.mode & 0o7777)
   end
 
+  test "a builder has nothing to warn of by default: advisories are a builder's own to raise (dev#1084)" do
+    Expect
+    OwnerOnlyBuilder.new.advisories(target("rspock")) == []
+  end
+
   test "the stage is emptied and remade before fill, and what the builder wrote is opened to the group: dirs g+rwxs, files g+rw, symlinks left" do
     Given "a stage holding a previous build's file"
     root = Pathname(Dir.mktmpdir("builder-"))

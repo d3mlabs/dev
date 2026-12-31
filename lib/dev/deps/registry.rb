@@ -18,6 +18,7 @@ require_relative "ficsit_integration"
 require_relative "gh_repository"
 require_relative "gh_integration"
 require_relative "gh_publisher"
+require "dev/fleet/publisher"
 require_relative "steam_repository"
 require_relative "steam_integration"
 require_relative "steam_runtime"
@@ -438,6 +439,21 @@ module Dev
             integration_needs: %i[project_root],
             publisher: GhPublisher,
             publisher_needs: %i[project_root],
+            reached_by: Reach::Declaration,
+          ),
+          # A fleet's hosts (plans#105; dev#1084): a fleet repo declaring
+          # `deploy runners` gets the publisher that converges the plan's
+          # runner groups at GitHub and lands `dev runner apply` on every
+          # host through its management slot. Nothing to pin — there is no
+          # package universe behind it, so the repository is the bare base
+          # — and no integration: the whole of it lives in Dev::Fleet.
+          Entry.new(
+            symbol: :runners,
+            repository: Repository,
+            scheme: nil,
+            integration: nil,
+            publisher: Dev::Fleet::Publisher,
+            publisher_needs: %i[project_root ui],
             reached_by: Reach::Declaration,
           ),
           # The write side is the repository class: one client (steamcmd)

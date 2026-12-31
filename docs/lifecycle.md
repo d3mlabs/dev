@@ -880,13 +880,14 @@ is replaced on each deploy so nothing from a previous one rides along.
 | `ficsit` | a `ficsit` mod pin | SMR stability `beta` | SMR stability `release` | derived: the greatest `SemVersion` at `release` stability | `dev cred` `ficsit/api_key` (`FICSIT_API_KEY`) |
 | `brew` | a formula pinned from a tap | refused: a formula points at a release asset | the tap's formulae rewritten to the release's assets | pointed: the formula's stable spec | the `gh` login, pushing to the tap |
 | `gh` | declaring a `gh` channel | refused: a head points at a release | the release's series tag `v<major>` moved to its commit; GitHub's latest designation when its series is the newest deployed | pointed: the series tags and the latest designation | the `gh` login, writing the repo's refs and releases |
+| `runners` | declaring a `runners` channel in a fleet repo | refused: each host downloads the plan from a release | the plan's runner groups converged at the org; one `dev-fleet.yml` run dispatched per joined host, each running `dev runner apply` there ([The fleet](runners.md#deploying-the-fleet)) | pointed: each host's generation, moved by every apply | the `gh` login with `admin:org` for the groups; the fleet repo's own token in the job |
 
 A `run:` channel's head is pointed: the script's destination holds what
 the last deploy left there, and dev reads nothing back from it.
 
 Each publisher takes one kind of artifact — `rubygems` a `.gem`, `ghcr`
-an image, `steam`, `egs`, `ficsit` and `brew` an archive; `gh` takes any
-file. A declared channel over a target whose packager produces another
+an image, `steam`, `egs`, `ficsit` and `brew` an archive; `gh` and
+`runners` take any file. A declared channel over a target whose packager produces another
 kind is bound with a fault when the project loads
 ([Channels](#channels)); a publisher also refuses a file of the wrong
 kind before shipping anything, which is the only check a `packager:`
@@ -1274,6 +1275,20 @@ Add the missing file to the target's `files:`, or take the collision
 out, and package again. A tree shipping neither file is a plain asset
 and is accepted as it is. The install's own refusals on the host stay as
 the last line of defence.
+
+#### runners
+
+A fleet repo ([The fleet](runners.md#the-fleet)) that declares a
+`runners` channel over its `builder: fleet` target gets dev's fleet
+publisher, no pin needed, as `gh` is reached. `dev deploy runners
+--release <version>` converges the plan's runner groups at GitHub and
+lands `dev runner apply` on every host the plan declares, through the
+fleet repo's `dev-fleet.yml` — one run per host, on that host's
+management slot. Releases only: the job downloads the plan from the
+release, so a store artifact is refused. The channel lends `deploy` a
+`--wait <span>` flag, how long the deploy watches the hosts' runs, and
+`dev deploy status` reads each host back. The whole of it is the
+runners doc's: [Deploying the fleet](runners.md#deploying-the-fleet).
 
 ## The dependency graph
 

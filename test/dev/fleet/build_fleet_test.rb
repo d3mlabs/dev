@@ -25,6 +25,7 @@ require "dev/deps/lockfile"
 require "dev/deps/lockfile_store"
 require "dev/deps/registry"
 require "dev/enrolled_runner_lookup"
+require "dev/fleet/deploy_workflow"
 require "dev/fleet/locked_roles"
 require "dev/fleet/plan"
 require "dev/fleet/repository_visibility"
@@ -33,6 +34,7 @@ require "dev/lifecycle"
 require "dev/lifecycle/series"
 require "dev/settings"
 require "dev/version"
+require "support/recording_ui"
 require "support/scripted_remote"
 
 # `dev build fleet` end to end through the LifecycleExecutor: a fixture
@@ -180,12 +182,16 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
     @project.mkpath
     (@project / "pools.yml").write(POOLS)
     (@project / "VERSION").write("2.4.0\n")
+    # A fleet repo carries the workflow its deploy dispatches, as `dev
+    # fleet init` leaves it; a build without it warns (tested below).
+    @workflow = Dev::Fleet::DeployWorkflow.new(root: @project)
+    @workflow.mirror.write
     git_origin(@project, "git@github.com:d3mlabs/fleet.git")
     @lock_store = Dev::Deps::LockfileStore.new(dir: @project.to_s)
     @lock_store.write(Dev::Deps::Lockfile.new([ai_flow_pin]))
     @artifacts = Dev::Deps::LocalStore.new(data_root: (@root / "data").to_s, job: nil)
     @out = StringIO.new
-    @ui = typed_mock(Dev::Ui)
+    @ui = RecordingUi.new
     @remote = ScriptedRemote.new(root: @project, ui: @ui)
     @lock_installer = typed_mock(Dev::Cli::LockInstaller)
     @lock_installer.define_singleton_method(:install) { |project:, selection:, ui:| }
@@ -282,9 +288,40 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
     When
     build
 
-    Then
+    Then "and a fleet repo carrying the current mirror is warned of nothing"
     @out.string == "built fleet → #{stage}\n"
     (stage / Dev::Fleet::Plan::FILE_NAME).read == EXPECTED_PLAN
+    @ui.rows.none? { |kind, _text, _depth| kind == :note }
+  end
+
+  test "a fleet repo whose workflow mirror is stale — an older dev's render under the marker — builds, and the build warns naming `dev fleet init`" do
+    Given "the archive installed; the mirror as an older dev rendered it"
+    install_archive("reviewer.yml" => REVIEWER_YML)
+    @workflow.path.write("#{Dev::Fleet::DeployWorkflow::MARKER}\nname: an older render\n")
+
+    When
+    build
+
+    Then "built all the same, the warning first"
+    @out.string == "built fleet → #{stage}\n"
+    @ui.rows == [[:note, "{{!}} #{@workflow.path} is behind the workflow this dev ships — run `dev fleet init` and commit the update", 0]]
+  end
+
+  test "a fleet repo without the workflow builds with a warning naming `dev fleet init`; one carrying its own (no marker) is warned of nothing" do
+    Given
+    install_archive("reviewer.yml" => REVIEWER_YML)
+
+    When "built without the mirror, then with a repo-owned workflow at its path"
+    @workflow.path.delete
+    build
+    missing = @ui.rows
+    @ui = RecordingUi.new
+    @workflow.path.write("name: the repo's own\n")
+    build
+
+    Then
+    missing == [[:note, "{{!}} #{@workflow.path} is not in the checkout — `dev deploy runners` dispatches it on every host; run `dev fleet init` and commit it", 0]]
+    @ui.rows == []
   end
 
   test "a fleet of dev's builtin roles alone builds with no roles archive pinned or installed: nothing to read" do

@@ -22,6 +22,11 @@ require_relative "fleet/diff"
 require_relative "fleet/host_verbs"
 require_relative "fleet/slot_service"
 require_relative "fleet/applier"
+require_relative "fleet/deploy_workflow"
+require_relative "fleet/wait_window"
+require_relative "fleet/group_deployer"
+require_relative "fleet/host_runs"
+require_relative "fleet/publisher"
 
 module Dev
   # A fleet (plans#105): the runner pools an owner runs, declared in one
@@ -40,6 +45,12 @@ module Dev
   # which `dev runner plan` prints and `dev runner apply` performs
   # (Applier) slot by slot through plans#95's verbs (HostVerbs, bound by
   # the shell) around a drained, stopped slot (SlotService).
+  #
+  # The deploy (dev#1084) is the `runners` channel (Publisher, one row of
+  # Deps::Registry): the plan's runner groups converged at GitHub
+  # (GroupDeployer), then one dispatch of the fleet repo's mirrored
+  # workflow (DeployWorkflow, written by `dev fleet init`) per joined
+  # host (HostRuns), watched for a WaitWindow.
   module Fleet
   end
 end

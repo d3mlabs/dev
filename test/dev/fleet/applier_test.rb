@@ -43,10 +43,6 @@ class RecordingHostVerbs < Dev::Fleet::HostVerbs
     @calls << [:unregister, slot.id.to_s]
   end
 
-  def grant(repo:, group:, revoke:)
-    @calls << [revoke ? :revoke : :grant, repo, group.to_s]
-  end
-
   private
 
   # The record register writes for a slot read from the plan: no fleet
@@ -303,31 +299,19 @@ class Dev::Fleet::ApplierTest < Minitest::Test
     notes.include?("{{v}} slot 4 (box-agent-4) enrolled in #{@home}/actions-runner-agent-4")
   end
 
-  test "a group's selection converges through grant and revoke, after the families" do
-    Given
+  test "a group GitHub holds otherwise than the plan is the deployer's: apply writes nothing to it and enrolls no slot for it" do
+    Given "the selection and the pins both drifted"
     enroll_agent(1, registration: agent_registration(fleet: FLEET, generation: GENERATION))
     plan = fleet_plan(families: [agent_family(1)])
-    diff = diff_of(plan, groups: { id("d3mlabs:ai-flow") => github_agent_group(repos: ["d3mlabs/dev", "d3mlabs/retired"]) })
+    drifted = github_agent_group(repos: ["d3mlabs/dev", "d3mlabs/retired"], workflows: ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/heads/main"])
+    diff = diff_of(plan, groups: { id("d3mlabs:ai-flow") => drifted })
 
     When
     applier.apply!(plan: plan, diff: diff, ui: @ui)
 
-    Then
-    @verbs.calls == [[:grant, "d3mlabs/plans", "d3mlabs:ai-flow"], [:revoke, "d3mlabs/retired", "d3mlabs:ai-flow"]]
-    @ui.rows.include?([:frame, "group d3mlabs:ai-flow", 0])
-  end
-
-  test "a group whose pins alone moved is re-converged by the families' register; grant has nothing to do" do
-    Given
-    enroll_agent(1, registration: agent_registration(fleet: FLEET, generation: GENERATION))
-    plan = fleet_plan(families: [agent_family(1)])
-    diff = diff_of(plan, groups: { id("d3mlabs:ai-flow") => github_agent_group(workflows: ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/heads/main"]) })
-
-    When
-    applier.apply!(plan: plan, diff: diff, ui: @ui)
-
-    Then
-    @verbs.calls == [[:register_slot, "d3mlabs:ai-flow:agent:1", "#{@home}/actions-runner-agent", "box-agent"]]
+    Then "no verb ran; the group is in the diff as observed, for the frame to report"
+    @verbs.calls == []
+    !diff.groups.first.as_declared?
     @ui.rows.none? { |kind, text, _depth| kind == :frame && text.start_with?("group ") }
   end
 

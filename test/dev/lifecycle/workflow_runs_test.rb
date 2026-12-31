@@ -92,7 +92,7 @@ class Dev::Lifecycle::WorkflowRunsTest < Minitest::Test
     run == RUN
     @gh.calls.first.argv == [
       "run", "list", "--workflow", "dev-plan.yml", "-R", "d3mlabs/x", "--event", "workflow_dispatch", "--limit", "20",
-      "--json", "databaseId,url,status,conclusion,displayTitle",
+      "--json", "databaseId,url,status,conclusion,createdAt,updatedAt,displayTitle",
     ]
   end
 
@@ -122,7 +122,7 @@ class Dev::Lifecycle::WorkflowRunsTest < Minitest::Test
     run == RUN
     @gh.calls.first.argv == [
       "run", "list", "--workflow", "dev-lifecycle.yml", "--branch", branch.name, "--event", "workflow_dispatch", "--limit", "1",
-      "--json", "databaseId,url,status,conclusion",
+      "--json", "databaseId,url,status,conclusion,createdAt,updatedAt",
     ]
     @slept == []
   end
@@ -162,7 +162,7 @@ class Dev::Lifecycle::WorkflowRunsTest < Minitest::Test
 
     Then
     finished.succeeded?
-    @gh.calls.map(&:argv) == [["run", "watch", "42"], ["run", "view", "42", "--json", "databaseId,url,status,conclusion"]]
+    @gh.calls.map(&:argv) == [["run", "watch", "42"], ["run", "view", "42", "--json", "databaseId,url,status,conclusion,createdAt,updatedAt"]]
   end
 
   test "a watch gh drops is WatchLostError naming the run's page; the verdict is not read" do
@@ -291,5 +291,51 @@ class Dev::Lifecycle::WorkflowRunsTest < Minitest::Test
 
     Expect
     @runs.view(RUN).conclusion.nil?
+  end
+
+  test "view reads the run in the repo named, with when the forge created and last updated it; an instant the forge leaves out reads as none" do
+    Given
+    @gh.answers(["run", "view"], with: GREEN.merge("createdAt" => "2026-12-31T18:00:00Z", "updatedAt" => "2026-12-31T18:04:30Z"))
+      .answers(["run", "view"], with: GREEN)
+
+    When
+    timed = @runs.view(RUN, repo: "d3mlabs/fleet")
+    bare = @runs.view(RUN)
+
+    Then
+    timed.created_at == Time.utc(2026, 12, 31, 18, 0, 0)
+    timed.updated_at == Time.utc(2026, 12, 31, 18, 4, 30)
+    bare.created_at.nil? && bare.updated_at.nil?
+    @gh.calls.first.argv == ["run", "view", "42", "-R", "d3mlabs/fleet", "--json", "databaseId,url,status,conclusion,createdAt,updatedAt"]
+  end
+
+  test "an instant the forge spells another way is MalformedRunError" do
+    Given
+    @gh.answers(["run", "view"], with: GREEN.merge("updatedAt" => "yesterday"))
+
+    When
+    @runs.view(RUN)
+
+    Then
+    raises Dev::Lifecycle::WorkflowRuns::MalformedRunError
+  end
+
+  test "step_log reads the run's log in the repo and keeps one step's lines, the job and step columns and gh's timestamp stripped" do
+    Given "gh's tab-separated log: job, step, timestamped text — two steps, the verb's among them"
+    log = [
+      "fleet\tDownload the plan\t2026-12-31T18:01:00.1234567Z fetching fleet-2.4.0.zip",
+      "fleet\tdev runner\t2026-12-31T18:01:10.0000000Z d3mlabs/fleet@2.4.0 on mac1",
+      "fleet\tdev runner\t2026-12-31T18:01:11.0000000Z   ✓ d3mlabs:ai-flow:agent as declared",
+      "fleet\tdev runner\tno timestamp on this one",
+      "fleet\tdev runner",
+    ].join("\n")
+    @gh.answers(["run", "view"], with: log)
+
+    When
+    lines = @runs.step_log(RUN, step: "dev runner", repo: "d3mlabs/fleet")
+
+    Then
+    lines == ["d3mlabs/fleet@2.4.0 on mac1", "  ✓ d3mlabs:ai-flow:agent as declared", "no timestamp on this one"]
+    @gh.calls.map(&:argv) == [["run", "view", "42", "-R", "d3mlabs/fleet", "--log"]]
   end
 end

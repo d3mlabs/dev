@@ -17,9 +17,13 @@ require "dev/runner_registry"
 class PlanCommandRegistryFake
   # @param busy [Hash{String => Boolean}] by runner name
   # @param labels [Hash{String => Array<String>}] a runner's labels when not the agent's, by name
-  def initialize(busy: {}, labels: {})
+  # @param groups [Hash{String => Dev::RunnerRegistry::Group}] the org's groups by name; absent otherwise
+  # @param selections [Hash{Integer => Array<String>}] a group's selected repos by its id
+  def initialize(busy: {}, labels: {}, groups: {}, selections: {})
     @busy = busy
     @labels = labels
+    @groups = groups
+    @selections = selections
   end
 
   def find(scope:, name:)
@@ -27,11 +31,13 @@ class PlanCommandRegistryFake
   end
 
   def group(org:, name:)
-    nil
+    @groups.fetch(name, nil)
   end
 
   def group_repositories(org:, group_id:)
-    []
+    @selections.fetch(group_id, []).each_with_index.map do |full_name, index|
+      Dev::RunnerRegistry::GroupRepository.new(id: index + 1, full_name: full_name)
+    end
   end
 
   def busy?(scope:, name:)
@@ -94,7 +100,7 @@ class Dev::Cli::Builtins::RunnerPlanCommandTest < Minitest::Test
     plan.flags == []
   end
 
-  test "the diff is printed under a frame naming the generation and the host — enrolls, amends, retires, group changes, the unchanged, another owner's — and nothing is written" do
+  test "the diff is printed under a frame naming the generation and the host — enrolls, amends, retires, groups as observed, the unchanged, another owner's — and nothing is written" do
     Given "the agent at 1.2.0 with one slot, a lane the plan lacks and JPDuchesne/snappy's build host; the plan: two agent slots and the group"
     write_enrollment(@home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow", registration: agent_registration(version: "1.2.0"))
     write_enrollment(@home, "actions-runner-cellbound-3d", scope: "d3mlabs/cellbound-3d", name: "box", registration: lane_registration)
@@ -110,12 +116,39 @@ class Dev::Cli::Builtins::RunnerPlanCommandTest < Minitest::Test
       [:frame, "d3mlabs/fleet@2.4.0 on box", 0],
       [:note, MANAGEMENT_ABSENT, 1],
       [:note, "{{!}} amend d3mlabs:ai-flow:agent in place: role ai-flow:agent@1.2.0 → ai-flow:agent@1.3.0; " \
-        "group d3mlabs:ai-flow: absent at d3mlabs — register creates it; slots 1 → 2; record no fleet → d3mlabs/fleet@2.4.0", 1],
+        "slots 1 → 2; record no fleet → d3mlabs/fleet@2.4.0", 1],
       [:note, "{{x}} retire d3mlabs/cellbound-3d:build-host: 1 slot (box)", 1],
-      [:note, "{{!}} group d3mlabs:ai-flow: absent at d3mlabs — register creates it; grant d3mlabs/dev, d3mlabs/plans", 1],
+      [:note, "{{x}} group d3mlabs:ai-flow: absent at d3mlabs — the deployer's: `dev deploy runners` at d3mlabs/fleet", 1],
       [:note, "· JPDuchesne/snappy:build-host — JPDuchesne's, not this fleet's", 1],
     ]
     tree == before
+  end
+
+  test "a group GitHub holds as the plan declares it reads ✓ as observed; plan asks GitHub, writes nothing to the group" do
+    Given "the host matches the plan, and the org's ai-flow group is pinned and selected as declared"
+    write_management_enrollment(@home, agent_id: 41)
+    write_enrollment(@home, "actions-runner-agent", scope: "d3mlabs", name: "box-agent", pool: "ai-flow",
+      registration: agent_registration(fleet: FLEET, generation: GENERATION))
+    group = Dev::RunnerRegistry::Group.new(
+      id: 7, name: "ai-flow", visibility: "selected", allows_public_repositories: false, restricted_to_workflows: true,
+      selected_workflows: [AGENT_PIN],
+    )
+    registry = PlanCommandRegistryFake.new(
+      labels: { MANAGEMENT_NAME => MANAGEMENT_LABELS }, groups: { "ai-flow" => group }, selections: { 7 => ["d3mlabs/dev", "d3mlabs/plans"] },
+    )
+    archive = stage(fleet_plan(families: [agent_family(1)]))
+
+    When
+    command(registry: registry).call(args: parsed_args(command, [archive]), context: @context)
+
+    Then
+    @ui.rows == [
+      [:frame, "d3mlabs/fleet@2.4.0 on box", 0],
+      [:note, "{{v}} management slot d3mlabs/fleet:fleet:1 (box-fleet) — this deploy's hands", 1],
+      [:note, "{{v}} group d3mlabs:ai-flow as declared", 1],
+      [:note, "{{v}} d3mlabs:ai-flow:agent as declared", 1],
+      [:note, "{{v}} nothing to apply — box is as d3mlabs/fleet@2.4.0 declares it", 1],
+    ]
   end
 
   test "a host the plan matches, carrying another owner's family beside, reads as nothing to apply: the family is named and left alone" do

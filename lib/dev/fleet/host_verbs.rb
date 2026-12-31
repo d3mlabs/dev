@@ -1,7 +1,6 @@
 # typed: strict
 # frozen_string_literal: true
 
-require "dev/runner_family/id"
 require_relative "diff"
 require_relative "plan"
 
@@ -10,7 +9,7 @@ module Dev
     # What `dev runner apply` acts through on a host: plans#95's verbs,
     # one method each, so the apply composes them and never re-implements
     # an enrollment. The composition root binds them to the runner
-    # commands (`register`, `unregister`, `grant`); tests bind fakes that
+    # commands (`register`, `unregister`); tests bind fakes that
     # record the calls.
     #
     # `register` is spelled two ways, as the verb is: a family whole —
@@ -47,16 +46,6 @@ module Dev
       # @return [void]
       sig { abstract.params(slot: Diff::Slot).void }
       def unregister(slot:); end
-
-      # Grant or revoke a repo's access to a group: `dev runner grant
-      # <repo> <org>:<group> [--revoke]`.
-      #
-      # @param repo [String] "owner/repo"
-      # @param group [Dev::RunnerFamily::Id] the group's prefix id
-      # @param revoke [Boolean]
-      # @return [void]
-      sig { abstract.params(repo: String, group: RunnerFamily::Id, revoke: T::Boolean).void }
-      def grant(repo:, group:, revoke:); end
     end
   end
 end

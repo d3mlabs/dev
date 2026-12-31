@@ -6,6 +6,7 @@ require "dev/plan"
 require "fileutils"
 require "pathname"
 require "tmpdir"
+require "support/recording_ui"
 
 # A file dev ships as a repo carries it: whose the copy is, read from the
 # marker, and the write that makes it dev's render.
@@ -49,5 +50,28 @@ class Dev::Plan::MirrorTest < Minitest::Test
     Then
     @mirror.path.read == RENDERED
     @mirror.state == Dev::Plan::Mirror::State::Current
+  end
+
+  test "converge brings the copy to the render under one frame and says what it did: #{what}" do
+    Given
+    if content
+      @mirror.path.dirname.mkpath
+      @mirror.path.write(content)
+    end
+    ui = RecordingUi.new
+
+    When
+    @mirror.converge(ui: ui, title: "Fleet workflow stub", created: "commit it.")
+
+    Then
+    @mirror.path.read == after
+    ui.rows == [[:frame, "Fleet workflow stub (#{@mirror.path})", 0], [:note, line.call(@mirror.path), 1]]
+
+    Where
+    what                         | content                    | after                      | line
+    "no copy: created"           | nil                        | RENDERED                   | ->(path) { "{{v}} created #{path} — commit it." }
+    "repo-owned: left"           | "name: mine\n"             | "name: mine\n"             | ->(path) { "#{path} is repo-owned (no dev marker) — left untouched." }
+    "current: nothing to do"     | RENDERED                   | RENDERED                   | ->(path) { "{{v}} #{path} is up to date." }
+    "stale: updated"             | "#{MARKER}\nname: older\n" | RENDERED                   | ->(path) { "{{v}} updated #{path} — review with `git diff`, then commit." }
   end
 end

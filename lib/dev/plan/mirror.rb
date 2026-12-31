@@ -3,6 +3,7 @@
 
 require "fileutils"
 require "pathname"
+require "dev/ui"
 
 module Dev
   module Plan
@@ -61,6 +62,38 @@ module Dev
       def write
         FileUtils.mkdir_p(@path.dirname)
         @path.write(@rendered)
+      end
+
+      # Bring the repo's copy to dev's render as an `init` verb does, and
+      # say what happened: a missing copy is created, a stale one updated
+      # (the diff is the repo's to review and commit), a current one left,
+      # and a repo-owned one never touched. One frame, one line.
+      #
+      # @param ui [Ui]
+      # @param title [String] the frame's title, before the path
+      # @param created [String] what the line says to do with a fresh copy
+      # @return [void]
+      sig { params(ui: Ui, title: String, created: String).void }
+      def converge(ui:, title:, created:)
+        ui.frame("#{title} (#{@path})") do
+          current = state
+          case current
+          when State::Missing
+            write
+            ui.note("{{v}} created #{@path} — #{created}")
+          when State::RepoOwned
+            ui.note("#{@path} is repo-owned (no dev marker) — left untouched.")
+          when State::Current
+            ui.note("{{v}} #{@path} is up to date.")
+          when State::Stale
+            write
+            ui.note("{{v}} updated #{@path} — review with `git diff`, then commit.")
+          else
+            # simplecov:disable — the enum has no other member; T.absurd keeps the static proof.
+            T.absurd(current)
+            # simplecov:enable
+          end
+        end
       end
     end
   end

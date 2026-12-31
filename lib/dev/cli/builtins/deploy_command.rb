@@ -183,9 +183,12 @@ module Dev
         end
 
 
+        # The selection's flags, the publisher's own (each setting one of
+        # its options for this deploy — none for most destinations), and
+        # the dispatch's.
         sig { override.returns(T::Array[Cli::Flag]) }
         def flags
-          SELECTION_FLAGS + DispatchResolver::FLAGS
+          SELECTION_FLAGS + publisher_flags.keys + DispatchResolver::FLAGS
         end
 
         sig { override.returns(T.nilable(Placement)) }
@@ -208,11 +211,12 @@ module Dev
             placement!, subject: "#{NAME} #{@channel}",
             runner: args.value(DispatchResolver::RUNNER_FLAG), container: args.flag?(DispatchResolver::CONTAINER_FLAG),
           )
-          invocation = Lifecycle::VerbInvocation.new(words: [NAME, @channel.name, *args.spelling(SELECTION_FLAGS)])
+          forwarded = publisher_flags
+          invocation = Lifecycle::VerbInvocation.new(words: [NAME, @channel.name, *args.spelling(SELECTION_FLAGS + forwarded.keys)])
           dispatch.dispatch(invocation) do
             state = Lifecycle::GitState.read(context.project!.root)
             DeployEnv.new(
-              channel: @channel,
+              channel: @channel.with_options(given_options(args, forwarded)),
               selection: @selector.select(args, state:),
               publisher: @ports.publisher_for(@channel),
               scratch: @store.scratch(@channel),
@@ -255,7 +259,8 @@ module Dev
 
           receipt = env.receipt!
           deployments = ui.spin("Recording as GitHub Deployment") do
-            records(env, state: Lifecycle::DeploymentState::Success, description: receipt.summary).map { |record| @deployments.record(record) }
+            records(env, state: Lifecycle::DeploymentState::Success, description: receipt.summary, facts: receipt.facts)
+              .map { |record| @deployments.record(record) }
           end
           report(env, deployments, receipt, ui:)
         rescue Lifecycle::GithubDeployments::Error, Lifecycle::DeploymentRecord::UnknownRefError => e
@@ -325,25 +330,61 @@ module Dev
         # @param env [DeployEnv]
         # @param state [Lifecycle::DeploymentState]
         # @param description [String]
+        # @param facts [Hash{String => Object}] the receipt's facts, when the seam handed back any
         # @return [Array<Lifecycle::DeploymentRecord>]
         # @raise [Lifecycle::DeploymentRecord::UnknownRefError]
-        sig { params(env: DeployEnv, state: Lifecycle::DeploymentState, description: String).returns(T::Array[Lifecycle::DeploymentRecord]) }
-        def records(env, state:, description:)
-          Lifecycle::DeploymentRecord.of(env.selection.shipments, channel: env.channel.name, track: env.selection.track, state:, description:)
+        sig do
+          params(env: DeployEnv, state: Lifecycle::DeploymentState, description: String, facts: Lifecycle::Receipt::Facts)
+            .returns(T::Array[Lifecycle::DeploymentRecord])
+        end
+        def records(env, state:, description:, facts: {})
+          Lifecycle::DeploymentRecord.of(env.selection.shipments, channel: env.channel.name, track: env.selection.track, state:, description:, facts:)
         end
 
-        # Record a seam that raised as a failed deploy. Best-effort: the
-        # protocol's error is what the operator must see, so a ledger that
-        # cannot be written is reported on stderr and never replaces it.
+        # Record a seam that raised as a failed deploy — with what the
+        # publisher did land, when it raised an incomplete deploy carrying
+        # its receipt. Best-effort: the protocol's error is what the
+        # operator must see, so a ledger that cannot be written is reported
+        # on stderr and never replaces it.
         #
         # @param env [DeployEnv]
         # @param error [StandardError] what the seam raised
         # @return [void]
         sig { params(env: DeployEnv, error: StandardError).void }
         def record_failure(env, error)
-          records(env, state: Lifecycle::DeploymentState::Failure, description: error.message).each { |record| @deployments.record(record) }
+          facts = error.is_a?(Lifecycle::Publisher::IncompleteError) ? error.receipt.facts : {}
+          records(env, state: Lifecycle::DeploymentState::Failure, description: error.message, facts:).each { |record| @deployments.record(record) }
         rescue Lifecycle::GithubDeployments::Error, Lifecycle::DeploymentRecord::UnknownRefError => e
           @err.puts "dev: the failed deploy #{env.channel} was not recorded: #{e.message}"
+        end
+
+        # The publisher's flags as the verb renders them, each to the option
+        # it sets. None for a channel without a placement — faulted, or
+        # unbound on an unreadable lock: it has no publisher to ask, and
+        # the verb refuses before the flags would matter.
+        #
+        # @return [Hash{Cli::Flag => String}] flag → option
+        sig { returns(T::Hash[Cli::Flag, String]) }
+        def publisher_flags
+          return {} if @fault || @placement.nil?
+
+          @ports.publisher_for(@channel).flags.to_h do |flag|
+            [Cli::Flag.new(flag.name, takes_value: true, desc: flag.desc), flag.option]
+          end
+        end
+
+        # The options the publisher's flags set on this invocation: each
+        # flag given, by the option it names, with its value as typed.
+        #
+        # @param args [Cli::ParsedArgs]
+        # @param forwarded [Hash{Cli::Flag => String}] flag → option (#publisher_flags)
+        # @return [Hash{String => String}]
+        sig { params(args: Cli::ParsedArgs, forwarded: T::Hash[Cli::Flag, String]).returns(Lifecycle::Channel::Options) }
+        def given_options(args, forwarded)
+          forwarded.filter_map do |flag, option|
+            value = args.value(flag.name)
+            [option, value] if value
+          end.to_h
         end
       end
     end

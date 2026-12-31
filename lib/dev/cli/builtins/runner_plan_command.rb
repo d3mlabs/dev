@@ -13,7 +13,8 @@ module Dev
       # `dev runner plan <archive>` — the diff between a fleet's plan and
       # this host's enrollments, printed and nothing else (plans#105): the
       # families to enroll, to amend in place and to retire, slot by
-      # ordinal; the runner groups whose selection or pins move; the
+      # ordinal; the runner groups this host's families sit in, as GitHub
+      # records them against the plan (the deployer's to converge); the
       # families already as declared. What `dev runner apply <archive>`
       # would do, read the same way (Dev::Fleet::Diff over
       # Dev::Fleet::Enrolled), so the operator sees the transitions before
@@ -49,8 +50,10 @@ module Dev
             plan.yml) and held against this host's enrollments and GitHub's record of
             them: one line per family to enroll, to amend in place (which slots are
             kept, added or dropped, and what moved under them — the role's version,
-            its labels, its confinement, the group's pins) or to retire, one per runner
-            group whose selection or pins move, and the families already as declared.
+            its labels, its confinement) or to retire, one per runner group this host's
+            families sit in — as declared, or how GitHub's record differs, which is the
+            deployer's to converge (`dev deploy runners`) — and the families already as
+            declared.
             A record carrying another generation, or none, is an amend too: `dev runner
             apply` stamps every record with the fleet and the generation. The plan speaks
             for the fleet's families alone — those scoped to its owner, or stamped by it;
@@ -108,7 +111,7 @@ module Dev
               diff.enrolls.each { |change| ui.note("{{v}} #{change}") }
               diff.amends.each { |change| ui.note("{{!}} #{change}") }
               diff.retires.each { |change| ui.note("{{x}} #{change}") }
-              diff.groups.each { |change| ui.note("{{!}} #{change}") }
+              diff.groups.each { |state| ui.note("#{state.as_declared? ? "{{v}}" : "{{x}}"} #{state}") }
               diff.unchanged.each { |id| ui.note("{{v}} #{id} as declared") }
               diff.another_owners.each { |family| ui.note("#{ANOTHER_OWNERS_GLYPH} #{family}") }
               ui.note("{{v}} nothing to apply — #{diff.host} is as #{diff.generation} declares it") if diff.empty?

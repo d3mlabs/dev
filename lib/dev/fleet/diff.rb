@@ -17,10 +17,12 @@ module Dev
     # the families enrolled here (Enrolled), per family by id — **enroll**
     # one nothing holds, **amend** one in place, **retire** one the plan
     # no longer declares — with the slots by ordinal each touches; and per
-    # runner group this host's families sit in, the repos to **add** or
-    # **remove** from its selection and whether its pins or visibility
-    # moved. `dev runner plan` prints it; `dev runner apply` performs it.
-    # Pure: computed from the plan and what was read, nothing asked.
+    # runner group this host's families sit in, how GitHub records it
+    # against the plan (GroupState) — observed only: a group is the
+    # deployer's, converged by `dev deploy runners` before a host's
+    # dispatch (dev#1084), so a drift here is a fact for the frame, not a
+    # transition. `dev runner plan` prints it; `dev runner apply` performs
+    # it. Pure: computed from the plan and what was read, nothing asked.
     #
     # A family matching the plan in every respect but its record's fleet
     # and generation is an amend too — the record gains the generation
@@ -247,42 +249,45 @@ module Dev
         end
       end
 
-      # One runner group this host's families sit in, against GitHub's:
-      # the repos to grant and revoke, and what `register` re-converges
-      # (the pins, the visibility, the group itself when absent).
-      class GroupChange < T::Struct
+      # One runner group this host's families sit in, as GitHub records
+      # it against the plan: observed, never transitioned from here. The
+      # group is the deployer's — `dev deploy runners` at the fleet repo
+      # creates it, pins it and writes its selection before any host's
+      # dispatch — so a host reads it and says what stands, and a drift
+      # names the deployer, the one verb that converges it.
+      class GroupState < T::Struct
         extend T::Sig
         include Dev::ValueEquality::Derived
 
         const :group, Plan::Group
-        const :add, T::Array[String]
-        const :remove, T::Array[String]
-        const :changes, T::Array[String]
+        # @return [String] the fleet whose deploy owns the group, for the remedy
+        const :fleet, String
+        # @return [Array<String>] what differs from the declaration; empty when as declared
+        const :drift, T::Array[String]
 
         sig { returns(RunnerFamily::Id) }
         def id
           group.id
         end
 
-        # Whether the group differs at all.
+        # Whether GitHub records the group as the plan declares it.
         sig { returns(T::Boolean) }
-        def empty?
-          add.empty? && remove.empty? && changes.empty?
+        def as_declared?
+          drift.empty?
         end
 
         # @return [String] the line `dev runner plan` prints
         sig { returns(String) }
         def to_s
-          parts = changes.dup
-          parts << "grant #{add.join(", ")}" unless add.empty?
-          parts << "revoke #{remove.join(", ")}" unless remove.empty?
-          "group #{id}: #{parts.join("; ")}"
+          return "group #{id} as declared" if as_declared?
+
+          "group #{id}: #{drift.join("; ")} — the deployer's: `dev deploy runners` at #{fleet}"
         end
 
         # @return [Array] the members that constitute identity
         sig { override.returns(T::Array[T.anything]) }
         def equality_members
-          [group, add, remove, changes]
+          [group, fleet, drift]
         end
       end
 
@@ -309,7 +314,8 @@ module Dev
       sig { returns(T::Array[AnotherOwners]) }
       attr_reader :another_owners
 
-      sig { returns(T::Array[GroupChange]) }
+      # The runner groups this host's org families sit in, as observed.
+      sig { returns(T::Array[GroupState]) }
       attr_reader :groups
 
       class << self
@@ -336,11 +342,10 @@ module Dev
 
           management = management_slot(plan.management, host_plan.host.host_name, enrolled.family(plan.management.id), operator)
           declared = host_plan.families.to_h { |family| [family.id, family] }
-          group_changes = plan.groups.filter_map do |group|
+          group_states = plan.groups.filter_map do |group|
             next unless declared.keys.any? { |id| id.org_scoped? && id.group_prefix == group.id }
 
-            change = group_change(group, groups.fetch(group.id, nil))
-            change.empty? ? nil : change
+            group_state(group, groups.fetch(group.id, nil), fleet: plan.generation.fleet)
           end
           enrolls = T.let([], T::Array[Enroll])
           amends = T.let([], T::Array[Amend])
@@ -352,14 +357,14 @@ module Dev
               next
             end
 
-            amend = amend(family, current, plan.generation, group_changes)
+            amend = amend(family, current, plan.generation)
             amend ? amends << amend : unchanged << family.id
           end
           undeclared = enrolled.families.reject { |family| declared.key?(family.id) || family.id == management.management.id }
           fleets, others = undeclared.partition { |family| plan.generation.speaks_for?(family.id, held_by: family.fleet) }
           retires = fleets.map { |family| Retire.new(id: family.id, slots: family.slots.map { |slot| enrolled_slot(slot) }) }
           new(host: host, generation: plan.generation, host_declared: true, enrolls: enrolls, amends: amends, retires: retires,
-            unchanged: unchanged, another_owners: others.map { |family| AnotherOwners.new(id: family.id) }, groups: group_changes,
+            unchanged: unchanged, another_owners: others.map { |family| AnotherOwners.new(id: family.id) }, groups: group_states,
             management: management)
         end
 
@@ -382,6 +387,32 @@ module Dev
             "role #{family.builtin}, #{labels}"
           end
           role.confined ? "#{shape}, confined" : shape
+        end
+
+        # How a group stands at GitHub against the plan: absent, or each
+        # way its visibility, pins and selection differ, as observed. One
+        # reading for a host's frame and the deployer's preview alike.
+        #
+        # @param group [Plan::Group]
+        # @param current [Enrolled::Group, nil] GitHub's record; nil when absent
+        # @param fleet [String] the fleet whose deploy owns the group
+        # @return [GroupState]
+        sig { params(group: Plan::Group, current: T.nilable(Enrolled::Group), fleet: String).returns(GroupState) }
+        def group_state(group, current, fleet:)
+          return GroupState.new(group: group, fleet: fleet, drift: ["absent at #{group.id.org}"]) if current.nil?
+
+          drift = []
+          drift << "visibility #{current.visibility}, not #{group.contract.visibility}" if current.visibility != group.contract.visibility
+          if current.workflows.sort != group.contract.workflows.sort
+            drift << "pinned to #{current.workflows.empty? ? "nothing" : current.workflows.sort.join(", ")}, not #{group.contract.workflows.sort.join(", ")}"
+          end
+          if group.contract.visibility == RunnerGroupContract::SELECTED
+            lacks = group.repos.reject { |repo| current.repos.any? { |selected| selected.casecmp?(repo) } }
+            extra = current.repos.reject { |selected| group.repos.any? { |repo| repo.casecmp?(selected) } }
+            drift << "selection lacks #{lacks.join(", ")}" unless lacks.empty?
+            drift << "selection has #{extra.join(", ")}" unless extra.empty?
+          end
+          GroupState.new(group: group, fleet: fleet, drift: drift)
         end
 
         private
@@ -422,14 +453,10 @@ module Dev
         # @param family [Plan::Family] as the plan declares it
         # @param current [Enrolled::Family] as enrolled
         # @param generation [Plan::Generation]
-        # @param group_changes [Array<GroupChange>] the groups that moved
         # @return [Amend, nil] nil when the family is as the plan declares it
-        sig do
-          params(family: Plan::Family, current: Enrolled::Family, generation: Plan::Generation, group_changes: T::Array[GroupChange])
-            .returns(T.nilable(Amend))
-        end
-        def amend(family, current, generation, group_changes)
-          changes = role_changes(family.role, current) + group_pin_changes(family, group_changes)
+        sig { params(family: Plan::Family, current: Enrolled::Family, generation: Plan::Generation).returns(T.nilable(Amend)) }
+        def amend(family, current, generation)
+          changes = role_changes(family.role, current)
           naming = naming_of(current)
           kept = current.slots.select { |slot| slot.number <= family.slots }.map { |slot| enrolled_slot(slot) }
           dropped = current.slots.select { |slot| slot.number > family.slots }.map { |slot| enrolled_slot(slot) }
@@ -465,20 +492,6 @@ module Dev
           changes
         end
 
-        # An org family whose group's pins or visibility moved: its slots
-        # re-enroll so `register` re-converges the group.
-        #
-        # @param family [Plan::Family]
-        # @param group_changes [Array<GroupChange>]
-        # @return [Array<String>]
-        sig { params(family: Plan::Family, group_changes: T::Array[GroupChange]).returns(T::Array[String]) }
-        def group_pin_changes(family, group_changes)
-          return [] unless family.id.org_scoped?
-
-          change = group_changes.find { |candidate| candidate.id == family.id.group_prefix }
-          change && !change.changes.empty? ? ["group #{change.id}: #{change.changes.join(", ")}"] : []
-        end
-
         # @param current [Enrolled::Family]
         # @param generation [Plan::Generation]
         # @return [String, nil] what the record gains, when it does not already say this generation
@@ -507,22 +520,6 @@ module Dev
           first = T.must(current.slots.first)
           RunnerSlots.new(base: RunnerSlots.base_of(first.name), dir: RunnerSlots.base_of(first.dir))
         end
-
-        # @param group [Plan::Group]
-        # @param current [Enrolled::Group, nil] GitHub's record; nil when absent
-        # @return [GroupChange]
-        sig { params(group: Plan::Group, current: T.nilable(Enrolled::Group)).returns(GroupChange) }
-        def group_change(group, current)
-          return GroupChange.new(group: group, add: group.repos, remove: [], changes: ["absent at #{group.id.org} — register creates it"]) if current.nil?
-
-          changes = []
-          changes << "visibility #{current.visibility} → #{group.contract.visibility}" if current.visibility != group.contract.visibility
-          changes << "pins #{current.workflows.sort.join(", ")} → #{group.contract.workflows.sort.join(", ")}" if current.workflows.sort != group.contract.workflows.sort
-          selects = group.contract.visibility == RunnerGroupContract::SELECTED
-          add = selects ? group.repos.reject { |repo| current.repos.any? { |selected| selected.casecmp?(repo) } } : []
-          remove = selects ? current.repos.reject { |selected| group.repos.any? { |repo| repo.casecmp?(selected) } } : []
-          GroupChange.new(group: group, add: add, remove: remove, changes: changes)
-        end
       end
 
       # @param host [String]
@@ -533,12 +530,12 @@ module Dev
       # @param retires [Array<Retire>]
       # @param unchanged [Array<Dev::RunnerFamily::Id>]
       # @param another_owners [Array<AnotherOwners>]
-      # @param groups [Array<GroupChange>]
+      # @param groups [Array<GroupState>]
       # @param management [ManagementSlot, nil] the fleet's management slot here; nil on a host the plan does not declare
       sig do
         params(
           host: String, generation: Plan::Generation, host_declared: T::Boolean, enrolls: T::Array[Enroll], amends: T::Array[Amend],
-          retires: T::Array[Retire], unchanged: T::Array[RunnerFamily::Id], another_owners: T::Array[AnotherOwners], groups: T::Array[GroupChange],
+          retires: T::Array[Retire], unchanged: T::Array[RunnerFamily::Id], another_owners: T::Array[AnotherOwners], groups: T::Array[GroupState],
           management: T.nilable(ManagementSlot),
         ).void
       end
@@ -552,7 +549,7 @@ module Dev
         @retires = T.let(retires.sort_by { |change| change.id.to_s }.freeze, T::Array[Retire])
         @unchanged = T.let(unchanged.sort_by(&:to_s).freeze, T::Array[RunnerFamily::Id])
         @another_owners = T.let(another_owners.sort_by { |family| family.id.to_s }.freeze, T::Array[AnotherOwners])
-        @groups = T.let(groups.sort_by { |change| change.id.to_s }.freeze, T::Array[GroupChange])
+        @groups = T.let(groups.sort_by { |state| state.id.to_s }.freeze, T::Array[GroupState])
         @management = management
       end
 
@@ -568,9 +565,10 @@ module Dev
       end
 
       # Whether there is nothing to do: the host is as the plan declares.
+      # A group's drift is not this host's to do (GroupState).
       sig { returns(T::Boolean) }
       def empty?
-        @enrolls.empty? && @amends.empty? && @retires.empty? && @groups.empty?
+        @enrolls.empty? && @amends.empty? && @retires.empty?
       end
 
       # The ids the diff touches, every transition's — another owner's

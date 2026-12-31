@@ -59,16 +59,22 @@ class Dev::OwnTargetsTest < Minitest::Test
     Given
     shipping = @targets.values_at("dev-core", "dev")
     tooling = @targets.values_at("xcode-integration", "wwise-integration")
+    # The fleet integration shells to gh alone, which `runtime` pins: a
+    # target of the integrations' shape owning no group yet (dev#1084).
+    fleet = @targets.fetch("fleet-integration")
 
     Expect
-    @targets.keys == ["dev-core", "dev", "xcode-integration", "wwise-integration"]
+    @targets.keys == ["dev-core", "dev", "xcode-integration", "wwise-integration", "fleet-integration"]
     @targets.values.none?(&:buildable?)
     shipping.all? { |target| target.packager.is_a?(Dev::Lifecycle::PackagerSpec::Archive) }
     shipping.none? { |target| target.packager.files.whole? }
     tooling.all? { |target| target.packager == Dev::Lifecycle::PackagerSpec::None.new }
     tooling.map { |target| target.edges_for(nil).deps } == [[:xcode], [:wwise]]
     tooling.map { |target| target.edges_for(nil).exports } == [[:xcode], [:wwise]]
-    @targets.fetch("dev-core").edges_for(nil).carries == ["xcode-integration", "wwise-integration"]
+    fleet.packager == Dev::Lifecycle::PackagerSpec::None.new
+    fleet.edges_for(nil).deps == []
+    fleet.edges_for(nil).exports == []
+    @targets.fetch("dev-core").edges_for(nil).carries == ["xcode-integration", "wwise-integration", "fleet-integration"]
     @targets.fetch("dev-core").edges_for(nil).deps == [:runtime, :project]
     @targets.fetch("dev-core").edges_for(nil).depends_on == []
     (DEV_ROOT / "bin").children.map { |path| path.basename.to_s }.grep(/\Ainstall-/).empty?

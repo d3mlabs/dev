@@ -79,6 +79,21 @@ module Dev
       sig { abstract.params(target: Target, stage: Pathname).void }
       def fill(target, stage); end
 
+      # What the builder warns of about this target before it builds —
+      # a checkout fact that does not stop the build but will bite later
+      # (a mirrored workflow the build's consumer needs, gone stale), one
+      # line each naming the repair. `build` prints them as warnings and
+      # builds anyway; a fact that should stop the build is `fill`'s to
+      # raise. None by default: a builder with nothing to warn of.
+      #
+      # @param target [Target] what is about to build
+      # @return [Array<String>] one warning per line; empty for most
+      sig { overridable.params(target: Target).returns(T::Array[String]) }
+      def advisories(target)
+        _ = target
+        []
+      end
+
       # The keys a target may carry for this builder, namespaced under its
       # name in dev.yml; validated by the builder, never defined by dev.
       # Empty for a script, which takes its parameters from the env.

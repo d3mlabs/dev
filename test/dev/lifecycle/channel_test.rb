@@ -98,4 +98,19 @@ class Dev::Lifecycle::ChannelTest < Minitest::Test
     configured.hash == Dev::Lifecycle::Channel.new(name: "steam", accepts: [pattern("cellbound-3d-win64-dev")], publisher: integration, options: { "app" => 480 }).hash
     plain != configured
   end
+
+  test "with_options is the same channel with options laid over dev.yml's — a flag's value winning over the declaration's — the original untouched" do
+    Given
+    integration = Dev::Lifecycle::PublisherSpec::Integration.new(name: "runners")
+    declared = Dev::Lifecycle::Channel.new(name: "runners", accepts: [pattern("rspock")], publisher: integration, options: { "wait" => "5m", "other" => 1 }, desc: "the hosts")
+
+    When
+    given = declared.with_options({ "wait" => "2h" })
+
+    Then
+    given.options == { "wait" => "2h", "other" => 1 }
+    given.name == "runners" && given.accepts == declared.accepts && given.publisher == integration && given.desc == "the hosts"
+    declared.options == { "wait" => "5m", "other" => 1 }
+    declared.with_options({}) == declared
+  end
 end
