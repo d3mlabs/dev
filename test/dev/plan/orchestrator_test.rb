@@ -713,7 +713,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     events.last.fields.fetch("run") == "fake:#{executor.dispatches.fetch(0).id}"
   end
 
-  test "a node whose run succeeded is not started again while GitHub has yet to show its mark" do
+  test "a node whose run succeeded is not started again while GitHub has yet to show its mark: it reads unmarked, the mark its reason" do
     Given "the executor ran the node to success; the store shows no PR yet"
     executor = FakePlanExecutor.new.seed(ref("dev#10"), run_of(Run::Status::Completed, Run::Outcome::Success))
     orchestrator, events = build(linear_store, executor)
@@ -721,10 +721,47 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     When
     pass = orchestrator.reconcile(ref("plans#1"))
 
-    Then "the node still reads ready; nothing was dispatched"
-    states_of(events).fetch("d3mlabs/dev#10") == "ready"
+    Then "the node reads unmarked, not ready; nothing was dispatched"
+    states_of(events).fetch("d3mlabs/dev#10") == "unmarked"
+    events.find { |event| event.kind == "state" }.fields.fetch("reason") == Dev::Plan::Derivation::Derived::UNSEEN_MARK
     executor.dispatches.empty?
     pass.dispatched.empty?
+  end
+
+  # dev#1280's stall of 2026-12-30 under plans#135 (plans#139, *one driver
+  # per tree*): the sub-plan's driver ended at a lull and its run read
+  # `success`; the parent read that success as it reads a leaf's — a pass
+  # whose mark is about to show — and never started the driver again,
+  # so the leaf that became ready under it stayed ready for good. A
+  # sub-plan's run is its driver's and says nothing of its nodes; only a
+  # leaf's success says a mark was left.
+  test "a sub-plan whose driver's run succeeded is started again by the parent's next pass while a leaf under it is ready; " \
+       "a leaf whose own run succeeded with no mark yet is not (dev#1280)" do
+    Given "plans#135's driver ended at a lull with dev#1280 blocked; dev#1283 merged since; dev#1279's pass succeeded and its PR is not yet read"
+    store = FakePlanStore.new
+      .add("plans#106", title: "Program")
+      .add("plans#135", title: "The board", parent: "plans#106")
+      .add("dev#1283", title: "Presenter", parent: "plans#135", pull_request: pr("ai/1283-presenter", merged: true))
+      .add("dev#1280", title: "Model", parent: "plans#135", blocked_by: ["dev#1283"])
+      .add("dev#1279", title: "View", parent: "plans#106")
+    executor = FakePlanExecutor.new
+      .seed(ref("plans#135"), run_of(Run::Status::Completed, Run::Outcome::Success))
+      .seed(ref("dev#1279"), run_of(Run::Status::Completed, Run::Outcome::Success))
+    orchestrator, events = build(store, executor)
+
+    When
+    pass = orchestrator.reconcile(ref("plans#106"))
+
+    Then "the sub-plan reads ready — its leaf is — and its driver is dispatched; the leaf reads unmarked and is not"
+    dispatched_refs(executor) == refs("plans#135")
+    pass.dispatched.size == 1
+    sequence_of(events).select { |kind, _ref, _state| kind == "state" }.first(4) == [
+      ["state", "d3mlabs/plans#135", "ready"],
+      ["state", "d3mlabs/dev#1279", "unmarked"],
+      ["state", "d3mlabs/dev#1283", "done"],
+      ["state", "d3mlabs/dev#1280", "ready"],
+    ]
+    states_of(events).fetch("d3mlabs/plans#135") == "running"
   end
 
   test "two drivers over one executor converge: the second pass starts nothing the first did" do

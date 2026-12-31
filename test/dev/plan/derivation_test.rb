@@ -109,8 +109,56 @@ class Dev::Plan::DerivationTest < Minitest::Test
     "a failed run"            | []       | Run::Status::Completed   | Run::Outcome::Failure    | State::Failed
     "a busy exit"             | []       | Run::Status::Completed   | Run::Outcome::Busy       | State::Busy
     "a neutral run"           | []       | Run::Status::Completed   | Run::Outcome::Neutral    | State::Ready
+    "a run that succeeded"    | []       | Run::Status::Completed   | Run::Outcome::Success    | State::Unmarked
     "a failed run while held" | ["held"] | Run::Status::Completed   | Run::Outcome::Failure    | State::Held
     "a busy exit while held"  | ["held"] | Run::Status::Completed   | Run::Outcome::Busy       | State::Held
+    "a success while held"    | ["held"] | Run::Status::Completed   | Run::Outcome::Success    | State::Held
+  end
+
+  # dev#1291 (plans#139): a leaf's pass that succeeded left its mark on
+  # GitHub — a PR, a completed closure — and the store shows it on the
+  # next read; until then the leaf is `unmarked`, the mark its reason,
+  # and the driver does not start it again. The label's marks and a run
+  # in flight outrank it as they do `failed` and `busy`; the blockers do
+  # not — the pass is over whatever they now read.
+  test "a leaf whose run succeeded #{label} derives #{expected.serialize}" do
+    Given
+    store = FakePlanStore.new
+      .add("dev#1", title: "Leaf", labels: labels, closure: closure, pull_request: pull_request, blocked_by: blocked_by)
+      .add("dev#2", title: "Blocker")
+    runs = { ref("dev#1") => Run.new(status: Run::Status::Completed, outcome: Run::Outcome::Success, url: "local:a", exit_status: 0) }
+    derived = derive(store, "dev#1", runs: runs).fetch(ref("dev#1"))
+
+    Expect
+    derived.state == expected
+    derived.reason == (expected == State::Unmarked ? Dev::Plan::Derivation::Derived::UNSEEN_MARK : nil)
+
+    Where
+    label                          | labels     | closure                       | pull_request | blocked_by | expected
+    "with no mark yet"             | []         | nil                           | nil          | []         | State::Unmarked
+    "with its PR read"             | []         | nil                           | OPEN_PR      | []         | State::Built
+    "with its PR merged"           | []         | nil                           | MERGED_PR    | []         | State::Done
+    "closed as completed"          | []         | Dev::Plan::Closure::Completed | nil          | []         | State::Done
+    "labelled failed"              | ["failed"] | nil                           | nil          | []         | State::Failed
+    "labelled manual"              | ["manual"] | nil                           | nil          | []         | State::Unmarked
+    "blocked since"                | []         | nil                           | nil          | ["dev#2"]  | State::Unmarked
+  end
+
+  test "a sub-plan whose driver's run succeeded derives from its nodes, never unmarked: #{label}" do
+    Given "the sub-plan's driver ended — at a lull, or at its tally"
+    store = FakePlanStore.new
+      .add("plans#1", title: "Plan")
+      .add("plans#2", title: "Sub-plan", parent: "plans#1")
+      .add("dev#10", title: "Node", parent: "plans#2", pull_request: pull_request)
+    runs = { ref("plans#2") => Run.new(status: Run::Status::Completed, outcome: Run::Outcome::Success, url: "https://github.com/d3mlabs/plans/actions/runs/4") }
+
+    Expect
+    state_of(store, "plans#1", "plans#2", runs: runs) == expected
+
+    Where
+    label                   | pull_request | expected
+    "a node ready under it" | nil          | State::Ready
+    "every node built"      | OPEN_PR      | State::Built
   end
 
   test "a blocker that is #{label} leaves its dependent #{expected.serialize}" do

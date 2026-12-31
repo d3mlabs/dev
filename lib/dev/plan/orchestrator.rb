@@ -739,12 +739,13 @@ module Dev
         end
       end
 
-      # Ready, and not already run to success by this executor: a pass
-      # that succeeded left its mark on GitHub — a PR, a completed
-      # closure — and the store shows it on the next read; starting the
-      # node again in the gap would run it twice. Or built on a 💥 or ❌
-      # PR with a rework asked of this driver (dev#1334) and no pass of
-      # the node in flight: the rework is its pass.
+      # Ready — the state alone: a leaf whose pass succeeded and whose
+      # mark the store has yet to show derives `unmarked`, not ready, so
+      # nothing of a run's outcome is read here (dev#1291; a sub-plan
+      # whose driver ended is ready again while a leaf under it is). Or
+      # built on a 💥 or ❌ PR with a rework asked of this driver
+      # (dev#1334) and no pass of the node in flight: the rework is its
+      # pass.
       #
       # @param reach [Reach]
       # @param ref [IssueRef]
@@ -755,11 +756,9 @@ module Dev
         params(reach: Reach, ref: IssueRef, derived: T::Hash[IssueRef, Derivation::Derived], runs: T::Hash[IssueRef, Run]).returns(T::Boolean)
       end
       def startable?(reach, ref, derived, runs)
-        run = runs[ref]
-        state = derived.fetch(ref).state
-        return run&.outcome != Run::Outcome::Success if state == State::Ready
+        return true if derived.fetch(ref).state == State::Ready
 
-        reworkable?(reach, ref, derived) && @rework_requested.call(ref) && !(run&.in_flight?)
+        reworkable?(reach, ref, derived) && @rework_requested.call(ref) && !(runs[ref]&.in_flight?)
       end
 
       # Whether a rework pass mends the node as it stands (dev#1334):

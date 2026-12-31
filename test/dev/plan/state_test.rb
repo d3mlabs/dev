@@ -26,13 +26,14 @@ class Dev::Plan::StateTest < Minitest::Test
     State::Failed      | "❌"
     State::Held        | "⏸️"
     State::Busy        | "🔒"
+    State::Unmarked    | "⌛"
     State::Placeholder | "⚠️"
     State::Ready       | "🟢"
   end
 
   test "every member of the enum has a glyph, one emoji with its variation selector where the table writes one" do
     Expect
-    State.values.size == 12
+    State.values.size == 13
     State.values.all? { |state| state.glyph.match?(/\A\p{Emoji}\u{FE0F}?\z/) }
     State.values.select { |state| state.glyph.end_with?("\u{FE0F}") } == [State::Built, State::Held, State::Placeholder]
   end

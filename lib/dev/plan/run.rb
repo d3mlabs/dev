@@ -8,7 +8,8 @@ module Dev
   module Plan
     # A node's latest run — the execution record the `Plan::Executor` port
     # reads back (plans#104, *the driver holds nothing GitHub does not*):
-    # what derives `queued`, `running`, `failed` and `busy`. An executor
+    # what derives `queued`, `running`, `failed`, `busy` and, for a leaf
+    # whose pass succeeded with its mark not yet read, `unmarked`. An executor
     # fact, not a store one: the graph reader takes runs from whoever
     # dispatched them, and a node nothing ever dispatched has none. A run
     # on this machine may also carry the worktree a failed pass kept
