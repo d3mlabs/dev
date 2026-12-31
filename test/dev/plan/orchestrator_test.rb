@@ -127,6 +127,37 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     dispatch_event.line(from: "d3mlabs/dev") == "{{v}} dispatched dev#10 of plans#1 — #{executor.dispatches.fetch(0).id}"
   end
 
+  test "every pass runs under the tick lock the driver is built with: handed the plan's ref around the whole pass — its read and its dispatches inside — and its answer is the pass's (plans#139)" do
+    Given "a tick lock that records when it is entered and left, around what the executor sees"
+    executor = FakePlanExecutor.new
+    trace = []
+    tick_lock = lambda do |plan, pass|
+      trace << [:held, plan, executor.dispatches.size]
+      pass.call.tap { trace << [:released, plan, executor.dispatches.size] }
+    end
+    orchestrator, = build(linear_store, executor, tick_lock: tick_lock)
+
+    When
+    pass = orchestrator.reconcile(ref("plans#1"))
+
+    Then "the lock was taken before the pass dispatched and let go after; the pass came back through it"
+    trace == [[:held, ref("plans#1"), 0], [:released, ref("plans#1"), 1]]
+    pass.dispatched.size == 1
+  end
+
+  test "the default tick lock holds nothing: the pass runs at once and is the answer" do
+    Given
+    executor = FakePlanExecutor.new
+    orchestrator, = build(linear_store, executor)
+
+    When
+    pass = Dev::Plan::Orchestrator::DEFAULT_TICK_LOCK.call(ref("plans#1"), -> { orchestrator.reconcile(ref("plans#1")) })
+
+    Then
+    pass.is_a?(Dev::Plan::Orchestrator::Pass)
+    pass.dispatched.size == 1
+  end
+
   test "the loop runs a node when its own blockers finish, stacked on their PRs, and ends on the tally" do
     Given "the first node's run ends with a PR on it, then the second's"
     store = linear_store

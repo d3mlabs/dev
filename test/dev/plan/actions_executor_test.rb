@@ -71,13 +71,14 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
     When
     run = executor.dispatch(node_dispatch)
 
-    Then "the dispatch is a workflow run of the stub in the node's repo, no --ref, every input as -f"
-    @actions.calls.first == [
+    Then "the node's runs are listed first (plans#139); the dispatch is a workflow run of the stub in the node's repo, no --ref, every input as -f"
+    @actions.calls.first == ["gh", "api", "repos/d3mlabs/x/actions/workflows/dev-plan.yml/runs?event=workflow_dispatch&per_page=100"]
+    @actions.calls.fetch(1) == [
       "workflow", "run", "dev-plan.yml", "-R", "d3mlabs/x",
       "-f", "plan=d3mlabs/plans#104", "-f", "node=d3mlabs/x#7", "-f", "bases=ai/6-base", "-f", "requester=JPDuchesne",
       "-f", "id=20261222T100000Z-aaaa", "-f", "model=acme-mini", "-f", "driver_run=#{DRIVER_RUN}", "-f", "runner=ai-build",
     ]
-    @actions.calls.fetch(1).first(6) == ["run", "list", "--workflow", "dev-plan.yml", "-R", "d3mlabs/x"]
+    @actions.calls.fetch(2).first(6) == ["run", "list", "--workflow", "dev-plan.yml", "-R", "d3mlabs/x"]
     # The run GitHub made is the one answered: queued, named by the scheme, grouped per node.
     listed = @actions.dispatched.fetch(0)
     listed.name == "plan build-node d3mlabs/plans#104 d3mlabs/x#7 20261222T100000Z-aaaa"
@@ -91,10 +92,11 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
     run = executor.dispatch(sub_plan_leaf_dispatch)
 
     Then
-    @actions.calls.first.first(5) == ["workflow", "run", "dev-plan.yml", "-R", "d3mlabs/plans"]
-    @actions.calls.first.include?("runner=ai-build")
-    @actions.calls.first.include?("plan=d3mlabs/plans#105")
-    @actions.calls.first.include?("node=d3mlabs/plans#40")
+    dispatched = @actions.calls.find { |argv| argv.first(2) == ["workflow", "run"] }
+    dispatched.first(5) == ["workflow", "run", "dev-plan.yml", "-R", "d3mlabs/plans"]
+    dispatched.include?("runner=ai-build")
+    dispatched.include?("plan=d3mlabs/plans#105")
+    dispatched.include?("node=d3mlabs/plans#40")
     @actions.dispatched.fetch(0).name == "plan build-node d3mlabs/plans#105 d3mlabs/plans#40 20261222T100000Z-bbbb"
     @actions.dispatched.fetch(0).group == "plan-node-d3mlabs/plans#40"
     run.status == Run::Status::Queued
@@ -128,6 +130,40 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
     @actions.calls.none? { |argv| argv.first(2) == ["workflow", "run"] }
   end
 
+  test "a node whose run another relay started since this executor last looked is not dispatched again: dispatch lists the node's runs by name first, and the one in flight is the answer (plans#139) — #{what}" do
+    Given "another relay's run of the node, never seen through status"
+    other = @actions.dispatched_by_another(node_dispatch(id: "20261222T090000Z-ffff"))
+    move.call(@actions, other)
+    executor = executor()
+
+    When
+    run = executor.dispatch(node_dispatch)
+
+    Then "the listing came first, nothing was started, and the run in flight is the node's"
+    @actions.calls == [["gh", "api", "repos/d3mlabs/x/actions/workflows/dev-plan.yml/runs?event=workflow_dispatch&per_page=100"]]
+    run == Run.new(status: expected_status, outcome: nil, url: other.url)
+    @actions.dispatched == [other]
+    executor.in_flight?
+
+    Where
+    what                    | move                                    | expected_status
+    "still queued"          | ->(_actions, _run) { nil }              | Run::Status::Queued
+    "picked up by a runner" | ->(actions, run) { actions.start(run) } | Run::Status::InProgress
+  end
+
+  test "a node whose last run ended is dispatched afresh: a completed run under the name is no run in flight" do
+    Given
+    ended = @actions.dispatched_by_another(node_dispatch(id: "20261222T090000Z-ffff"))
+    @actions.finish(ended, "failure")
+
+    When
+    run = executor.dispatch(node_dispatch)
+
+    Then
+    @actions.dispatched.size == 2
+    run == Run.new(status: Run::Status::Queued, outcome: nil, url: @actions.dispatched.fetch(1).url)
+  end
+
   test "stop ends nothing — a dispatched run is GitHub's — and answers no node; the executor stops watching what it knew (dev#1161)" do
     Given "a run of this driver's in flight"
     executor = executor()
@@ -146,13 +182,13 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
   end
 
   test "a restart in the dispatch window dispatches once more: the second run queues behind the first under the node's group, and status reads the first" do
-    Given "a driver killed after its dispatch was accepted and before the run was listed; its successor asks GitHub"
-    actions = FakePlanActions.new(carrying: ["d3mlabs/x"], listing_lag: 1)
+    Given "a driver killed after its dispatch was accepted and before the run was listed; its successor asks GitHub, whose listing still lags at the dispatch's own look"
+    actions = FakePlanActions.new(carrying: ["d3mlabs/x"], listing_lag: 2)
     first = actions.dispatched_by_another(node_dispatch(id: "20261222T090000Z-dead"))
     executor = executor(actions)
     before = executor.status([NODE])
 
-    When "the successor derives the node ready and dispatches; GitHub runs the first, the second exits already underway"
+    When "the successor derives the node ready and dispatches past the listing; GitHub runs the first, the second exits already underway — the group is the window's backstop"
     second_run = executor.dispatch(node_dispatch)
     second = actions.dispatched.fetch(1)
     actions.start(first)
@@ -225,7 +261,7 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
     run = executor.dispatch(rework)
 
     Then
-    @actions.calls.first == [
+    @actions.calls.fetch(1) == [
       "workflow", "run", "dev-plan.yml", "-R", "d3mlabs/x",
       "-f", "plan=d3mlabs/plans#104", "-f", "node=d3mlabs/x#7", "-f", "bases=", "-f", "requester=JPDuchesne",
       "-f", "id=20261222T100000Z-dddd", "-f", "model=", "-f", "driver_run=#{DRIVER_RUN}", "-f", "runner=ai-build", "-f", "rework=true",
@@ -262,10 +298,10 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
   end
 
   test "wait keeps polling while nothing moves, sleeping the interval between looks" do
-    Given "the dispatch's locate is the first listing; a runner picks the run up before the wait's third look"
+    Given "the dispatch's own look and its locate are the first two listings; a runner picks the run up before the wait's third look"
     executor = executor(poll_interval: 10)
     executor.dispatch(node_dispatch)
-    @actions.before_listing(4) { |actions| actions.start(actions.dispatched.fetch(0)) }
+    @actions.before_listing(5) { |actions| actions.start(actions.dispatched.fetch(0)) }
 
     When
     executor.wait(timeout: TICK)
@@ -340,7 +376,7 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
     Given
     executor = executor(poll_interval: 60, queue_wait: 120)
     executor.dispatch(node_dispatch)
-    @actions.before_listing(5) { |actions| actions.start(actions.dispatched.fetch(0)) }
+    @actions.before_listing(6) { |actions| actions.start(actions.dispatched.fetch(0)) }
 
     When
     executor.wait(timeout: TICK)
