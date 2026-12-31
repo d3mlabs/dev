@@ -2160,6 +2160,7 @@ module Dev
           else
             proposal = propose_split(plan, champion, node_slugs(plan, stage), model:, err:)
             refuse_pending_amends(proposal, root)
+            plan, content = grow_target_repos(plan, content, proposal)
             reconcile_split(plan, proposal, stage, drafts)
           end
         drafts = drafts.merge(rendered.to_h { |draft| [draft.slug, draft] })
@@ -2289,6 +2290,29 @@ module Dev
           "the decomposition needs another plan to say something different — a node never edits a plan body. " \
             "Make each edit through `dev plan pull`/`push`, add it under `#{Body::AMENDS_HEADING}` of #{root.ref} " \
             "as `<plan> § <anchor> — <what changed> (done <date>)`, then split again:\n#{lines.join("\n")}"
+      end
+
+      # The plan's `Target repos:` grown to the repos the proposal's nodes
+      # reach: the adopter set a Rollout says is computed at split time is
+      # the proposal's to compute and dev's to write (the rollout-partition
+      # rule — the line follows the query, never a list the plan
+      # remembers). The line is written into the plan the check reads and
+      # the file the stage pushes; a plan without the line, or one the
+      # proposal stays within, is left as it stands.
+      #
+      # @return [Array(Plan, Content)] the plan and the pulled file's content, the line grown
+      sig { params(plan: Plan, content: Content, proposal: SplitProposal).returns([Plan, Content]) }
+      def grow_target_repos(plan, content, proposal)
+        root = plan.root
+        declared = root.body.target_repos
+        added = proposal.target_repos - declared
+        return [plan, content] if declared.empty? || added.empty?
+
+        repos = declared + added
+        @ui.note("`Target repos:` gains #{added.join(", ")} — the split's nodes reach #{added.size == 1 ? "it" : "them"}")
+        grown = Plan.new(root: root.with_body(root.body.with_target_repos(repos).text), nodes: plan.nodes)
+        body = Body.parse(content.body, owner_repo: root.ref.owner_repo).with_target_repos(repos).text
+        [grown, content.with_body(body)]
       end
 
       # Match the proposal to the plan's nodes by slug against the map: a

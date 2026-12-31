@@ -88,7 +88,10 @@ module Dev
 
       sig { returns(String) }
       def repos_section
-        "REPOS — a node's \"repo\" is one of: #{@repos.join(", ")}. The first is the default."
+        "REPOS — `Target repos:` lists #{@repos.join(", ")}; the first is the default. A node's \"repo\" is one of them — " \
+          "unless the plan's Rollout says its adopter set is computed at split time: then run the query the plan writes, " \
+          "route one node to each repo it finds, and list every repo the nodes reach under \"target_repos\" and dev writes " \
+          "`Target repos:` from it. Never ask for that line through \"amends\"."
       end
 
       sig { returns(String) }
@@ -105,7 +108,7 @@ module Dev
           - A dependency is a Consumes entry: a name another node Provides, with "from" the index of that node in your list, or the ref of an issue outside this plan (owner/repo#n). There is no other way to order nodes. No cycles.
           - "near" lists the indices of siblings that touch nearby — they are written into the node's Out as refs once the issues exist; "near" never lists the node itself. Prose never names a sibling by its index ("node 3") or its title: a sibling belongs in "near" or "consumes", and dev writes the ref.
           - "manual": true marks a step a human does, assigned to #{champion}. A manual node names the command to run or the end state to observe in its success criteria.
-          - A node never edits a plan body. A decomposition that needs another plan to say something different lists it under "amends" — the plan, the section anchor, the change — and the split refuses until the plan's author has made the edit and marked it (done) under `### Amends`. Do not propose a node titled or scoped as amending or rewriting an issue.
+          - A node never edits a plan body. A decomposition that needs another plan to say something different lists it under "amends" — the plan, the section anchor, the change — and the split refuses until the plan's author has made the edit and marked it (done) under `### Amends`; "change" is one plain sentence saying what the section should say instead — the author reads it on a terminal, not the reasoning behind it. Do not propose a node titled or scoped as amending or rewriting an issue.
           - "model" is optional: an agent model id the node's pass should run under, only when the plan says so.
           - "design" is optional markdown the node carries after its Scope: a few lines a builder needs that the plan does not already say. Link a section of the plan by its URL and anchor — #{@plan.root.ref.url}#key-decisions — never a bare #anchor, which on the node's own page points at nothing; never copy the section.
         TEXT
@@ -116,7 +119,8 @@ module Dev
         <<~TEXT.strip
           OUTPUT — one JSON object, nothing else:
           {"nodes": [{"slug": "short-name", "title": "…", "repo": "owner/repo", "manual": false, "model": null, "goal": "…", "success_criteria": ["…"], "in": "…", "out": "…", "near": [1], "provides": [{"name": "…", "text": "…"}], "consumes": [{"name": "…", "from": 0}], "design": null}],
-           "amends": [{"plan": "owner/repo#n", "anchor": "section-anchor", "change": "…"}]}
+           "amends": [{"plan": "owner/repo#n", "anchor": "section-anchor", "change": "…"}],
+           "target_repos": ["owner/repo"]}
         TEXT
       end
 

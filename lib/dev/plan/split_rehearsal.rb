@@ -111,7 +111,7 @@ module Dev
 
           if node.ref == plan.ref
             created = stage.entries.reject(&:rewrites).map { |entry| refs.fetch(entry.slug) }
-            root = with_body(node, stage.applied(refs).write_into(node.body.text))
+            root = plan.root.with_body(stage.applied(refs).write_into(plan.root.body.text))
             write_file(directory / "reach-#{index}.plan.md", root, sub_issues: plan.nodes.map(&:ref) + created, read_at: read_at)
           else
             write_file(directory / "reach-#{index}.plan.md", node, sub_issues: reach.plans[node.ref]&.nodes&.map(&:ref) || [], read_at: read_at)
@@ -166,18 +166,6 @@ module Dev
           sub_issue_count: existing&.sub_issue_count || 0,
           author: existing&.author || "",
           updated_at: existing&.updated_at,
-        )
-      end
-
-      # @param node [Node]
-      # @param text [String] the body to carry instead
-      # @return [Node]
-      sig { params(node: Node, text: String).returns(Node) }
-      def with_body(node, text)
-        Node.new(
-          ref: node.ref, title: node.title, body: Body.parse(text, owner_repo: node.ref.owner_repo), closure: node.closure,
-          labels: node.labels, assignees: node.assignees, blocked_by: node.blocked_by, pull_request: node.pull_request,
-          parent: node.parent, sub_issue_count: node.sub_issue_count, author: node.author, updated_at: node.updated_at,
         )
       end
 
