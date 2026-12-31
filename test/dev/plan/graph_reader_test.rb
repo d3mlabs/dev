@@ -73,6 +73,17 @@ class Dev::Plan::GraphReaderTest < Minitest::Test
     reach.checked == refs("plans#106", "plans#95", "plans#105")
   end
 
+  test "leaves are the loaded nodes that have a pass — every leaf of every plan at any depth, never a plan — in the order asked (plans#139)" do
+    Given
+    reach = Dev::Plan::GraphReader.new(store: org_store).reach(ref("plans#106"))
+
+    Expect "the whole reach's leaves by default (plans#104 has no nodes, so it is one); a given list filtered in its order, a sub-plan among them dropped"
+    reach.leaves.sort_by(&:to_s) == refs("ai-flow#231", "ai-flow#252", "ai-flow#253", "plans#104").sort_by(&:to_s)
+    reach.leaves(refs("plans#105", "ai-flow#253", "plans#95", "ai-flow#231")) == refs("ai-flow#253", "ai-flow#231")
+    reach.leaves(refs("plans#104")) == refs("plans#104")
+    reach.leaves([]) == []
+  end
+
   test "a leaf's reach is the leaf plus its upstream across plans, the external's own plan loaded" do
     Given
     reach = Dev::Plan::GraphReader.new(store: org_store).reach(ref("ai-flow#253"))

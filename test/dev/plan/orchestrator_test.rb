@@ -99,7 +99,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
   end
 
   def dispatched_refs(executor)
-    executor.dispatches.map { |dispatch| dispatch.node || dispatch.plan }
+    executor.dispatches.map(&:node)
   end
 
   # The stream's order: each event's kind, ref and (for a state) state.
@@ -693,7 +693,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     "queued (the dispatching executor)"   | Run::Status::Queued     | "queued"  | "🕒"
   end
 
-  test "under --reach a sub-plan whose driver was just dispatched is reported running after the dispatch; its nodes, not started here, are said once" do
+  test "under --reach a sub-plan blocker's leaf is started here and reported running after the dispatch; the sub-plan is a row derived from it, never dispatched (plans#139)" do
     Given
     executor = FakePlanExecutor.new
     orchestrator, events = build(sub_plan_blocker_store, executor, reach: true)
@@ -701,16 +701,19 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     When
     orchestrator.reconcile(ref("plans#105"))
 
-    Then
+    Then "the one dispatch is the leaf's, for its own plan; the sub-plan's row follows it to running in the same pass; no event names a dispatch of the sub-plan"
     sequence_of(events) == [
       ["state", "d3mlabs/ai-flow#252", "blocked"],
       ["state", "d3mlabs/plans#104", "ready"],
       ["state", "d3mlabs/dev#40", "ready"],
-      ["dispatch", "d3mlabs/plans#104", nil],
+      ["dispatch", "d3mlabs/dev#40", nil],
+      ["state", "d3mlabs/dev#40", "running"],
       ["state", "d3mlabs/plans#104", "running"],
     ]
-    events.last.fields.fetch("sub_plan") == true
-    events.last.fields.fetch("run") == "fake:#{executor.dispatches.fetch(0).id}"
+    executor.dispatches.map { |dispatch| [dispatch.plan, dispatch.node] } == [[ref("plans#104"), ref("dev#40")]]
+    events.find { |event| event.kind == "dispatch" }.fields.key?("sub_plan") == false
+    events.fetch(-2).fields.fetch("run") == "fake:#{executor.dispatches.fetch(0).id}"
+    events.last.fields.fetch("run").nil?
   end
 
   test "a node whose run succeeded is not started again while GitHub has yet to show its mark: it reads unmarked, the mark its reason" do
@@ -729,31 +732,28 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
   end
 
   # dev#1280's stall of 2026-12-30 under plans#135 (plans#139, *one driver
-  # per tree*): the sub-plan's driver ended at a lull and its run read
-  # `success`; the parent read that success as it reads a leaf's — a pass
-  # whose mark is about to show — and never started the driver again,
-  # so the leaf that became ready under it stayed ready for good. A
-  # sub-plan's run is its driver's and says nothing of its nodes; only a
-  # leaf's success says a mark was left.
-  test "a sub-plan whose driver's run succeeded is started again by the parent's next pass while a leaf under it is ready; " \
-       "a leaf whose own run succeeded with no mark yet is not (dev#1280)" do
-    Given "plans#135's driver ended at a lull with dev#1280 blocked; dev#1283 merged since; dev#1279's pass succeeded and its PR is not yet read"
+  # per tree*): the sub-plan's driver ended at a lull, and the parent —
+  # reading the driver's run as it reads a leaf's — never started it
+  # again, so the leaf that became ready under it stayed ready for good.
+  # There is no sub-plan driver to start anymore: the one driver starts
+  # the grandchild leaf itself, the pass its blockers are built.
+  test "the root's driver starts a grandchild leaf itself once its blockers are built; the sub-plan above it is a row, never dispatched; " \
+       "a leaf whose own run succeeded with no mark yet is not started (dev#1280, plans#139)" do
+    Given "dev#1283 merged, so its dependent dev#1280 under the sub-plan is ready; dev#1279's pass succeeded and its PR is not yet read"
     store = FakePlanStore.new
       .add("plans#106", title: "Program")
       .add("plans#135", title: "The board", parent: "plans#106")
       .add("dev#1283", title: "Presenter", parent: "plans#135", pull_request: pr("ai/1283-presenter", merged: true))
       .add("dev#1280", title: "Model", parent: "plans#135", blocked_by: ["dev#1283"])
       .add("dev#1279", title: "View", parent: "plans#106")
-    executor = FakePlanExecutor.new
-      .seed(ref("plans#135"), run_of(Run::Status::Completed, Run::Outcome::Success))
-      .seed(ref("dev#1279"), run_of(Run::Status::Completed, Run::Outcome::Success))
+    executor = FakePlanExecutor.new.seed(ref("dev#1279"), run_of(Run::Status::Completed, Run::Outcome::Success))
     orchestrator, events = build(store, executor)
 
     When
     pass = orchestrator.reconcile(ref("plans#106"))
 
-    Then "the sub-plan reads ready — its leaf is — and its driver is dispatched; the leaf reads unmarked and is not"
-    dispatched_refs(executor) == refs("plans#135")
+    Then "the one dispatch is the grandchild's, for the sub-plan it is a node of; the sub-plan reads ready then running off its leaf; dev#1279 reads unmarked"
+    executor.dispatches.map { |dispatch| [dispatch.plan, dispatch.node] } == [[ref("plans#135"), ref("dev#1280")]]
     pass.dispatched.size == 1
     sequence_of(events).select { |kind, _ref, _state| kind == "state" }.first(4) == [
       ["state", "d3mlabs/plans#135", "ready"],
@@ -761,7 +761,37 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
       ["state", "d3mlabs/dev#1283", "done"],
       ["state", "d3mlabs/dev#1280", "ready"],
     ]
+    states_of(events).fetch("d3mlabs/dev#1280") == "running"
     states_of(events).fetch("d3mlabs/plans#135") == "running"
+  end
+
+  test "the executor sees no sub-plan dispatch over a two-level tree: every leaf at every depth is started by the one driver, and no run is ever recorded against a sub-plan (plans#139)" do
+    Given "a plan of a leaf and a sub-plan of two leaves, the deeper one waiting on its sibling; each pass ends with a PR"
+    store = FakePlanStore.new
+      .add("plans#1", title: "Root")
+      .add("dev#10", title: "Base", parent: "plans#1")
+      .add("plans#2", title: "Sub-plan", parent: "plans#1")
+      .add("dev#21", title: "First of sub", parent: "plans#2")
+      .add("dev#22", title: "Second of sub", parent: "plans#2", blocked_by: ["dev#21"])
+    executor = FakePlanExecutor.new
+      .finish(ref("dev#10")) { store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base")) }
+      .finish(ref("dev#21")) { store.add("dev#21", title: "First of sub", parent: "plans#2", pull_request: pr("ai/21-first")) }
+      .finish(ref("dev#22")) do
+        store.add("dev#22", title: "Second of sub", parent: "plans#2", blocked_by: ["dev#21"], pull_request: pr("ai/22-second"))
+      end
+    orchestrator, events = build(store, executor)
+
+    When
+    tally = orchestrator.run(ref("plans#1"), watch: true)
+
+    Then "three dispatches, each a leaf's for the plan it is a node of; the grandchild on its sibling's head; the sub-plan never dispatched nor asked about"
+    executor.dispatches.map { |dispatch| [dispatch.plan, dispatch.node, dispatch.bases] } == [
+      [ref("plans#1"), ref("dev#10"), []], [ref("plans#2"), ref("dev#21"), []], [ref("plans#2"), ref("dev#22"), ["ai/21-first"]],
+    ]
+    executor.asked.flatten.uniq.sort_by(&:to_s) == refs("dev#10", "dev#21", "dev#22").sort_by(&:to_s)
+    events.select { |event| event.kind == "dispatch" }.map { |event| event.fields.fetch("ref") }.none? { |each| each.start_with?("d3mlabs/plans#") }
+    tally.refs(State::Built) == refs("dev#10", "plans#2", "dev#21", "dev#22")
+    states_of(events).fetch("d3mlabs/plans#2") == "built"
   end
 
   test "two drivers over one executor converge: the second pass starts nothing the first did" do
@@ -1027,7 +1057,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     pass.state(ref("ai-flow#253")) == State::Blocked
   end
 
-  test "under --reach a sub-plan blocker runs as its own driver; its nodes are reported with their plan, never started here" do
+  test "under --reach a sub-plan blocker runs through its leaves, started here for their plan; the sub-plan itself is never a dispatch (plans#139)" do
     Given
     executor = FakePlanExecutor.new
     orchestrator, events = build(sub_plan_blocker_store, executor, reach: true)
@@ -1035,15 +1065,15 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     When
     orchestrator.reconcile(ref("plans#105"))
 
-    Then "one dispatch: 104's driver, no node, no base"
-    executor.dispatches.map { |dispatch| [dispatch.plan, dispatch.node, dispatch.bases] } == [[ref("plans#104"), nil, []]]
+    Then "one dispatch: 104's leaf, for 104, on no base — said as the leaf of its plan"
+    executor.dispatches.map { |dispatch| [dispatch.plan, dispatch.node, dispatch.bases] } == [[ref("plans#104"), ref("dev#40"), []]]
     dispatch_event = events.find { |event| event.kind == "dispatch" }
-    dispatch_event.fields.fetch("sub_plan") == true
-    dispatch_event.line(from: PLANS) == "{{v}} dispatched plans#104's driver — #{executor.dispatches.fetch(0).id}"
+    dispatch_event.fields.fetch("plan") == "d3mlabs/plans#104"
+    dispatch_event.line(from: PLANS) == "{{v}} dispatched dev#40 of plans#104 — #{executor.dispatches.fetch(0).id}"
     inner = events.find { |event| event.kind == "state" && event.fields.fetch("ref") == "d3mlabs/dev#40" }
     inner.fields.fetch("plan") == "d3mlabs/plans#104"
     inner.fields.fetch("state") == "ready"
-    states_of(events).fetch("d3mlabs/plans#104") == "running"
+    states_of(events).fetch("d3mlabs/dev#40") == "running"
   end
 
   test "a bare build of a plan whose node waits on another plan leaves that plan alone: nothing of it starts, the dependent reads it ready (dev#1163)" do
@@ -1061,24 +1091,19 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     events.find { |event| event.kind == "state" }.fields.fetch("reason") == "blocked by d3mlabs/plans#104 (ready)"
   end
 
-  test "a sub-plan's driver is dispatched to the driver pool, a node to the node pool; one label serves both when no driver pool is named (dev#1106)" do
+  test "a plan's pass starts the leaves of its sub-plans, every dispatch to the one node pool: there is no driver pool, since no driver is dispatched (plans#139)" do
     Given
-    pooled = FakePlanExecutor.new
-    single = FakePlanExecutor.new
-    with_pool, _events = build(sub_plan_blocker_store, pooled, runner: "ai-build", driver_runner: "ai-orchestrator")
-    without, _events = build(sub_plan_blocker_store, single, runner: "ai-build")
+    executor = FakePlanExecutor.new
+    orchestrator, _events = build(sub_plan_blocker_store, executor, runner: "ai-build")
 
     When
-    with_pool.reconcile(ref("plans#106"))
-    without.reconcile(ref("plans#106"))
+    orchestrator.reconcile(ref("plans#106"))
 
-    Then "106's pass starts 104's driver and 105's driver; both are drivers, so both carry the driver pool"
-    pooled.dispatches.map { |dispatch| [dispatch.plan, dispatch.node, dispatch.runner] } ==
-      [[ref("plans#104"), nil, "ai-orchestrator"], [ref("plans#105"), nil, "ai-orchestrator"]]
-    single.dispatches.map(&:runner) == ["ai-build", "ai-build"]
+    Then "106's pass starts 104's leaf alone — 105's waits on 104 — for its plan, on the node pool"
+    executor.dispatches.map { |dispatch| [dispatch.plan, dispatch.node, dispatch.runner] } == [[ref("plans#104"), ref("dev#40"), "ai-build"]]
   end
 
-  test "the executor is asked about the nodes and the sub-plans this driver starts, never about the plan driven or one above it — that run is its own driver's (dev#1106)" do
+  test "the executor is asked about every leaf the reach loaded and never about a plan — the one driven, a sub-plan, one above: a plan has no run (plans#139)" do
     Given
     plan_executor = FakePlanExecutor.new
     leaf_executor = FakePlanExecutor.new
@@ -1092,12 +1117,10 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     leaf_driver.reconcile(ref("dev#11"))
     sub_plan_driver.reconcile(ref("plans#105"))
 
-    Then "a plan's driver skips the plan; a leaf's asks about the leaf, not its plan; 105's asks about 104, the blocker it starts, not 106 above"
+    Then "a plan's driver asks about its leaves; a leaf's about the leaf and its blocker; 105's about its leaf and 104's, never 104, 105 or 106"
     plan_executor.asked == [refs("dev#10", "dev#11")]
     leaf_executor.asked == [refs("dev#11", "dev#10")]
-    sub_plan_executor.asked.fetch(0).include?(ref("plans#104"))
-    sub_plan_executor.asked.fetch(0).include?(ref("dev#40"))
-    (sub_plan_executor.asked.fetch(0) & refs("plans#105", "plans#106")).empty?
+    sub_plan_executor.asked.fetch(0).sort_by(&:to_s) == refs("ai-flow#252", "dev#40").sort_by(&:to_s)
   end
 
   test "a held sub-plan blocker --reach enters is never started and never lifted: it and its nodes read held, the dependent waits" do
@@ -1114,7 +1137,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     events.find { |event| event.kind == "state" && event.fields.fetch("ref") == "d3mlabs/dev#40" }.fields.fetch("reason") == "held by its plan"
   end
 
-  test "a node in a repo with no checkout here is a placeholder, never started; a sub-plan's driver is not" do
+  test "a node in a repo with no checkout here is a placeholder, never started; a sub-plan is no placeholder, since it never runs — its leaf in a repo with a checkout starts" do
     Given
     executor = FakePlanExecutor.new(unrunnable: ["d3mlabs/ai-flow", PLANS])
     orchestrator, events = build(sub_plan_blocker_store, executor, reach: true)
@@ -1122,9 +1145,10 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     When
     orchestrator.reconcile(ref("plans#105"))
 
-    Then "252 waits behind its blocker; 104 still runs as a driver"
+    Then "252 waits behind its blocker; 104 reads off its leaf, which starts"
     states_of(events).fetch("d3mlabs/ai-flow#252") == "blocked"
-    dispatched_refs(executor) == refs("plans#104")
+    states_of(events).fetch("d3mlabs/plans#104") == "running"
+    dispatched_refs(executor) == refs("dev#40")
   end
 
   test "an unblocked node in a repo with no checkout here reads placeholder and is never started" do
@@ -1387,7 +1411,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     Dev::Plan::BuildRecords.new(root: Pathname(dir) / "builds").create(id: "20261230T100000Z-0001", driver: driver)
   end
 
-  # The orchestrator options that read and clear the record's requests, as `build-driver` hands them.
+  # The orchestrator options that read and clear the record's requests, as `drive` hands them.
   def rework_over(record)
     { rework_requested: ->(node) { record.rework_requested?(node) }, clear_rework: ->(node) { record.clear_rework(node) } }
   end

@@ -7,16 +7,19 @@ require "dev/plan"
 
 # A driver's stream for a board test (dev#1155): the `dev-plan-build/1`
 # objects a driver writes — a node's state, a dispatch, a check finding,
-# a pause, the tally — over a demo repo's plan, and the two streams the
-# tests share: a parent driver's over a plan with a leaf, a sub-plan and
-# an upstream blocker, and the sub-plan driver's own. `records_of` lands
-# both as real record files under a directory, the parent's driver a
-# process the test names or a stand-in it ends on teardown.
+# a pause, the tally — over a demo repo's plan, and the one stream the
+# tests share: the driver's over a plan with a leaf, a sub-plan of two
+# leaves and an upstream blocker — one driver per tree (plans#139), so
+# the sub-plan's leaves are rows of the same stream, their passes runs of
+# the same record. `records_of` lands it as real record files under a
+# directory, the driver a process the test names or a stand-in it ends
+# on teardown.
 module BoardStreamFixtures
   REPO = "d3mlabs/demo"
   PLANS = "d3mlabs/plans"
   PARENT_ID = "20261223T100000Z-0001"
-  CHILD_ID = "20261223T100000Z-0002"
+  # The dispatch id of demo#22's pass, the sub-plan's running leaf.
+  DEMO_22_ID = "20261223T100100Z-0022"
 
   def ref(text)
     Dev::Plan::IssueRef.parse(text, default_repo: REPO, default_org: "d3mlabs")
@@ -55,10 +58,10 @@ module BoardStreamFixtures
     )
   end
 
-  def dispatch(ref_text, plan:, id:, sub_plan: false)
+  def dispatch(ref_text, plan:, id:)
     {
       "schema" => "dev-plan-build/1", "event" => "dispatch", "ref" => ref(ref_text).to_s, "plan" => ref(plan).to_s, "id" => id,
-      "driver_run" => nil, "run" => "local:#{id}", "sub_plan" => sub_plan, "bases" => [], "dry" => false,
+      "driver_run" => nil, "run" => "local:#{id}", "bases" => [], "dry" => false,
     }
   end
 
@@ -80,41 +83,42 @@ module BoardStreamFixtures
     { "schema" => "dev-plan-build/1", "event" => "pause", "plan" => ref(plan).to_s, "paused" => paused }
   end
 
-  # The parent driver's stream: a plan with a leaf, a sub-plan and an
-  # upstream blocker, as the orchestrator speaks it over two passes. A
-  # built node carries its PR, numbered after the repo's issues.
+  # The driver's stream: a plan with a leaf, a sub-plan of two leaves —
+  # one built, one running, rows of the one stream since the one driver
+  # starts them (plans#139) — and an upstream blocker, as the
+  # orchestrator speaks it over two passes. A built node carries its PR,
+  # numbered after the repo's issues; a sub-plan has no run, reading off
+  # its leaves.
   def parent_stream
     [
       state("demo#10", "running", plan: "plans#1", title: "Base", run: "local:20261223T100000Z-0010"),
-      state("plans#2", "running", plan: "plans#1", title: "Sub-plan", sub_plan: true, nodes: 3, run: "local:#{CHILD_ID}"),
+      state("plans#2", "running", plan: "plans#1", title: "Sub-plan", sub_plan: true, nodes: 2),
+      *sub_plan_rows,
       state("demo#30", "built", plan: "plans#3", title: "Prereq elsewhere", external: true, pull_request: pull_request(130, title: "Prereq: the PR")),
       dispatch("demo#10", plan: "plans#1", id: "20261223T100000Z-0010"),
-      dispatch("plans#2", plan: "plans#1", id: CHILD_ID, sub_plan: true),
+      dispatch("demo#22", plan: "plans#2", id: DEMO_22_ID),
       state("demo#10", "built", plan: "plans#1", title: "Base", pull_request: pull_request(110, title: "Base: the PR")),
     ]
   end
 
-  # The sub-plan driver's own stream: its two nodes, one built, one running.
-  def child_stream
+  # The sub-plan's two leaves as the one driver says them: one built, one running.
+  def sub_plan_rows
     [
       state("demo#21", "built", plan: "plans#2", title: "First of sub", pull_request: pull_request(121, title: "First: the PR")),
-      state("demo#22", "running", plan: "plans#2", title: "Second of sub", run: "local:20261223T100100Z-0022"),
+      state("demo#22", "running", plan: "plans#2", title: "Second of sub", run: "local:#{DEMO_22_ID}"),
     ]
   end
 
-  # @return [Dev::Plan::StreamFacts] both streams applied, the parent's as the own driver's
-  def stream_facts(parent: parent_stream, child: child_stream)
-    Dev::Plan::StreamFacts.new.tap do |facts|
-      parent.each { |event| facts.apply(event, own: true) }
-      child.each { |event| facts.apply(event, own: false) }
-    end
+  # @return [Dev::Plan::StreamFacts] the stream applied
+  def stream_facts(parent: parent_stream)
+    Dev::Plan::StreamFacts.new.tap { |facts| parent.each { |event| facts.apply(event) } }
   end
 
-  # The model a board with no pulled files draws: the streams' rows.
+  # The model a board with no pulled files draws: the stream's rows.
   #
   # @return [Array(Dev::Plan::BoardModel, Dev::Plan::StreamFacts)]
-  def stream_model(parent: parent_stream, child: child_stream)
-    facts = stream_facts(parent: parent, child: child)
+  def stream_model(parent: parent_stream)
+    facts = stream_facts(parent: parent)
     [Dev::Plan::BoardModel.new(rows: facts.rows), facts]
   end
 
@@ -173,21 +177,29 @@ module BoardStreamFixtures
     run_record("demo#10", id: "20261223T100000Z-0010", status: Dev::Plan::Run::Status::Completed, outcome: Dev::Plan::Run::Outcome::Success)
   end
 
-  # Real record files under `dir`: the parent's record holding `parent`
-  # and, as `child`, the sub-plan driver's under the dispatch id the
-  # parent's stream names, its node's log written. Each record holds the
-  # runs its stream speaks of — the parent's demo#10 pass over and its
-  # sub-plan's driver under way, the child's demo#22 pass under way — as
-  # the driver that dispatched them writes them (dev#1179). Both drivers
-  # are local ones, as their commands say — a rework is asked of a local
-  # driver alone (dev#1334). The parent's driver is a stand-in process
-  # unless the test names one; its checkout is `dir`, so its pulled files
-  # are `dir/.cursor/plans/`.
+  # The driver's run of demo#22, the sub-plan's running leaf: under way,
+  # its log the record's (`log_path(22)`), as `records_of` writes it.
   #
-  # @param reach [Boolean] whether the parent's build is a `--reach` one
-  # @param parent_runs [Array<Dev::Plan::BuildRecord::RunRecord>] the node runs the parent's record holds
-  # @return [Array(Dev::Plan::BuildRecords, Dev::Plan::BuildRecord)] the records, and the parent's
-  def records_of(dir, parent: parent_stream, child: child_stream, pid: stand_in_driver, reach: true, parent_runs: [demo_10_run])
+  # @param record [Dev::Plan::BuildRecord] the record holding the log
+  # @return [Dev::Plan::BuildRecord::RunRecord]
+  def demo_22_run(record)
+    run_record("demo#22", id: DEMO_22_ID, dispatched_at: Time.utc(2026, 12, 23, 10, 1, 0), log: record.log_path(22))
+  end
+
+  # Real record files under `dir`: the one driver's record holding
+  # `parent` as its stream and `parent_runs` as the runs it dispatched
+  # (dev#1179) — demo#10's pass over by default — and, when the stream
+  # names demo#22's dispatch, that pass under way with its log written:
+  # a sub-plan's leaf is the same driver's run (plans#139). The driver is
+  # a local one, as its command says — a rework is asked of a local
+  # driver alone (dev#1334) — and a stand-in process unless the test
+  # names one; its checkout is `dir`, so its pulled files are
+  # `dir/.cursor/plans/`.
+  #
+  # @param reach [Boolean] whether the build is a `--reach` one
+  # @param parent_runs [Array<Dev::Plan::BuildRecord::RunRecord>] the node runs the record holds besides demo#22's
+  # @return [Array(Dev::Plan::BuildRecords, Dev::Plan::BuildRecord)] the records, and the driver's
+  def records_of(dir, parent: parent_stream, pid: stand_in_driver, reach: true, parent_runs: [demo_10_run])
     records = Dev::Plan::BuildRecords.new(root: Pathname(dir) / "builds")
     facts = Dev::Plan::BuildRecord::Driver.new(
       ref: ref("plans#1"), pid: pid, command: "dev plan build #{PLANS}#1 --local", started_at: Time.now, checkout: Pathname(dir), reach: reach, local: true,
@@ -195,14 +207,9 @@ module BoardStreamFixtures
     record = records.create(id: PARENT_ID, driver: facts)
     parent.each { |event| record.stream_path.open("a") { |stream| stream.write("#{JSON.generate(event)}\n") } }
     parent_runs.each { |run| record.write_run(run) }
-    if child
-      sub = records.create(id: CHILD_ID, driver: Dev::Plan::BuildRecord::Driver.new(
-        ref: ref("plans#2"), pid: Process.pid, command: "dev plan build #{PLANS}#2 --local", started_at: Time.now, checkout: Pathname(dir), local: true,
-      ))
-      child.each { |event| sub.stream_path.open("a") { |stream| stream.write("#{JSON.generate(event)}\n") } }
-      sub.log_path(22).write("second pass begins\nstill going\n")
-      record.write_run(run_record("plans#2", id: CHILD_ID))
-      sub.write_run(run_record("demo#22", id: "20261223T100100Z-0022", dispatched_at: Time.utc(2026, 12, 23, 10, 1, 0), log: sub.log_path(22)))
+    if parent.any? { |event| event["event"] == "dispatch" && event["id"] == DEMO_22_ID }
+      record.log_path(22).write("second pass begins\nstill going\n")
+      record.write_run(demo_22_run(record))
     end
     [records, record]
   end

@@ -20,7 +20,10 @@ class Dev::Plan::DispatchWorkflowTest < Minitest::Test
   WORKFLOWS = Pathname(DEV_ROOT) / ".github" / "workflows"
   BODY = WORKFLOWS / Dev::Plan::DispatchWorkflow::BODY_FILE_NAME
   INPUTS = ["plan", "node", "bases", "requester", "id", "model", "driver_run", "runner", "rework"].freeze
-  REQUIRED = ["plan", "requester", "id", "runner"].freeze
+  # The stub requires the node (plans#139): a dispatch without one cannot be built.
+  REQUIRED = ["plan", "node", "requester", "id", "runner"].freeze
+  # The body still accepts an empty node one release, for a stub from before plans#139 (one-release alias).
+  BODY_REQUIRED = ["plan", "requester", "id", "runner"].freeze
   SECRETS = ["AI_FLOW_APP_ID", "AI_FLOW_APP_PRIVATE_KEY"].freeze
   READ_GRANTS = { "contents" => "read", "actions" => "read", "pull-requests" => "read" }.freeze
 
@@ -38,11 +41,11 @@ class Dev::Plan::DispatchWorkflowTest < Minitest::Test
     YAML.safe_load(file.read).fetch(true)
   end
 
-  def inputs_hold?(inputs)
+  def inputs_hold?(inputs, required: REQUIRED)
     inputs.keys == INPUTS &&
       inputs.size <= Dev::Plan::DispatchWorkflow::INPUT_LIMIT &&
       inputs.values.all? { |input| input.fetch("type") == "string" } &&
-      inputs.select { |_name, input| input.fetch("required") }.keys == REQUIRED &&
+      inputs.select { |_name, input| input.fetch("required") }.keys == required &&
       inputs.reject { |_name, input| input.fetch("required") }.values.all? { |input| input.fetch("default") == "" }
   end
 
@@ -86,7 +89,7 @@ class Dev::Plan::DispatchWorkflowTest < Minitest::Test
     Dev::Plan::DispatchWorkflow::SECRETS == SECRETS
   end
 
-  test "the shipped stub runs on workflow_dispatch alone, declares exactly the inputs dev sends, names the run and its group from them, grants reads, and forwards inputs and secrets to the body at the series tag" do
+  test "the shipped stub runs on workflow_dispatch alone, declares exactly the inputs dev sends with the node required (plans#139), names the run and its group from them, grants reads, and forwards inputs and secrets to the body at the series tag" do
     Given
     source = Dev::Plan::DispatchWorkflow.new(root: @root).source
     shipped = YAML.safe_load(source.read)
@@ -96,10 +99,10 @@ class Dev::Plan::DispatchWorkflowTest < Minitest::Test
     Expect
     triggers.keys == ["workflow_dispatch"]
     inputs_hold?(triggers.fetch("workflow_dispatch").fetch("inputs"))
-    shipped.fetch("run-name") ==
-      "${{ inputs.node != '' && format('plan build-node {0} {1} {2}', inputs.plan, inputs.node, inputs.id) || format('plan build {0} {1}', inputs.plan, inputs.id) }}"
+    triggers.fetch("workflow_dispatch").fetch("inputs").fetch("node").key?("default") == false
+    shipped.fetch("run-name") == "${{ format('plan build-node {0} {1} {2}', inputs.plan, inputs.node, inputs.id) }}"
     shipped.fetch("concurrency") == {
-      "group" => "${{ inputs.node != '' && format('plan-node-{0}', inputs.node) || format('plan-{0}', inputs.plan) }}",
+      "group" => "${{ format('plan-node-{0}', inputs.node) }}",
       "cancel-in-progress" => false,
     }
     shipped.fetch("permissions") == READ_GRANTS
@@ -123,7 +126,7 @@ class Dev::Plan::DispatchWorkflowTest < Minitest::Test
     mirror.state == Dev::Plan::Mirror::State::Current
   end
 
-  test "the body is callable alone, takes the stub's inputs and secrets by the same names, asks the same grants, and runs on the self-hosted runners carrying the label" do
+  test "the body is callable alone, takes the stub's inputs and secrets by the same names — the node optional one release more, for a stub from before plans#139 — asks the same grants, and runs on the self-hosted runners carrying the label" do
     Given
     body = YAML.safe_load(BODY.read)
     triggers = triggers_of(BODY)
@@ -131,7 +134,7 @@ class Dev::Plan::DispatchWorkflowTest < Minitest::Test
 
     Expect
     triggers.keys == ["workflow_call"]
-    inputs_hold?(triggers.fetch("workflow_call").fetch("inputs"))
+    inputs_hold?(triggers.fetch("workflow_call").fetch("inputs"), required: BODY_REQUIRED)
     triggers.fetch("workflow_call").fetch("secrets").keys == SECRETS
     triggers.fetch("workflow_call").fetch("secrets").values.all? { |secret| secret.fetch("required") }
     body.fetch("permissions") == READ_GRANTS
@@ -180,7 +183,8 @@ class Dev::Plan::DispatchWorkflowTest < Minitest::Test
     verb.fetch("run").include?("dev plan build-node \"$DEV_PLAN_PLAN\" \"$DEV_PLAN_NODE\"\n")
     # A rework dispatch (dev#1339) runs the same verb with `--rework`, the one flag the dispatch carries.
     verb.fetch("run").include?("elif [ \"$DEV_PLAN_REWORK\" = true ]; then\n  dev plan build-node \"$DEV_PLAN_PLAN\" \"$DEV_PLAN_NODE\" --rework\n")
-    # A sub-plan's driver is its plan's long orchestrator job, building its subtree: no selection flag rides the step (dev#1163).
+    # An empty node is a sub-plan driver's dispatch from a stub before plans#139: run under a deprecation warning this release, refused next.
+    verb.fetch("run").include?("if [ -z \"$DEV_PLAN_NODE\" ]; then\n  echo \"::warning::deprecated: a dispatch without a node is a sub-plan's driver, which plans#139 retired")
     verb.fetch("run").include?("dev plan build \"$DEV_PLAN_PLAN\" --watch\n")
     !verb.fetch("run").include?("--yes")
     !verb.fetch("run").include?("--subtree")

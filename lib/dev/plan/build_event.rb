@@ -136,15 +136,16 @@ module Dev
           "dispatch"
         end
 
+        # A dispatch is a leaf's pass, always (plans#139): `ref` is the
+        # node and `plan` the plan it is a node of.
         sig { override.returns(T::Hash[String, T.untyped]) }
         def fields
           {
-            "ref" => ref.to_s,
+            "ref" => @dispatch.node.to_s,
             "plan" => @dispatch.plan.to_s,
             "id" => @dispatch.id,
             "driver_run" => @dispatch.driver_run,
             "run" => @run&.url,
-            "sub_plan" => !@dispatch.node?,
             "bases" => @dispatch.bases,
             "dry" => @dry,
           }
@@ -153,21 +154,13 @@ module Dev
         # A dry row has no glyph and hangs at the margin.
         sig { override.params(from: String).returns(TerminalRow) }
         def row(from:)
-          what = @dispatch.node? ? "#{ref.relative_to(from)} of #{@dispatch.plan.relative_to(from)}" : "#{ref.relative_to(from)}'s driver"
+          what = "#{@dispatch.node.relative_to(from)} of #{@dispatch.plan.relative_to(from)}"
           bases = @dispatch.bases.empty? ? "" : " on #{@dispatch.bases.join(", ")}"
           return TerminalRow.new(text: "would dispatch #{what}#{bases}", indent: 0) if @dry
 
           run = @run
           link = run&.page? ? " — #{run.url}" : ""
           TerminalRow.new(text: "{{v}} dispatched #{what}#{bases} — #{@dispatch.id}#{link}", indent: GLYPH_INDENT)
-        end
-
-        private
-
-        # @return [IssueRef] the node, or the plan for a driver
-        sig { returns(IssueRef) }
-        def ref
-          @dispatch.node || @dispatch.plan
         end
       end
 

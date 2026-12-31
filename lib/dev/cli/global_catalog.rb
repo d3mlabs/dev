@@ -21,6 +21,7 @@ require "dev/cli/builtins/plan_apply_workflows_command"
 require "dev/cli/builtins/plan_build_command"
 require "dev/cli/builtins/plan_build_driver_command"
 require "dev/cli/builtins/plan_build_node_command"
+require "dev/cli/builtins/plan_drive_command"
 require "dev/cli/builtins/plan_graph_command"
 require "dev/cli/builtins/plan_hold_command"
 require "dev/cli/builtins/plan_hook_after_edit_command"
@@ -191,6 +192,8 @@ module Dev
               "split" => Builtins::PlanSplitCommand.new,
               "build" => Builtins::PlanBuildCommand.new,
               "build-node" => Builtins::PlanBuildNodeCommand.new,
+              "drive" => Builtins::PlanDriveCommand.new,
+              # Deprecated (plans#139): parses as it did, drives nothing, names `drive`; dropped next release.
               "build-driver" => Builtins::PlanBuildDriverCommand.new,
               "watch" => Builtins::PlanWatchCommand.new,
               "stop" => Builtins::PlanStopCommand.new,

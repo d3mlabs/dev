@@ -24,7 +24,7 @@ require "support/fake_plan_store"
 scenario, root, id = ARGV
 records = Dev::Plan::BuildRecords.new(root: Pathname(root))
 driver = Dev::Plan::DriverProcess.spawn(
-  argv: [RbConfig.ruby, File.expand_path("fake_plan_driver.rb", __dir__), scenario, "plan", "build-driver", "d3mlabs/demo#1", "--record", id],
+  argv: [RbConfig.ruby, File.expand_path("fake_plan_driver.rb", __dir__), scenario, "plan", "drive", "d3mlabs/demo#1", "--record", id],
   env: { Dev::Plan::BuildRecords::DIR_ENV => root },
   dir: records.dir(id),
   chdir: Pathname(Dir.pwd),

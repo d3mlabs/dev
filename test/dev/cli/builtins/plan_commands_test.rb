@@ -5,6 +5,7 @@ require "test_helper"
 require "dev/cli/builtins/plan_build_command"
 require "dev/cli/builtins/plan_build_driver_command"
 require "dev/cli/builtins/plan_build_node_command"
+require "dev/cli/builtins/plan_drive_command"
 require "dev/cli/builtins/plan_graph_command"
 require "dev/cli/builtins/plan_hold_command"
 require "dev/cli/builtins/plan_hook_after_edit_command"
@@ -42,7 +43,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     split: Dev::Cli::Builtins::PlanSplitCommand,
     build: Dev::Cli::Builtins::PlanBuildCommand,
     build_node: Dev::Cli::Builtins::PlanBuildNodeCommand,
-    build_driver: Dev::Cli::Builtins::PlanBuildDriverCommand,
+    drive: Dev::Cli::Builtins::PlanDriveCommand,
     open: Dev::Cli::Builtins::PlanOpenCommand,
     hold: Dev::Cli::Builtins::PlanHoldCommand,
     resume: Dev::Cli::Builtins::PlanResumeCommand,
@@ -76,7 +77,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:split] | false
     LEAVES[:build] | false
     LEAVES[:build_node] | false
-    LEAVES[:build_driver] | true
+    LEAVES[:drive] | true
     LEAVES[:open] | false
     LEAVES[:hold] | false
     LEAVES[:resume] | false
@@ -88,17 +89,48 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:hook]  | true
   end
 
-  test "build-driver is hidden from the listing but answers --help with the argv shape the watcher spawns it with (dev#1161)" do
+  test "drive is hidden from the listing but answers --help with the argv shape the watcher spawns it with (dev#1161; plans#139)" do
     Given "the hidden builtin and the usage printer"
-    command = LEAVES[:build_driver].new(accessor_factory: ->(_ui) { typed_mock(Dev::Plan::Accessor) })
+    command = LEAVES[:drive].new(accessor_factory: ->(_ui) { typed_mock(Dev::Plan::Accessor) })
     out = StringIO.new
 
     When
+    Dev::Cli::UsagePrinter.new.print_node(path: ["plan", "drive"], command: command, out: out)
+
+    Then
+    out.string.lines.first == "Usage: dev plan drive <ref> --record <dispatch id> [--dispatched] [--reach] [--dry] [--jobs N] [--watch] [--model <id>] [--paused] [--attended]\n"
+    out.string.include?("\nArguments:\n  <ref>  the plan, sub-plan or leaf the driver builds, as `build` took it\n")
+  end
+
+  # plans#139 retired the sub-plan driver and renamed the local driver's
+  # verb to `drive`; the old spelling stays one release as an alias that
+  # parses what it did and drives nothing (one-release-alias).
+  test "build-driver is the deprecated alias: hidden, staleness-exempt, parsing its old flags, saying the replacement on stderr and driving nothing — #{args.inspect}" do
+    Given "the alias over a stderr of its own"
+    err = StringIO.new
+    command = Dev::Cli::Builtins::PlanBuildDriverCommand.new(err: err)
+    out = StringIO.new
+
+    When
+    command.call(args: parsed_args(command, args), context: build_context)
     Dev::Cli::UsagePrinter.new.print_node(path: ["plan", "build-driver"], command: command, out: out)
 
     Then
+    command.hidden?
+    command.staleness_exempt?
+    command.category == Dev::Cli::Command::Category::Workflow
+    command.desc.start_with?("Deprecated:")
+    command.flags.map(&:name) == LEAVES[:drive].new(accessor_factory: ->(_ui) { typed_mock(Dev::Plan::Accessor) }).flags.map(&:name)
+    err.string == "#{Dev::Cli::Builtins::PlanBuildDriverCommand::DEPRECATION}\n"
+    err.string.include?("`dev plan drive`")
+    err.string.include?("a sub-plan is derived from its nodes and never started")
     out.string.lines.first == "Usage: dev plan build-driver <ref> --record <dispatch id> [--dispatched] [--reach] [--dry] [--jobs N] [--watch] [--model <id>] [--paused] [--attended]\n"
-    out.string.include?("\nArguments:\n  <ref>  the plan, sub-plan or leaf the driver builds, as `build` took it\n")
+
+    Where
+    args                                                                               | _
+    []                                                                                 | 0
+    ["104", "--record", "20261223T100000Z-ab12"]                                       | 0
+    ["plans#104", "--record", "20261223T100000Z-ab12", "--dispatched", "--jobs", "3"] | 0
   end
 
   test "#{klass} refreshes the host, then forwards #{args.inspect} to #{verb} as #{positional.inspect} #{options.inspect}" do
@@ -151,8 +183,8 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:build_node] | :build_node | ["plans#104", "1075", "--rework", "--local"] | ["plans#104", "1075"] | { model: nil, local: true, rework: true }
     LEAVES[:build] | :build | ["104"] | ["104"] | { reach: false, dry: false, local: false, jobs: nil, watch: false, model: nil, json: false }
     LEAVES[:build] | :build | ["plans#104", "--reach", "--dry", "--local", "--jobs", "3", "--watch", "--model", "acme-mini", "--json"] | ["plans#104"] | { reach: true, dry: true, local: true, jobs: 3, watch: true, model: "acme-mini", json: true }
-    LEAVES[:build_driver] | :build_driver | ["104", "--record", "20261223T100000Z-ab12"] | ["104"] | { record: "20261223T100000Z-ab12", dispatched: false, reach: false, dry: false, jobs: nil, watch: false, model: nil, paused: false, attended: false }
-    LEAVES[:build_driver] | :build_driver | ["plans#104", "--record", "20261223T100000Z-ab12", "--dispatched", "--reach", "--dry", "--jobs", "3", "--watch", "--model", "acme-mini", "--paused", "--attended"] | ["plans#104"] | { record: "20261223T100000Z-ab12", dispatched: true, reach: true, dry: true, jobs: 3, watch: true, model: "acme-mini", paused: true, attended: true }
+    LEAVES[:drive] | :drive | ["104", "--record", "20261223T100000Z-ab12"] | ["104"] | { record: "20261223T100000Z-ab12", dispatched: false, reach: false, dry: false, jobs: nil, watch: false, model: nil, paused: false, attended: false }
+    LEAVES[:drive] | :drive | ["plans#104", "--record", "20261223T100000Z-ab12", "--dispatched", "--reach", "--dry", "--jobs", "3", "--watch", "--model", "acme-mini", "--paused", "--attended"] | ["plans#104"] | { record: "20261223T100000Z-ab12", dispatched: true, reach: true, dry: true, jobs: 3, watch: true, model: "acme-mini", paused: true, attended: true }
     LEAVES[:open] | :open | ["104"] | ["104"] | { reach: false, local: false }
     LEAVES[:open] | :open | ["plans#104", "--reach", "--local"] | ["plans#104"] | { reach: true, local: true }
     LEAVES[:hold] | :hold | ["104"] | ["104"] | {}
@@ -200,10 +232,10 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:build] | ["1", "2"]            | "one ref only"
     LEAVES[:build] | ["1", "--jobs", "0"]  | "--jobs takes a positive count"
     LEAVES[:build] | ["1", "--jobs", "two"] | "--jobs takes a count"
-    LEAVES[:build_driver] | ["--record", "20261223T100000Z-ab12"] | "a ref is required"
-    LEAVES[:build_driver] | ["1"] | "--record is required"
-    LEAVES[:build_driver] | ["1", "2", "--record", "20261223T100000Z-ab12"] | "one ref only"
-    LEAVES[:build_driver] | ["1", "--record", "20261223T100000Z-ab12", "--jobs", "0"] | "--jobs takes a positive count"
+    LEAVES[:drive] | ["--record", "20261223T100000Z-ab12"] | "a ref is required"
+    LEAVES[:drive] | ["1"] | "--record is required"
+    LEAVES[:drive] | ["1", "2", "--record", "20261223T100000Z-ab12"] | "one ref only"
+    LEAVES[:drive] | ["1", "--record", "20261223T100000Z-ab12", "--jobs", "0"] | "--jobs takes a positive count"
     LEAVES[:open] | []                     | "a ref is required"
     LEAVES[:open] | ["1", "2"]             | "one ref only"
     LEAVES[:hold] | []                     | "a ref is required"

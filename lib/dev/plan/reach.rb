@@ -145,6 +145,18 @@ module Dev
         @nodes.keys.select { |ref| covered.include?(ref) }
       end
 
+      # The leaves among some loaded refs, in the order given: the nodes
+      # that have a pass and so a run — a plan has neither (plans#139,
+      # *one driver per tree*), so whatever asks an executor or the
+      # machine's records about refs asks about these.
+      #
+      # @param refs [Array<IssueRef>] loaded refs; every loaded one by default
+      # @return [Array<IssueRef>]
+      sig { params(refs: T::Array[IssueRef]).returns(T::Array[IssueRef]) }
+      def leaves(refs = @nodes.keys)
+        refs.reject { |ref| node(ref).plan? }
+      end
+
       # The root of the plan a node belongs to: its parent when it has one,
       # itself otherwise. Where the hold a dependent reads as *held by its
       # plan* lives.

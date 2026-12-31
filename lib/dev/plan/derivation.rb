@@ -28,13 +28,12 @@ module Dev
     # not built, not closed as not planned → blocked, naming each; the
     # `manual` label → manual; a repo the executor cannot run →
     # placeholder; else ready. A sub-plan derives from its nodes: done
-    # when all are finished, else the hold, its own run, the label, its
+    # when all are finished, else the hold, the `failed` label, its
     # blockers, then what its nodes are doing — running, queued, failed,
-    # busy, built (every node built or finished), else ready for its
-    # driver. A sub-plan's run is its driver's, and its success says the
-    # driver ended — at its tally or at a lull — nothing of its nodes:
-    # the sub-plan is never unmarked, and a leaf ready under it makes it
-    # ready for a driver again (dev#1280's stall).
+    # busy, built (every node built or finished), else ready: a leaf
+    # under it is. A sub-plan has no run of its own to read (plans#139,
+    # *one driver per tree*): the one driver drives its leaves, and the
+    # sub-plan's row is the sum of theirs.
     #
     # Whether a blocker lets its dependents proceed is this derivation's
     # rule too (`satisfies_dependents?`, dev#1180): a finished blocker
@@ -218,14 +217,8 @@ module Dev
 
         hold = hold_of(node)
         return Derived.new(state: State::Held, hold: hold) if hold
-
-        # The run is the sub-plan's driver: a success is the driver's end,
-        # never a mark left on the sub-plan, so it reads nothing here.
-        run = @runs[node.ref]
-        return Derived.new(state: State::Running) if run&.status == Run::Status::InProgress
-        return Derived.new(state: State::Queued) if run&.status == Run::Status::Queued
-        return Derived.new(state: State::Failed) if failed?(node, run)
-        return Derived.new(state: State::Busy) if run&.outcome == Run::Outcome::Busy
+        # A sub-plan is never run, so the label is the one failure it can carry.
+        return Derived.new(state: State::Failed) if node.failed?
 
         waits = waits_of(node)
         return Derived.new(state: State::Blocked, waits_on: waits) unless waits.empty?

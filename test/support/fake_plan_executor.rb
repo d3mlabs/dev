@@ -89,7 +89,7 @@ class FakePlanExecutor < Dev::Plan::Executor
   end
 
   def dispatch(dispatch)
-    ref = dispatch.node || dispatch.plan
+    ref = dispatch.node
     known = @runs[ref]
     return known if known && known.status != Dev::Plan::Run::Status::Completed
 

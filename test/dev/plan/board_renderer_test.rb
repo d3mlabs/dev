@@ -112,7 +112,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     tree = Dev::Plan::StreamFacts.new
 
     When
-    events.each { |event| tree.apply(JSON.parse(event.json), own: true) }
+    events.each { |event| tree.apply(JSON.parse(event.json)) }
 
     Then "the row is the node's last state, running with its run; nothing the board inferred from the dispatch"
     model_of(tree).row(ref("demo#10")).state == Dev::Plan::State::Running
@@ -131,7 +131,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
       "running · 20261223T100000Z-0001",
       "❯   🛠️ built       demo#10   Base",
       "      ✋ mergeable   demo#110  Base: the PR — https://github.com/d3mlabs/demo/pull/110",
-      "  ▸ ⏳ running     plans#2   Sub-plan — 1 of 2 — local:20261223T100000Z-0002",
+      "  ▸ ⏳ running     plans#2   Sub-plan — 1 of 2",
       "    🛠️ built       demo#30   Prereq elsewhere (plans#3)",
       "      ✋ mergeable   demo#130  Prereq: the PR — https://github.com/d3mlabs/demo/pull/130",
       "",
@@ -155,7 +155,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
         pull_request: pull_request(110, title: "Base: the PR", mergeable: mergeable, checks: checks, standing: standing, glyph: glyph)),
       state("demo#11", "ready", plan: "plans#1", title: "Next"),
     ]
-    tree = stream_facts(parent: stream, child: [])
+    tree = stream_facts(parent: stream)
 
     Expect
     lines(tree, Dev::Plan::Board.new)[1..3] == [
@@ -180,7 +180,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
       state("demo#10", "built", plan: "plans#1", title: "Base", pull_request: patched_pull_request(110, title: "Base: the PR")),
       state("demo#11", "ready", plan: "plans#1", title: "Next"),
     ]
-    tree = stream_facts(parent: stream, child: [])
+    tree = stream_facts(parent: stream)
 
     Expect
     lines(tree, Dev::Plan::Board.new, width: 130)[1..3] == [
@@ -196,7 +196,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
       state("demo#10", "done", plan: "plans#1", title: "Base", pr: "https://github.com/d3mlabs/demo/pull/110",
         reason: "merged with its workflow patch unapplied"),
     ]
-    tree = stream_facts(parent: stream, child: [])
+    tree = stream_facts(parent: stream)
 
     Expect
     lines(tree, Dev::Plan::Board.new)[1..2] == [
@@ -211,7 +211,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
       state("demo#10", "done", plan: "plans#1", title: "Base", pr: "https://github.com/d3mlabs/demo/pull/110"),
       state("demo#11", "ready", plan: "plans#1", title: "Next"),
     ]
-    tree = stream_facts(parent: stream, child: [])
+    tree = stream_facts(parent: stream)
 
     Expect
     lines(tree, Dev::Plan::Board.new)[1..3] == [
@@ -230,7 +230,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     lines(tree, board)[1..6] == [
       "    🛠️ built       demo#10   Base",
       "      ✋ mergeable   demo#110  Base: the PR — https://github.com/d3mlabs/demo/pull/110",
-      "❯ ▾ ⏳ running     plans#2   Sub-plan — 1 of 2 — local:20261223T100000Z-0002",
+      "❯ ▾ ⏳ running     plans#2   Sub-plan — 1 of 2",
       "      🛠️ built       demo#21   First of sub",
       "        ✋ mergeable   demo#121  First: the PR — https://github.com/d3mlabs/demo/pull/121",
       "      ⏳ running     demo#22   Second of sub — local:20261223T100100Z-0022",
@@ -247,7 +247,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
       state("demo#10", "built", plan: "plans#1", title: "Base", pr: "https://github.com/d3mlabs/demo/pull/10"),
       state("demo#11", "blocked", plan: "plans#1", title: title, reason: "blocked by demo#10 (built), plans#3 (held by its plan)"),
     ]
-    tree = stream_facts(parent: stream, child: [])
+    tree = stream_facts(parent: stream)
 
     When
     drawn = lines(tree, Dev::Plan::Board.new)
@@ -270,7 +270,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     Given "six leaves, the last one blocked, a screen with three rows for them"
     stream = (1..5).map { |n| state("demo##{n}", "ready", plan: "plans#1", title: "N#{n}") }
     stream << state("demo#6", "blocked", plan: "plans#1", title: "N6", reason: "blocked by demo#5 (ready)")
-    tree = stream_facts(parent: stream, child: [])
+    tree = stream_facts(parent: stream)
     heights = ->(entry) { composer.row_height(tree, entry) }
 
     When
@@ -289,7 +289,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
   test "a board taller than the screen scrolls to keep the cursor shown: down past the bottom, up past the top" do
     Given "six leaves, a screen with three rows for them"
     stream = (1..6).map { |n| state("demo##{n}", "ready", plan: "plans#1", title: "N#{n}") }
-    tree = stream_facts(parent: stream, child: [])
+    tree = stream_facts(parent: stream)
     rows_height = Frame.body_height(6)
 
     When
@@ -305,54 +305,52 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     lines(tree, back_to_top, height: 6).fetch(1).start_with?("❯")
   end
 
-  test "the footer is the tally once written, `abandoned` for a driver that died without one; a sub-plan whose driver has not spoken counts by the store's count; a log's title names the leaf and the path" do
+  test "the footer is the tally once written, `abandoned` for a driver that died without one; a sub-plan whose leaves the stream has not named yet counts by the store's count; a log's title names the leaf and the path" do
     Given
-    tree = stream_facts(child: [])
-    tree.apply(tally(built: ["demo#10"], failed: ["demo#22"]), own: true)
-    abandoned = stream_facts(child: [])
+    tree = stream_facts
+    tree.apply(tally(built: ["demo#10"], failed: ["demo#22"]))
+    leaves_unsaid = stream_facts(parent: parent_stream.reject { |event| event["plan"] == "#{PLANS}#2" })
+    abandoned = stream_facts
     log = ->(text, height) { renderer.lines(composer.log(ref("demo#10"), model_of(tree).row(ref("demo#10")), path: Pathname("/tmp/10.log"), text: text, width: 40, height: height)) }
 
     Expect
     lines(tree, Dev::Plan::Board.new, status: Status::Finished).fetch(-2) == "tally — built: demo#10 · failed: demo#22"
-    lines(tree, Dev::Plan::Board.new).fetch(3).include?("Sub-plan — 0 of 3 —")
+    lines(leaves_unsaid, Dev::Plan::Board.new).fetch(3).include?("Sub-plan — 0 of 2")
     lines(abandoned, Dev::Plan::Board.new, status: Status::Abandoned).fetch(-2) == "abandoned — the driver died without a tally"
     log.call("", 5) == ["demo#10  Base — /tmp/10.log", "(no output yet)", "", "", LOG_KEYS]
     log.call("one\ntwo\nthree\rthree!\nfour\n", 5) == ["demo#10  Base — /tmp/10.log", "three!", "four", "", LOG_KEYS]
   end
 
-  test "the footer says a hold the own driver announced until its next pass speaks, and names the error a tally ended on (dev#1222)" do
+  test "the footer says a hold the driver announced until its next pass speaks, and names the error a tally ended on (dev#1222)" do
     Given "a driver holding for GitHub's reset; one whose hold a pass then ended; one whose tally carries an error"
     wait = { "schema" => "dev-plan-build/1", "event" => "wait", "plan" => "#{PLANS}#1", "until" => "2026-12-28T11:59:29Z", "reason" => "gh: API rate limit exceeded" }
-    holding = stream_facts(child: [])
-    holding.apply(wait, own: true)
-    resumed = stream_facts(child: [])
-    resumed.apply(wait, own: true)
-    resumed.apply(parent_stream.find { |event| event["event"] == "state" }, own: true)
-    child_holding = stream_facts(child: [])
-    child_holding.apply(wait, own: false)
-    errored = stream_facts(child: [])
-    errored.apply(tally(built: ["demo#10"]).merge("error" => "gh api graphql failed: 502"), own: true)
+    holding = stream_facts
+    holding.apply(wait)
+    resumed = stream_facts
+    resumed.apply(wait)
+    resumed.apply(parent_stream.find { |event| event["event"] == "state" })
+    errored = stream_facts
+    errored.apply(tally(built: ["demo#10"]).merge("error" => "gh api graphql failed: 502"))
 
     Expect
     lines(holding, Dev::Plan::Board.new).fetch(-2) == "waiting until 2026-12-28T11:59:29Z — gh: API rate limit exceeded"
     lines(resumed, Dev::Plan::Board.new).fetch(-2) == "driving"
-    lines(child_holding, Dev::Plan::Board.new).fetch(-2) == "driving"
     lines(errored, Dev::Plan::Board.new, status: Status::Finished).fetch(-2) == "tally — built: demo#10 — error: gh api graphql failed: 502"
   end
 
-  # plans#136: the footer carries what the own driver's last pass cost
+  # plans#136: the footer carries what the driver's last pass cost
   # against the hour, from its last `budget` event, after where the
   # driver is; a tally or an abandoned driver is the footer whole.
   test "the footer shows the budget from the last `budget` event — #{label} (plans#136)" do
-    Given "the board's own driver said two budgets; the second stands"
+    Given "the board's driver said two budgets; the second stands"
     resets_at = Time.utc(2026, 12, 29, 16, 34, 7)
     budget = lambda do |cost, remaining|
       { "schema" => "dev-plan-build/1", "event" => "budget", "plan" => "#{PLANS}#1", "cost" => cost, "remaining" => remaining, "resets_at" => "2026-12-29T16:34:07Z" }
     end
     tree = Dev::Plan::StreamFacts.new
-    tree.apply(budget.call(131, 4251), own: true)
-    tree.apply(budget.call(31, 4120), own: true)
-    later.each { |event, own| tree.apply(event, own: own) }
+    tree.apply(budget.call(131, 4251))
+    tree.apply(budget.call(31, 4120))
+    later.each { |event| tree.apply(event) }
     caption = "budget 4,120 left · this pass 31 · resets #{resets_at.getlocal.strftime("%H:%M")}"
 
     Expect "the footer whole on a screen wide enough for it; a narrower one cuts it as any line"
@@ -363,80 +361,66 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     label | later | status | paused | footer
     "driving" | [] | Status::Running | false | ->(caption) { "driving · #{caption}" }
     "paused" | [] | Status::Running | true | ->(caption) { "paused — nothing dispatched until b · #{caption}" }
-    "holding for the reset" | [[{ "schema" => "dev-plan-build/1", "event" => "wait", "plan" => "#{PLANS}#1", "until" => "2026-12-29T16:34:07Z", "reason" => "gh: API rate limit exceeded" }, true]] | Status::Running | false | ->(caption) { "waiting until 2026-12-29T16:34:07Z — gh: API rate limit exceeded · #{caption}" }
-    "at a lull" | [[{ "schema" => "dev-plan-build/1", "event" => "state", "ref" => "#{REPO}#10", "plan" => "#{PLANS}#1", "title" => "Base", "state" => "built", "glyph" => "🛠️", "reason" => nil, "pr" => nil, "pull_request" => nil, "run" => nil, "external" => false, "sub_plan" => false, "nodes" => 0 }, true]] | Status::Running | false | ->(caption) { "driving — nothing ready: 1 PR to merge · #{caption}" }
-    "the tally is the footer whole" | [[{ "schema" => "dev-plan-build/1", "event" => "tally", "plan" => "#{PLANS}#1", "built" => ["#{REPO}#10"], "failed" => [], "busy" => [], "held" => [], "not_planned" => [], "manual" => [], "worktrees" => {}, "logs" => {} }, true]] | Status::Finished | false | ->(_caption) { "tally — built: demo#10" }
+    "holding for the reset" | [{ "schema" => "dev-plan-build/1", "event" => "wait", "plan" => "#{PLANS}#1", "until" => "2026-12-29T16:34:07Z", "reason" => "gh: API rate limit exceeded" }] | Status::Running | false | ->(caption) { "waiting until 2026-12-29T16:34:07Z — gh: API rate limit exceeded · #{caption}" }
+    "at a lull" | [{ "schema" => "dev-plan-build/1", "event" => "state", "ref" => "#{REPO}#10", "plan" => "#{PLANS}#1", "title" => "Base", "state" => "built", "glyph" => "🛠️", "reason" => nil, "pr" => nil, "pull_request" => nil, "run" => nil, "external" => false, "sub_plan" => false, "nodes" => 0 }] | Status::Running | false | ->(caption) { "driving — nothing ready: 1 PR to merge · #{caption}" }
+    "the tally is the footer whole" | [{ "schema" => "dev-plan-build/1", "event" => "tally", "plan" => "#{PLANS}#1", "built" => ["#{REPO}#10"], "failed" => [], "busy" => [], "held" => [], "not_planned" => [], "manual" => [], "worktrees" => {}, "logs" => {} }] | Status::Finished | false | ->(_caption) { "tally — built: demo#10" }
     "abandoned is the footer whole" | [] | Status::Abandoned | false | ->(_caption) { "abandoned — the driver died without a tally" }
   end
 
-  test "a child driver's `budget` is its own, not the board's; a board that never heard one shows the driver's state alone" do
+  test "a board that never heard a `budget` shows the driver's state alone" do
     Given
-    resets_at = "2026-12-29T16:34:07Z"
-    child_budget = { "schema" => "dev-plan-build/1", "event" => "budget", "plan" => "#{PLANS}#2", "cost" => 31, "remaining" => 4120, "resets_at" => resets_at }
-    child_said = stream_facts(child: [])
-    child_said.apply(child_budget, own: false)
-    silent = stream_facts(child: [])
+    silent = stream_facts
 
     Expect
-    child_said.budget.nil?
-    lines(child_said, Dev::Plan::Board.new).fetch(-2) == "driving"
     silent.budget.nil?
     lines(silent, Dev::Plan::Board.new).fetch(-2) == "driving"
   end
 
-  # plans#136: the footer carries the tick the own driver is paced to,
-  # from its last `paced` event, after the budget line, until its next
-  # pass speaks — a pass that says no `paced` waits its own tick.
-  test "the footer shows `paced` from the own driver's last `paced` event until its next pass speaks; a child's is its own; a kind the board does not know is left unread" do
-    Given "a driver that said its budget and a pacing; one whose next pass then spoke; one whose child driver paced; one that heard a kind it does not know"
+  # plans#136: the footer carries the tick the driver is paced to, from
+  # its last `paced` event, after the budget line, until its next pass
+  # speaks — a pass that says no `paced` waits its own tick.
+  test "the footer shows `paced` from the driver's last `paced` event until its next pass speaks; a kind the board does not know is left unread" do
+    Given "a driver that said its budget and a pacing; one whose next pass then spoke; one that heard a kind it does not know"
     budget = { "schema" => "dev-plan-build/1", "event" => "budget", "plan" => "#{PLANS}#1", "cost" => 44, "remaining" => 180, "resets_at" => "2026-12-29T16:34:07Z" }
     paced = { "schema" => "dev-plan-build/1", "event" => "paced", "plan" => "#{PLANS}#1", "tick" => 240, "resets_at" => "2026-12-29T16:34:07Z" }
     unheard = { "schema" => "dev-plan-build/1", "event" => "event-9", "plan" => "#{PLANS}#1", "tick" => 240 }
     budget_caption = "budget 180 left · this pass 44 · resets #{Time.utc(2026, 12, 29, 16, 34, 7).getlocal.strftime("%H:%M")}"
-    pacing = stream_facts(child: [])
-    pacing.apply(budget, own: true)
-    pacing.apply(paced, own: true)
-    spoken = stream_facts(child: [])
-    spoken.apply(budget, own: true)
-    spoken.apply(paced, own: true)
-    spoken.apply(parent_stream.find { |event| event["event"] == "state" }, own: true)
-    child_paced = stream_facts(child: [])
-    child_paced.apply(paced, own: false)
-    older = stream_facts(child: [])
-    older.apply(unheard, own: true)
+    pacing = stream_facts
+    pacing.apply(budget)
+    pacing.apply(paced)
+    spoken = stream_facts
+    spoken.apply(budget)
+    spoken.apply(paced)
+    spoken.apply(parent_stream.find { |event| event["event"] == "state" })
+    older = stream_facts
+    older.apply(unheard)
 
     Expect
     pacing.paced.fetch("tick") == 240
     lines(pacing, Dev::Plan::Board.new, width: 140).fetch(-2) == "driving · #{budget_caption} · paced 4 m"
     spoken.paced.nil?
     lines(spoken, Dev::Plan::Board.new, width: 140).fetch(-2) == "driving · #{budget_caption}"
-    child_paced.paced.nil?
-    lines(child_paced, Dev::Plan::Board.new).fetch(-2) == "driving"
     older.paced.nil?
     lines(older, Dev::Plan::Board.new).fetch(-2) == "driving"
-    lines(older, Dev::Plan::Board.new) == lines(stream_facts(child: []), Dev::Plan::Board.new)
+    lines(older, Dev::Plan::Board.new) == lines(stream_facts, Dev::Plan::Board.new)
   end
 
-  test "the footer names the driver's execution state off its `pause` events: paused until the flag lifts, driving otherwise; a child driver's flag is its own (dev#1225)" do
-    Given "a driver that said it is paused; one that said so then lifted it; one whose sub-plan's driver is paused; one that never said"
+  test "the footer names the driver's execution state off its `pause` events: paused until the flag lifts, driving otherwise (dev#1225)" do
+    Given "a driver that said it is paused; one that said so then lifted it; one that never said"
     pause = pause_event(true)
     drive = pause_event(false)
-    paused = stream_facts(child: [])
-    paused.apply(pause, own: true)
-    lifted = stream_facts(child: [])
-    lifted.apply(pause, own: true)
-    lifted.apply(drive, own: true)
-    child_paused = stream_facts(child: [])
-    child_paused.apply(pause, own: false)
-    silent = stream_facts(child: [])
+    paused = stream_facts
+    paused.apply(pause)
+    lifted = stream_facts
+    lifted.apply(pause)
+    lifted.apply(drive)
+    silent = stream_facts
 
     Expect
     paused.paused?
     lines(paused, Dev::Plan::Board.new).fetch(-2) == "paused — nothing dispatched until b"
     !lifted.paused?
     lines(lifted, Dev::Plan::Board.new).fetch(-2) == "driving"
-    !child_paused.paused?
-    lines(child_paused, Dev::Plan::Board.new).fetch(-2) == "driving"
     !silent.paused?
     lines(silent, Dev::Plan::Board.new).fetch(-2) == "driving"
   end
@@ -445,7 +429,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     Given "each row as its last `state` event said it: ref, state, plan — a `plans#` ref a sub-plan's row"
     tree = Dev::Plan::StreamFacts.new
     rows.each do |ref_text, row_state, plan|
-      tree.apply(state(ref_text, row_state, plan: plan, sub_plan: ref_text.start_with?("plans#")), own: true)
+      tree.apply(state(ref_text, row_state, plan: plan, sub_plan: ref_text.start_with?("plans#")))
     end
 
     Expect
@@ -471,11 +455,11 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
       state("demo#10", "blocked", plan: "plans#1", title: "Base", reason: "blocked by demo#9 (ready)"),
       state("demo#11", "ready", plan: "plans#1", title: "Next"),
     ]
-    tree = stream_facts(parent: stream, child: [])
-    tree.apply(check("failure", "depends on demo#99, which is not a node of the plan", ref_text: "demo#10"), own: true)
-    tree.apply(check("notice", "its PR targets main", ref_text: "demo#11"), own: true)
-    tree.apply(check("failure", "a cycle: demo#10 → demo#11 → demo#10"), own: true)
-    tree.apply(check("notice", "no milestone", ref_text: "plans#1"), own: true)
+    tree = stream_facts(parent: stream)
+    tree.apply(check("failure", "depends on demo#99, which is not a node of the plan", ref_text: "demo#10"))
+    tree.apply(check("notice", "its PR targets main", ref_text: "demo#11"))
+    tree.apply(check("failure", "a cycle: demo#10 → demo#11 → demo#10"))
+    tree.apply(check("notice", "no milestone", ref_text: "plans#1"))
 
     When
     drawn = lines(tree, Dev::Plan::Board.new, height: 11)
@@ -503,12 +487,12 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
 
   test "one finding reads singular: `1 finding (1 failure)`; none leaves the title alone" do
     Given
-    tree = stream_facts(child: [])
-    tree.apply(check("failure", "orphan dependency", ref_text: "demo#10"), own: true)
+    tree = stream_facts
+    tree.apply(check("failure", "orphan dependency", ref_text: "demo#10"))
 
     Expect
     lines(tree, Dev::Plan::Board.new).fetch(0) == "running · 20261223T100000Z-0001 · 1 finding (1 failure)"
-    lines(stream_facts(child: []), Dev::Plan::Board.new).fetch(0) == "running · 20261223T100000Z-0001"
+    lines(stream_facts, Dev::Plan::Board.new).fetch(0) == "running · 20261223T100000Z-0001"
   end
 
   # The keys line follows the focused row and the driver (dev#1226).
@@ -522,7 +506,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     when "conflicting" then [state("demo#10", "built", plan: "plans#1", pull_request: pull_request(110, title: "PR", mergeable: "conflicting", standing: "conflicting", glyph: "💥"))]
     else [state("demo#10", row, plan: "plans#1")]
     end
-    tree = stream_facts(parent: stream, child: [])
+    tree = stream_facts(parent: stream)
     focused = row&.end_with?("pr") ? Dev::Plan::Board.new.press(Key::Down, model_of(tree)) : Dev::Plan::Board.new
 
     Expect
@@ -547,7 +531,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
 
   test "a notice takes the footer in place of the driver's state; the pressed flag the footer shows is the caller's, not the stream's" do
     Given
-    tree = stream_facts(child: [])
+    tree = stream_facts
 
     Expect
     lines(tree, Dev::Plan::Board.new, notice: "held demo#10").fetch(-2) == "held demo#10"
@@ -560,9 +544,9 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     stream = [
       state("demo#10", "built", plan: "plans#1", title: "Base", reason: "its PR awaits review", pull_request: pull_request(110, title: "Base: the PR")),
     ]
-    tree = stream_facts(parent: stream, child: [])
-    tree.apply(check("failure", "depends on demo#99, which is not a node of the plan and will never be, the ref being in another org's repo", ref_text: "demo#10"), own: true)
-    tree.apply(check("notice", "its PR targets main", ref_text: "demo#10"), own: true)
+    tree = stream_facts(parent: stream)
+    tree.apply(check("failure", "depends on demo#99, which is not a node of the plan and will never be, the ref being in another org's repo", ref_text: "demo#10"))
+    tree.apply(check("notice", "its PR targets main", ref_text: "demo#10"))
     run = Dev::Plan::BuildRecord::RunRecord.new(
       ref: ref("demo#10"), dispatch_id: "20261223T100000Z-0010", status: Dev::Plan::Run::Status::Completed, outcome: Dev::Plan::Run::Outcome::Success,
       exit_status: 0, pid: 4242, dispatched_at: Time.utc(2026, 12, 23, 10, 0, 0), ended_at: Time.utc(2026, 12, 23, 10, 5, 0),
@@ -598,7 +582,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
   test "the details of a 🧩 node say its workflow patch awaits an operator push (dev#1181)" do
     Given
     stream = [state("demo#10", "built", plan: "plans#1", title: "Base", pull_request: patched_pull_request(110, title: "Base: the PR"))]
-    tree = stream_facts(parent: stream, child: [])
+    tree = stream_facts(parent: stream)
 
     Expect
     details_lines(tree, model_of(tree).row(ref("demo#10")), run: nil, width: 140, height: 8)[3..4] == [
@@ -614,7 +598,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
       state("demo#11", "done", plan: "plans#1", title: "Done", pr: "https://github.com/d3mlabs/demo/pull/111"),
       state("demo#12", "queued", plan: "plans#1", title: "Queued"),
     ]
-    tree = stream_facts(parent: stream, child: [])
+    tree = stream_facts(parent: stream)
     dispatched_at = Time.utc(2026, 12, 23, 10, 0, 0)
     running = Dev::Plan::BuildRecord::RunRecord.new(
       ref: ref("demo#10"), dispatch_id: "20261223T100000Z-0010", status: Dev::Plan::Run::Status::InProgress, outcome: nil, exit_status: nil, pid: 4242,
@@ -644,7 +628,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
       state("demo#10", "running", plan: "plans#1", title: "Base", run: "https://github.com/d3mlabs/demo/actions/runs/777"),
       state("demo#11", "done", plan: "plans#1", title: "Done", pr: "https://github.com/d3mlabs/demo/pull/111"),
     ]
-    tree = stream_facts(parent: stream, child: [])
+    tree = stream_facts(parent: stream)
 
     When
     running = details_lines(tree, model_of(tree).row(ref("demo#10")), run: nil, notice: "a notice", width: 80, height: 9)

@@ -29,7 +29,6 @@ module Dev
   #   default_org: d3mlabs
   #   lifecycle.runner: ue-engine-hosted
   #   plan.runner: ai-build
-  #   plan.driver_runner: ai-orchestrator
   #   plan.jobs: 2
   #   plan.watch_tick: 30
   #   plan.split_hold: true
@@ -46,12 +45,11 @@ module Dev
   # `dev clone <repo>` expands under. `lifecycle.runner` is the runner
   # label a lifecycle verb that must leave this machine goes to by
   # default, ahead of the repo's enrolled runner ("build-check
-  # goes hosted" as user state, never a `dev.yml` key). `plan.runner` and
-  # `plan.driver_runner` are the labels `dev plan build` dispatches a
-  # node's pass and a sub-plan's driver to — the build label of the
-  # `agent` role and the `orchestrator` role's, shipped by the deployment
-  # that ships the roles; a label names a role, and every pool of that
-  # role carries it whoever owns the repo. `plan.jobs` is this
+  # goes hosted" as user state, never a `dev.yml` key). `plan.runner` is
+  # the label `dev plan build` dispatches a node's pass to — the build
+  # label of the `agent` role, shipped by the deployment that ships the
+  # roles; a label names a role, and every pool of that role carries it
+  # whoever owns the repo. `plan.jobs` is this
   # machine's cap on how many node passes `dev plan build --local` runs
   # at once; unset, every ready node runs. `plan.watch_tick` is the
   # seconds a watching driver on this machine waits between
@@ -63,6 +61,12 @@ module Dev
   # caller nor the project names one, and `agent.providers` declares
   # agents the shipped catalogue lacks. Leaving a nilable key unset turns
   # its feature off.
+  #
+  # A key dev stopped reading stays known one release as an unused alias
+  # (the one-release-alias rule): set in any layer, it is honoured
+  # nowhere and reported through #unused_aliases — `dev config list`
+  # annotates its row, the verb that once read it says so — and the next
+  # release drops it.
   class Settings
     extend T::Sig
 
@@ -70,6 +74,24 @@ module Dev
 
     # A key is set, in some layer, to a value outside its allowed set.
     class InvalidSettingError < RuntimeError; end
+
+    # A retired key still set somewhere: where, to what, and why nothing
+    # reads it anymore.
+    class UnusedAlias < T::Struct
+      extend T::Sig
+
+      const :key, String
+      const :env, String
+      const :value, String
+      const :source, Symbol
+      const :reason, String
+
+      # @return [String] the one-line report, as `dev config list` and the verbs print it
+      sig { returns(String) }
+      def line
+        "#{key} is set to `#{value}` (from #{source}) and unused: #{reason} — remove it (or unset #{env}); the key is dropped next release."
+      end
+    end
 
     # What `engine_resources` may be set to: `enforce` (default) fails a
     # containerized command on an engine below the repo's resources hint;
@@ -81,10 +103,14 @@ module Dev
     # steers, the way git spells `remote.origin.url`.
     LIFECYCLE_RUNNER_KEY = "lifecycle.runner"
 
-    # The runner label a node's pass is dispatched to, and the one a
-    # sub-plan's driver is: a role's build label, which the deployment
-    # that ships the roles names.
+    # The runner label a node's pass is dispatched to: a role's build
+    # label, which the deployment that ships the roles names.
     PLAN_RUNNER_KEY = "plan.runner"
+
+    # The label a sub-plan's driver was dispatched to, until plans#139
+    # made one driver drive the whole tree: a sub-plan is derived from
+    # its nodes and never started, so nothing is dispatched to it. An
+    # unused alias this release (DEPRECATED_KEYS), gone the next.
     PLAN_DRIVER_RUNNER_KEY = "plan.driver_runner"
 
     # The machine's cap on concurrent local node passes: a fact of the
@@ -145,6 +171,15 @@ module Dev
         PLAN_SPLIT_HOLD_KEY => "DEV_PLAN_SPLIT_HOLD",
         AGENT_PROVIDER_KEY => "DEV_AGENT_PROVIDER",
         AGENT_DEFAULT_MODEL_KEY => "DEV_AGENT_MODELS_DEFAULT",
+      }.freeze,
+      T::Hash[String, String],
+    )
+
+    # The known keys nothing reads anymore, each with why: set in any
+    # layer, one is reported (#unused_aliases), never honoured.
+    DEPRECATED_KEYS = T.let(
+      {
+        PLAN_DRIVER_RUNNER_KEY => "a sub-plan is derived from its nodes and never started (plans#139), so no driver is dispatched to any pool",
       }.freeze,
       T::Hash[String, String],
     )
@@ -245,13 +280,17 @@ module Dev
       required_runner(PLAN_RUNNER_KEY)
     end
 
-    # The runner label `dev plan build` dispatches a sub-plan's driver to.
+    # The retired keys set in some layer, each as a report: what `dev
+    # config list` annotates and a verb that once read the key says. An
+    # unset retired key is nothing to say.
     #
-    # @return [String] the label
-    # @raise [MissingSettingError] when unset in every layer
-    sig { returns(String) }
-    def plan_driver_runner
-      required_runner(PLAN_DRIVER_RUNNER_KEY)
+    # @return [Array<UnusedAlias>] in DEPRECATED_KEYS order
+    sig { returns(T::Array[UnusedAlias]) }
+    def unused_aliases
+      DEPRECATED_KEYS.filter_map do |key, reason|
+        value, source = lookup(key)
+        UnusedAlias.new(key: key, env: KNOWN_KEYS.fetch(key), value: value, source: source, reason: reason) if value
+      end
     end
 
     # How many node passes `dev plan build --local` runs at once on this
@@ -388,7 +427,7 @@ module Dev
 
     private
 
-    # @param key [String] one of the plan runner keys
+    # @param key [String] the plan runner key
     # @return [String] the label
     # @raise [MissingSettingError] when unset in every layer, naming the key and the local way round
     sig { params(key: String).returns(String) }

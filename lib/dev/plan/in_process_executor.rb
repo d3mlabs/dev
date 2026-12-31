@@ -25,8 +25,8 @@ module Dev
     # the `--local` driver): `dispatch` runs `dev plan build-node` in a
     # subprocess per node — this dev's own `bin/dev`, in the node repo's
     # checkout, the dispatch inputs on its environment under the stub's
-    # `DEV_PLAN_*` names, so the pass reads them as it would in a job — or
-    # `dev plan build-driver` for a sub-plan's driver — every queued job started
+    # `DEV_PLAN_*` names, so the pass reads them as it would in a job —
+    # every queued job started
     # as it is dispatched, so the frontier runs at once as it does under
     # the dispatching executor, unless a `jobs` cap queues the rest
     # (dev#1153) — each node's pass in a worktree of its own, so two
@@ -58,8 +58,9 @@ module Dev
     # view reads whole.
     #
     # The log is what the board's log view follows and the tally names
-    # beside a kept worktree, and a sub-plan's driver is started with the records'
-    # root on its environment, so its own record lands beside this one.
+    # beside a kept worktree. Every dispatch is a leaf's pass: one driver
+    # drives the whole tree, and a sub-plan is derived, never started
+    # (plans#139), so no child driver is ever spawned here.
     #
     # Each pass also leaves a run record beside its log (dev#1179): a
     # `<node number>.json` written at dispatch, when the child starts
@@ -67,8 +68,8 @@ module Dev
     # the build dir and not of this process's memory. `status` answers
     # from memory for the passes this driver dispatched and, for every
     # other ref, from the newest run record of any build dir on the
-    # machine — a sub-plan driver's failed pass reads `failed` in its
-    # parent's derivation, in a fresh board's, and in a restarted
+    # machine — another driver's failed pass reads `failed` in this
+    # driver's derivation, in a fresh board's, and in a restarted
     # driver's; a record left in flight by a driver that died reads as
     # abandoned — no run, said once naming the build dir — so the node
     # derives `ready` again.
@@ -146,8 +147,7 @@ module Dev
         attr_accessor :exit_status
 
         # @return [Pathname, nil] the child's log — its stdout and stderr,
-        #   the file itself — once started: a pass's under this record, a
-        #   sub-plan driver's `driver.log` under its own
+        #   the file itself — once started, under this record
         sig { returns(T.nilable(Pathname)) }
         attr_accessor :log_path
 
@@ -208,10 +208,10 @@ module Dev
           )
         end
 
-        # @return [IssueRef] what the job runs: the node, or the plan for a driver
+        # @return [IssueRef] the node the job runs the pass of
         sig { returns(IssueRef) }
         def ref
-          dispatch.node || dispatch.plan
+          dispatch.node
         end
 
         # @return [String] the ref as a plan of the dispatch's owner writes it
@@ -270,7 +270,7 @@ module Dev
 
       sig { override.params(dispatch: Dispatch).returns(Run) }
       def dispatch(dispatch)
-        ref = dispatch.node || dispatch.plan
+        ref = dispatch.node
         own = @own[ref]
         return own.run if own&.in_flight?
 
@@ -390,11 +390,9 @@ module Dev
       # driver as the child does (dev#1222): a pass whose driver died
       # writes on, and a watcher reads the whole of it. This driver
       # follows the file from its start, echoing each line as it lands.
-      # A pass's log is `<n>.log` under this record; a sub-plan
-      # driver's is the `driver.log` of its own record, under the id it
-      # is dispatched by, as a top-level driver's is (`DriverProcess`).
-      # The run record says in progress, with the child's pid and the
-      # worktree the pass works in, once it is.
+      # A pass's log is `<n>.log` under this record. The run record says
+      # in progress, with the child's pid and the worktree the pass works
+      # in, once it is.
       #
       # @param job [Job]
       # @return [void]
@@ -420,13 +418,10 @@ module Dev
       end
 
       # @param dispatch [Dispatch]
-      # @return [Pathname] where the child's output goes
+      # @return [Pathname] where the child's output goes: `<n>.log` under this record
       sig { params(dispatch: Dispatch).returns(Pathname) }
       def log_path_of(dispatch)
-        node = dispatch.node
-        return @record.log_path(node.number) if node
-
-        @records.dir(dispatch.id) / BuildRecord::DRIVER_LOG_FILE
+        @record.log_path(dispatch.node.number)
       end
 
       # Nothing of this driver's runs: look at the foreign locks until one
@@ -605,31 +600,19 @@ module Dev
 
       # @param dispatch [Dispatch]
       # @return [Array<String>] `dev plan build-node <plan> <node>
-      #   [--rework]` — the flag for a rework dispatch (dev#1334) — or
-      #   `dev plan build-driver <plan> --record <id> [--jobs N]` for a
-      #   driver — the one way a local driver starts (dev#1161), its
-      #   record under the id it is dispatched by, the cap carried only
-      #   when one is in effect, so a sub-plan's driver inherits it as it
-      #   inherits the model, and no selection flag: a sub-plan's driver
-      #   builds its subtree; the selection was the operator's, once, at
-      #   the root (dev#1163)
+      #   [--rework] [--model M]` — the flag for a rework dispatch
+      #   (dev#1334), the model the driver passes through
       sig { params(dispatch: Dispatch).returns(T::Array[String]) }
       def argv_of(dispatch)
-        node = dispatch.node
         model = dispatch.model
-        cap = @jobs
-        verb = if node
-          ["build-node", dispatch.plan.to_s, node.to_s, *(dispatch.rework ? ["--rework"] : [])]
-        else
-          ["build-driver", dispatch.plan.to_s, "--record", dispatch.id, *(cap ? ["--jobs", cap.to_s] : [])]
-        end
-        [*@dev, "plan", *verb, *(model ? ["--model", model] : [])]
+        [
+          *@dev, "plan", "build-node", dispatch.plan.to_s, dispatch.node.to_s,
+          *(dispatch.rework ? ["--rework"] : []), *(model ? ["--model", model] : []),
+        ]
       end
 
       # The dispatch inputs under the stub's `DEV_PLAN_*` names, the
-      # harness's shadowenv record removed, and the build records' root
-      # — this record's parent — so a sub-plan's driver writes its record
-      # beside this one, where the board looks it up by the dispatch id.
+      # harness's shadowenv record removed.
       #
       # @param dispatch [Dispatch]
       # @return [Hash{String => String, nil}]
@@ -640,18 +623,15 @@ module Dev
           name = DispatchWorkflow::INPUT_ENV[input]
           env[name] = value if name
         end
-        env[BuildRecords::DIR_ENV] = @record.dir.dirname.to_s
         env
       end
 
       # @param dispatch [Dispatch]
-      # @return [Pathname] the node repo's checkout; the driver's own for a sub-plan
+      # @return [Pathname] the node repo's checkout
       # @raise [NoCheckoutError]
       sig { params(dispatch: Dispatch).returns(Pathname) }
       def cwd_of(dispatch)
         node = dispatch.node
-        return @checkouts.project_root if node.nil?
-
         @checkouts.locate(node.owner_repo) ||
           raise(NoCheckoutError, "#{node.owner_repo} has no checkout on this machine — `dev clone #{node.owner_repo}` first")
       end
@@ -668,28 +648,26 @@ module Dev
 
       # The worktree a node's pass kept, read back from the checkout once
       # the child ended: the pass removes its worktree when its mark is a
-      # PR or a closure, so one still there is a failed pass's. A driver's
-      # run has none.
+      # PR or a closure, so one still there is a failed pass's.
       #
       # @param dispatch [Dispatch]
       # @return [Pathname, nil]
       sig { params(dispatch: Dispatch).returns(T.nilable(Pathname)) }
       def kept_worktree(dispatch)
         path = worktree_of(dispatch)
-        path&.directory? ? path : nil
+        path.directory? ? path : nil
       end
 
       # Where a node's pass works: the node's worktree under its checkout's
       # common dir, named before the pass makes it so the record says where
-      # to look while the pass runs (dev#1234). A driver's run has none.
+      # to look while the pass runs (dev#1234).
       #
       # @param dispatch [Dispatch]
-      # @return [Pathname, nil]
-      sig { params(dispatch: Dispatch).returns(T.nilable(Pathname)) }
+      # @return [Pathname]
+      # @raise [NoCheckoutError]
+      sig { params(dispatch: Dispatch).returns(Pathname) }
       def worktree_of(dispatch)
         node = dispatch.node
-        return nil if node.nil?
-
         checkout = @checkouts.checkout(node.owner_repo) ||
           raise(NoCheckoutError, "#{node.owner_repo} has no checkout on this machine — `dev clone #{node.owner_repo}` first")
         checkout.worktree_path(node.number)

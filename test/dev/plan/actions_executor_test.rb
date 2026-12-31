@@ -15,6 +15,8 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
   PLAN = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 104)
   NODE = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/x", number: 7)
   SUB_PLAN = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 105)
+  # A leaf of SUB_PLAN, in the plans repo itself.
+  OTHER_NODE = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 40)
   DRIVER_RUN = "https://github.com/d3mlabs/plans/actions/runs/1"
   # A tick longer than any wait here that ends on a run moving: what the
   # wait is bounded by when the test is about the run, not the tick.
@@ -49,8 +51,9 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
     )
   end
 
-  def driver_dispatch(id: "20261222T100000Z-bbbb")
-    Dev::Plan::Dispatch.new(plan: SUB_PLAN, node: nil, requester: "JPDuchesne", id: id, driver_run: DRIVER_RUN, runner: "ai-orchestrator")
+  # A sub-plan's leaf, dispatched for the sub-plan it is a node of (plans#139).
+  def sub_plan_leaf_dispatch(id: "20261222T100000Z-bbbb")
+    Dev::Plan::Dispatch.new(plan: SUB_PLAN, node: OTHER_NODE, requester: "JPDuchesne", id: id, driver_run: DRIVER_RUN, runner: "ai-build")
   end
 
   test "the default sleeper is Kernel.sleep and the default clock is monotonic seconds: the wait really waits outside tests" do
@@ -83,15 +86,17 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
     run.page?
   end
 
-  test "a sub-plan's driver is dispatched in the plan's repo, without a node, to the driver pool" do
+  test "a sub-plan's leaf is dispatched in the leaf's repo, for the sub-plan it is a node of, to the node pool: no dispatch is ever a driver's (plans#139)" do
     When
-    run = executor.dispatch(driver_dispatch)
+    run = executor.dispatch(sub_plan_leaf_dispatch)
 
     Then
     @actions.calls.first.first(5) == ["workflow", "run", "dev-plan.yml", "-R", "d3mlabs/plans"]
-    @actions.calls.first.include?("runner=ai-orchestrator")
-    @actions.dispatched.fetch(0).name == "plan build d3mlabs/plans#105 20261222T100000Z-bbbb"
-    @actions.dispatched.fetch(0).group == "plan-d3mlabs/plans#105"
+    @actions.calls.first.include?("runner=ai-build")
+    @actions.calls.first.include?("plan=d3mlabs/plans#105")
+    @actions.calls.first.include?("node=d3mlabs/plans#40")
+    @actions.dispatched.fetch(0).name == "plan build-node d3mlabs/plans#105 d3mlabs/plans#40 20261222T100000Z-bbbb"
+    @actions.dispatched.fetch(0).group == "plan-node-d3mlabs/plans#40"
     run.status == Run::Status::Queued
   end
 
@@ -170,7 +175,7 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
     @actions.finish(run, "failure")
 
     When
-    status = executor.status([NODE, SUB_PLAN])
+    status = executor.status([NODE, OTHER_NODE])
 
     Then
     status == { NODE => Run.new(status: Run::Status::Completed, outcome: Run::Outcome::Failure, url: run.url) }

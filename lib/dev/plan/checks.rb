@@ -214,8 +214,9 @@ module Dev
 
       # Whether a ref lies in the plan's subtree: one of its nodes, or a
       # node of a sub-plan beneath it, however deep. A sibling's wait on a
-      # sub-plan's node is the plan's own order — the build reaches it
-      # through the sub-plan's driver — not an edge out of the plan.
+      # sub-plan's node is the plan's own order — the one driver schedules
+      # that node as any leaf of the tree (plans#139) — not an edge out of
+      # the plan.
       #
       # @param plan [Plan]
       # @param ref [IssueRef]
