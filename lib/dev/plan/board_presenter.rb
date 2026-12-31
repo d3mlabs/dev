@@ -460,10 +460,10 @@ module Dev
       end
 
       # @param entry [Board::Entry] the focused row
-      # @return [Boolean] whether Enter opens its details: a leaf node's row — not a sub-plan's, not a PR's
+      # @return [Boolean] whether Enter opens its details: a leaf node's row — not a plan's, not a PR's
       sig { params(entry: Board::Entry).returns(T::Boolean) }
       def leaf?(entry)
-        !entry.row.sub_plan && !entry.pull_request?
+        !entry.row.plan? && !entry.pull_request?
       end
 
       # `o`: the focused row's page — the node's issue, or the PR's on its

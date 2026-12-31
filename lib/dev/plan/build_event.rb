@@ -452,7 +452,7 @@ module Dev
             "pull_request" => pull_request&.to_h,
             "run" => @run&.url,
             "external" => @external,
-            "sub_plan" => @node.sub_plan?,
+            "sub_plan" => @node.plan?,
             # The sub-plan's node count as the store shows it — what the
             # board counts by until the sub-plan's own driver speaks (dev#1155).
             "nodes" => @node.sub_issue_count,

@@ -145,7 +145,7 @@ module Dev
           @visiting << ref
           node = @reach.node(ref)
           plan = @reach.plans[ref]
-          derived = node.sub_plan? && plan ? of_sub_plan(node, plan) : of_leaf(node)
+          derived = node.plan? && plan ? of_sub_plan(node, plan) : of_leaf(node)
           @visiting.delete(ref)
           derived
         end
@@ -166,7 +166,7 @@ module Dev
 
         node = @reach.node(ref)
         plan = @reach.plans[ref]
-        return plan.nodes.all? { |child| satisfies_dependents?(child.ref) } if node.sub_plan? && plan
+        return plan.nodes.all? { |child| satisfies_dependents?(child.ref) } if node.plan? && plan
 
         pull_request = node.pull_request
         pull_request ? pull_request.base? : false
@@ -307,7 +307,7 @@ module Dev
 
         node = @reach.node(ref)
         plan = @reach.plans[ref]
-        if node.sub_plan? && plan
+        if node.plan? && plan
           child = T.must(plan.nodes.find { |candidate| !satisfies_dependents?(candidate.ref) })
           "built, #{child.ref}: #{holdup_of(child.ref)}"
         else

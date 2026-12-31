@@ -73,7 +73,7 @@ module Dev
         files = linked_files
         reach.nodes.values.filter_map do |node|
           plan = reach.plans[node.ref]
-          next if node.sub_plan? && plan.nil?
+          next if node.plan? && plan.nil?
 
           facts = NodeFacts.of(node, sub_issues: plan ? plan.nodes.map(&:ref) : [], read_at: read_at)
           existing = files[node.ref]

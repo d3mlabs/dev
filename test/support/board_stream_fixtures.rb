@@ -22,7 +22,10 @@ module BoardStreamFixtures
     Dev::Plan::IssueRef.parse(text, default_repo: REPO, default_org: "d3mlabs")
   end
 
-  def state(ref_text, state, plan:, title: "Node", sub_plan: false, nodes: 0, external: false, reason: nil, pr: nil, pull_request: nil, run: nil)
+  # A node's `state` event. `sub_plan` is `nodes`' sign as the driver
+  # writes both off one fact (`Node#plan?`): a sub-plan named without a
+  # count has one node, so the row reads as a plan either way.
+  def state(ref_text, state, plan:, title: "Node", sub_plan: false, nodes: sub_plan ? 1 : 0, external: false, reason: nil, pr: nil, pull_request: nil, run: nil)
     {
       "schema" => "dev-plan-build/1", "event" => "state", "ref" => ref(ref_text).to_s, "plan" => ref(plan).to_s, "title" => title,
       "state" => state, "glyph" => Dev::Plan::State.deserialize(state).glyph, "reason" => reason, "pr" => pr || pull_request&.fetch("url"),

@@ -171,7 +171,7 @@ module Dev
         sig { params(plan: Plan).void }
         def load_descendants(plan)
           plan.nodes.each do |node|
-            next unless node.sub_plan? && !@plans.key?(node.ref)
+            next unless node.plan? && !@plans.key?(node.ref)
 
             sub_plan = load_or_record(node.ref)
             load_descendants(sub_plan) if sub_plan
@@ -269,7 +269,7 @@ module Dev
           known = @nodes[ref] || read_leaf(ref)
           return nil if known.nil?
 
-          if known.sub_plan? && !@plans.key?(ref)
+          if known.plan? && !@plans.key?(ref)
             own = load_or_record(ref)
             return nil if own.nil?
 
@@ -290,7 +290,7 @@ module Dev
         def read_leaf(ref)
           node = @store.fetch_leaf(ref)
           @nodes[ref] = node
-          @plans[ref] = Plan.new(root: node, nodes: []) unless node.sub_plan?
+          @plans[ref] = Plan.new(root: node, nodes: []) unless node.plan?
           node
         rescue Store::UnreadableError => e
           @unreadable[ref] = e.message

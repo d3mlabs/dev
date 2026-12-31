@@ -12,7 +12,7 @@ module Dev
     # One issue as the graph sees it: its identity, the marks GitHub holds
     # about it (closure, labels, assignees, the PR its pass left), the
     # edges it waits on, the plan it is a sub-issue of, and whether it is
-    # itself a plan (has sub-issues — a GitHub fact, not a declaration).
+    # itself a plan (`plan?`: has sub-issues — a GitHub fact, not a declaration).
     # Read whole by the store; derivation reads it and writes nothing back.
     class Node
       extend T::Sig
@@ -185,9 +185,13 @@ module Dev
         labels.include?(FAILED_LABEL)
       end
 
-      # @return [Boolean] whether the issue is a plan of its own (has sub-issues)
+      # Whether the issue is a plan of its own — has sub-issues, a GitHub
+      # fact — true of a plan's root as of a sub-plan beneath one: what
+      # the graph opens beneath it and the board folds (plans#135).
+      #
+      # @return [Boolean]
       sig { returns(T::Boolean) }
-      def sub_plan?
+      def plan?
         sub_issue_count.positive?
       end
 

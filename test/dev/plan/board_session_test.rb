@@ -103,19 +103,19 @@ class Dev::Plan::BoardSessionTest < Minitest::Test
       pull_files(dir, board_plan.add("demo#22", title: "Second of sub", parent: "plans#2", pull_request: demo_pull_request(122, title: "Second: the PR")))
       nil
     end
-    view = FakeBoardView.new(keys: [Key::Down, Key::Down, Key::Right, refreshes, Key::Quit], size: [12, 120])
+    view = FakeBoardView.new(keys: [Key::Down, Key::Down, Key::Down, Key::Right, refreshes, Key::Quit], size: [12, 120])
 
     When
     outcome = session_over(records, record, view).run
 
     Then "the snapshot's frame and the tick's on the first tick; the keys' frames; the refresh's snapshot and tick; the quit's"
     outcome == Outcome::Detached
-    view.frames.size == 11
-    view.frames.fetch(0).rows.map(&:ref) == ["demo#10", "demo#110", "plans#2", "demo#30", "demo#130"]
-    view.frames.fetch(0).rows.fetch(2).caption == "Sub-plan — 1 of 2 — local:#{CHILD_ID}"
-    view.frames.fetch(7).rows.map(&:ref) == ["demo#10", "demo#110", "plans#2", "demo#21", "demo#121", "demo#22", "demo#30", "demo#130"]
-    view.last_frame.rows.map(&:ref) == ["demo#10", "demo#110", "plans#2", "demo#21", "demo#121", "demo#22", "demo#122", "demo#30", "demo#130"]
-    view.last_frame.rows.fetch(2).caption == "Sub-plan — 2 of 2 — local:#{CHILD_ID}"
+    view.frames.size == 13
+    view.frames.fetch(0).rows.map(&:ref) == %w[plans#1 demo#10 demo#110 plans#2 plans#3 demo#30 demo#130]
+    view.frames.fetch(0).rows.fetch(3).caption == "Sub-plan — 1 of 2 — local:#{CHILD_ID}"
+    view.frames.fetch(9).rows.map(&:ref) == %w[plans#1 demo#10 demo#110 plans#2 demo#21 demo#121 demo#22 plans#3 demo#30 demo#130]
+    view.last_frame.rows.map(&:ref) == %w[plans#1 demo#10 demo#110 plans#2 demo#21 demo#121 demo#22 demo#122 plans#3 demo#30 demo#130]
+    view.last_frame.rows.fetch(3).caption == "Sub-plan — 2 of 2 — local:#{CHILD_ID}"
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -140,7 +140,7 @@ class Dev::Plan::BoardSessionTest < Minitest::Test
     Then
     outcome == Outcome::Ended
     !view.open?
-    view.last_frame.title == "plans#1 · finished · 20261223T100000Z-0001"
+    view.last_frame.title == "finished · 20261223T100000Z-0001"
     view.last_frame.footer == "tally — built: demo#10"
     ui.rows == []
 
@@ -177,7 +177,7 @@ class Dev::Plan::BoardSessionTest < Minitest::Test
     outcome == Outcome::Stopped
     !view.open?
     view.frames.fetch(1).footer == "stopping the driver — nothing in flight; its tally follows"
-    view.last_frame.title == "plans#1 · finished · 20261223T100000Z-0001"
+    view.last_frame.title == "finished · 20261223T100000Z-0001"
     issues.writes == []
     !record.paused?
     record.tally.fetch("built") == ["#{REPO}#10"]

@@ -32,12 +32,24 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
   Screen = Dev::Plan::Frame::Screen
   Outcome = Dev::Plan::BoardPresenter::Outcome
   State = Dev::Plan::State
-  BOARD_TITLE = "plans#1 · running · 20261223T100000Z-0001"
+  # The title names the driver's status and dispatch id: the ref is its own row's (dev#1282).
+  BOARD_TITLE = "running · 20261223T100000Z-0001"
   LEAF_KEYS = "↑↓ move · ⏎ details · ← → fold · h hold · p pause · o open link · q detach"
+  PLAN_KEYS = "↑↓ move · ⏎ fold · ← → fold · h hold · p pause · o open link · q detach"
   DETAILS_KEYS = "l log · o open issue · O open PR · esc back · q detach"
   PAUSED = "paused — nothing dispatched until b"
-  # The rows of the board over `board_plan`, as the first frame lists them: each ref, its depth and its fold.
-  BOARD_ROWS = [["demo#10", 0, "leaf"], ["demo#110", 1, "leaf"], ["plans#2", 0, "collapsed"], ["demo#30", 0, "leaf"], ["demo#130", 1, "leaf"]].freeze
+  # The rows of the board over `board_plan`, as the first frame lists them: each ref, its depth and its fold —
+  # each plan the build follows open at the top of its tree, the sub-plan folded.
+  BOARD_ROWS = [
+    ["plans#1", 0, "expanded"], ["demo#10", 1, "leaf"], ["demo#110", 2, "leaf"], ["plans#2", 1, "collapsed"],
+    ["plans#3", 0, "expanded"], ["demo#30", 1, "leaf"], ["demo#130", 2, "leaf"],
+  ].freeze
+  # The same rows with the sub-plan unfolded.
+  UNFOLDED_ROWS = %w[plans#1 demo#10 demo#110 plans#2 demo#21 demo#121 demo#22 plans#3 demo#30 demo#130].freeze
+  # The keys that put the cursor on demo#10, the first node under the root.
+  TO_LEAF = [Key::Down].freeze
+  # The keys that put the cursor on the sub-plan.
+  TO_SUB_PLAN = [Key::Down, Key::Down, Key::Down].freeze
 
   # A presenter over real record files and the pulled plan files of the
   # plan given — none for a record whose driver predates them — the
@@ -78,14 +90,14 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
 
   # @return [Array] a row's every field, for two rows to be compared by
   def row_facts(row)
-    [row.ref, row.plan, row.title, row.state, row.reason, row.pr, row.pull_request, row.run, row.sub_plan, row.external, row.nodes]
+    [row.ref, row.plan, row.title, row.state, row.reason, row.pr, row.pull_request, row.run, row.external, row.nodes]
   end
 
   test "#{label}: #{key.inspect} on the #{setup.empty? ? "board" : "screen after #{setup.map(&:serialize).join(", ")}"}" do
-    Given "the board over the pulled files and the two streams, the keys before pressed"
+    Given "the board over the pulled files and the two streams, the cursor on demo#10, the keys before pressed"
     dir = Dir.mktmpdir("dev-plan-board-")
     presenter, view, = presenter_over(dir)
-    setup.each { |earlier| presenter.on_key(earlier) }
+    (TO_LEAF + setup).each { |earlier| presenter.on_key(earlier) }
     shown_before = view.frames.size
 
     When
@@ -102,9 +114,10 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
 
     Where
     label                                        | setup                               | key                   | screen          | cursor     | footer    | urls                                          | result
-    "↑ at the top stays"                         | []                                  | Key::Up               | Screen::Board   | "demo#10"  | "driving" | []                                            | nil
+    "↑ from the first node lands on the root"    | []                                  | Key::Up               | Screen::Board   | "plans#1"  | "driving" | []                                            | nil
     "↓ moves onto the PR row"                    | []                                  | Key::Down             | Screen::Board   | "demo#110" | "driving" | []                                            | nil
     "→ on a leaf is nothing"                     | []                                  | Key::Right            | Screen::Board   | "demo#10"  | "driving" | []                                            | nil
+    "← on a top-level node lands on the root"    | []                                  | Key::Left             | Screen::Board   | "plans#1"  | "driving" | []                                            | nil
     "→ expands the sub-plan under the cursor"    | [Key::Down, Key::Down]              | Key::Right            | Screen::Board   | "plans#2"  | "driving" | []                                            | nil
     "← collapses it"                             | [Key::Down, Key::Down, Key::Right]  | Key::Left             | Screen::Board   | "plans#2"  | "driving" | []                                            | nil
     "← on a child goes to its plan"              | [Key::Down, Key::Down, Key::Right, Key::Down] | Key::Left   | Screen::Board   | "plans#2"  | "driving" | []                                            | nil
@@ -136,24 +149,118 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     "q in the log detaches"                      | [Key::Enter, Key::Log]              | Key::Quit             | Screen::Log     | nil        | ""        | []                                            | Outcome::Detached
   end
 
+  # The plan's root is a row (plans#135; dev#1282): the first frame's cursor is on it.
+  test "#{label}: #{key.inspect} on the root row" do
+    Given "the board over the pulled files, the cursor where the first frame leaves it: the root"
+    dir = Dir.mktmpdir("dev-plan-board-")
+    issues = FakeLabelStore.new
+    presenter, view, = presenter_over(dir, issues: issues)
+
+    When
+    presenter.on_key(key)
+    frame = view.last_frame
+
+    Then "the root folds as a sub-plan does, opens as one, and takes the plan's marks"
+    [frame.screen, focused(frame), frame.rows.map(&:ref), frame.footer, view.urls, issues.writes] == [Screen::Board, "plans#1", rows, footer, urls, writes]
+    frame.keys == PLAN_KEYS
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                            | key                  | rows                                                                 | footer    | urls                                           | writes
+    "← folds the root"               | Key::Left            | %w[plans#1 plans#3 demo#30 demo#130]                                 | "driving" | []                                             | []
+    "⏎ folds it too"                 | Key::Enter           | %w[plans#1 plans#3 demo#30 demo#130]                                 | "driving" | []                                             | []
+    "Space folds it"                 | Key::Space           | %w[plans#1 plans#3 demo#30 demo#130]                                 | "driving" | []                                             | []
+    "→ on an open root is nothing"   | Key::Right           | BOARD_ROWS.map(&:first)                                              | "driving" | []                                             | []
+    "↑ at the top stays"             | Key::Up              | BOARD_ROWS.map(&:first)                                              | "driving" | []                                             | []
+    "o opens the plan's issue"       | Key::Open            | BOARD_ROWS.map(&:first)                                              | "driving" | ["https://github.com/d3mlabs/plans/issues/1"]  | []
+    "O is nothing"                   | Key::OpenPullRequest | BOARD_ROWS.map(&:first)                                              | "driving" | []                                             | []
+    "h holds the plan"               | Key::Hold            | BOARD_ROWS.map(&:first)                                              | "held plans#1 — the row follows at the driver's next pass" | [] | [[:add, "d3mlabs/plans#1", ["held"]]]
+    "r on a plan neither held nor failed" | Key::Resume     | BOARD_ROWS.map(&:first)                                              | "plans#1 is neither held nor failed" | []                  | []
+  end
+
+  test "a folded root opens again on →, and ← on it then stays: the top of a tree has no plan to go to" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    presenter, view, = presenter_over(dir)
+
+    When
+    presenter.on_key(Key::Left)
+    presenter.on_key(Key::Left)
+    stayed = view.last_frame
+    presenter.on_key(Key::Right)
+
+    Then
+    stayed.rows.map(&:ref) == %w[plans#1 plans#3 demo#30 demo#130]
+    stayed.rows.fetch(0).fold == Dev::Plan::Frame::Fold::Collapsed
+    focused(stayed) == "plans#1"
+    view.last_frame.rows.map { |row| [row.ref, row.depth, row.fold.serialize] } == BOARD_ROWS
+    focused(view.last_frame) == "plans#1"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "the root row shows the plan's own hold with its reason, its progress, and a finding about the plan as a subline, not a note under the title" do
+    Given "a plan held at its root, with a leaf under it; the driver's check speaks of the plan"
+    dir = Dir.mktmpdir("dev-plan-board-")
+    presenter, view, = presenter_over(dir, plan: leaf_plan(plan_labels: ["held"]), parent: [check("notice", "plan has no milestone", ref_text: "plans#1")], child: nil)
+
+    When
+    presenter.on_key(Key::Enter)
+
+    Then
+    view.frames.fetch(0).rows.map { |row| [row.ref, row.mark, row.caption, row.sublines] } == [
+      ["plans#1", State::Held, "The plan — 0 of 1", ["↳ held", "i plan has no milestone"]],
+      ["demo#10", State::Held, "Base — local:20261223T100000Z-0010", ["↳ held by its plan"]],
+    ]
+    view.frames.fetch(0).notes == []
+    view.frames.fetch(0).title == "#{BOARD_TITLE} · 1 finding (0 failures)"
+    view.last_frame.rows.map(&:ref) == ["plans#1"]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "r on a held root takes `held` off the plan through the store and says so; the rows follow the files" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    issues = FakeLabelStore.new.seed(ref("plans#1"), "held")
+    presenter, view, = presenter_over(dir, plan: leaf_plan(plan_labels: ["held"]), parent: [], child: nil, issues: issues)
+
+    When
+    presenter.on_key(Key::Resume)
+
+    Then
+    issues.writes == [[:remove, "#{PLANS}#1", "held"]]
+    issues.labels(ref("plans#1")) == []
+    view.last_frame.footer == "resumed plans#1 — lifted held; the row follows at the driver's next pass"
+    view.last_frame.rows.fetch(0).mark == State::Held
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "the frames: the board derived over the files, the expanded sub-plan's rows, a child node's details and its log read from the sub-plan driver's record; a frame is shown per snapshot, per tick and per key, never per event" do
     Given
     dir = Dir.mktmpdir("dev-plan-board-")
     presenter, view, = presenter_over(dir)
-    keys = [Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Enter, Key::Log]
+    keys = TO_SUB_PLAN + [Key::Right, Key::Down, Key::Down, Key::Down, Key::Enter, Key::Log]
 
     When
     keys.each { |key| presenter.on_key(key) }
-    board, expanded, details, log = view.frames.values_at(0, 4, 8, 9)
+    board, expanded, details, log = view.frames.values_at(0, 5, 9, 10)
 
-    Then "the first frame is the whole board: every row derived, the sub-plan collapsed with its progress and its driver's run"
+    Then "the first frame is the whole board: every row derived under its plan's, the root open with its progress, the sub-plan collapsed with its progress and its driver's run"
     view.frames.size == 2 + keys.size
     board.title == BOARD_TITLE
     board.rows.map { |row| [row.ref, row.depth, row.fold.serialize] } == BOARD_ROWS
-    board.rows.fetch(2).caption == "Sub-plan — 1 of 2 — local:#{CHILD_ID}"
-    board.keys == LEAF_KEYS
-    expanded.rows.map(&:ref) == ["demo#10", "demo#110", "plans#2", "demo#21", "demo#121", "demo#22", "demo#30", "demo#130"]
-    expanded.rows.fetch(2).fold == Dev::Plan::Frame::Fold::Expanded
+    board.rows.fetch(0).caption == "The plan — 1 of 2"
+    board.rows.fetch(3).caption == "Sub-plan — 1 of 2 — local:#{CHILD_ID}"
+    board.keys == PLAN_KEYS
+    expanded.rows.map(&:ref) == UNFOLDED_ROWS
+    expanded.rows.fetch(3).fold == Dev::Plan::Frame::Fold::Expanded
     details.screen == Screen::Details
     details.title == "demo#22  Second of sub"
     details.facts.map { |fact| [fact.label, fact.text] } == [
@@ -181,13 +288,16 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
 
     When
     presenter.on_key(Key::Down)
+    presenter.on_key(Key::Down)
 
-    Then "demo#10 built, the pass that built it its link"
+    Then "demo#10 built, the pass that built it its link; the blocker's plan a row, so its node names no plan beside its title"
     listed(view.frames.fetch(0)) == [
+      ["plans#1", State::Running, "The plan — 1 of 2"],
       ["demo#10", State::Built, "Base — local:20261223T100000Z-0010"],
       ["demo#110", Dev::Plan::PullRequest::Standing::Mergeable, "Base: the PR — https://github.com/d3mlabs/demo/pull/110"],
       ["plans#2", State::Running, "Sub-plan — 1 of 2 — local:#{CHILD_ID}"],
-      ["demo#30", State::Built, "Prereq elsewhere (plans#3)"],
+      ["plans#3", State::Built, "Other plan — 1 of 1"],
+      ["demo#30", State::Built, "Prereq elsewhere"],
       ["demo#130", Dev::Plan::PullRequest::Standing::Mergeable, "Prereq: the PR — https://github.com/d3mlabs/demo/pull/130"],
     ]
     focused(view.last_frame) == "demo#110"
@@ -203,13 +313,11 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
 
     When
     presenter, view, = presenter_over(dir, parent: dispatches, child: [])
-    presenter.on_key(Key::Down)
-    presenter.on_key(Key::Down)
-    presenter.on_key(Key::Right)
+    (TO_SUB_PLAN + [Key::Right]).each { |key| presenter.on_key(key) }
 
     Then "every row of the build, the sub-plan's nodes under it, its log still found by the dispatch the stream named"
     view.frames.fetch(0).rows.map { |row| [row.ref, row.depth, row.fold.serialize] } == BOARD_ROWS
-    view.last_frame.rows.map(&:ref) == ["demo#10", "demo#110", "plans#2", "demo#21", "demo#121", "demo#22", "demo#30", "demo#130"]
+    view.last_frame.rows.map(&:ref) == UNFOLDED_ROWS
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -256,7 +364,7 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "a `--reach` build's board lists the blocker's tree beside the plan's — two roots — and a bare build's the subtree alone: #{label}" do
+  test "a `--reach` build's board lists each plan the blockers led into as a top row of its own, its nodes under it — two top rows — and a bare build's the plan's tree alone: #{label}" do
     Given
     dir = Dir.mktmpdir("dev-plan-board-")
 
@@ -271,15 +379,15 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
 
     Where
     label      | reach | rows
-    "--reach"  | true  | [["demo#10", 0], ["demo#110", 1], ["plans#2", 0], ["demo#30", 0], ["demo#130", 1]]
-    "bare"     | false | [["demo#10", 0], ["demo#110", 1], ["plans#2", 0]]
+    "--reach"  | true  | [["plans#1", 0], ["demo#10", 1], ["demo#110", 2], ["plans#2", 1], ["plans#3", 0], ["demo#30", 1], ["demo#130", 2]]
+    "bare"     | false | [["plans#1", 0], ["demo#10", 1], ["demo#110", 2], ["plans#2", 1]]
   end
 
   test "on_snapshot replaces the model whole from the files as they now stand: a node built since draws built; a node the refresh dropped gives its details back to the board" do
     Given "the board on demo#22's details"
     dir = Dir.mktmpdir("dev-plan-board-")
     presenter, view, = presenter_over(dir)
-    [Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Enter].each { |key| presenter.on_key(key) }
+    (TO_SUB_PLAN + [Key::Right, Key::Down, Key::Down, Key::Down, Key::Enter]).each { |key| presenter.on_key(key) }
     built = board_plan.add("demo#22", title: "Second of sub", parent: "plans#2", pull_request: demo_pull_request(122, title: "Second: the PR"))
     without = FakePlanStore.new
       .add("plans#1", title: "The plan")
@@ -300,8 +408,8 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     after_build.screen == Screen::Details
     after_build.facts.fetch(0).text == "🛠️ built"
     view.last_frame.screen == Screen::Board
-    view.last_frame.rows.map(&:ref) == ["demo#10", "demo#110", "plans#2", "demo#21", "demo#121", "demo#30", "demo#130"]
-    view.last_frame.rows.fetch(2).caption == "Sub-plan — 1 of 1 — local:#{CHILD_ID}"
+    view.last_frame.rows.map(&:ref) == %w[plans#1 demo#10 demo#110 plans#2 demo#21 demo#121 plans#3 demo#30 demo#130]
+    view.last_frame.rows.fetch(3).caption == "Sub-plan — 1 of 1 — local:#{CHILD_ID}"
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -327,9 +435,10 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     spoken = events.select { |event| event.kind == "state" }.map { |event| Dev::Plan::BoardModel::Row.from_h(event.to_h) }
     derived = Dev::Plan::BoardModel.derive(reach: reader.reach(ref("plans#1")), runs: runs, upstream: true)
 
-    Then "the same rows, field for field, in the same order"
+    Then "the same rows, field for field, in the same order — the plans' own rows, which no pass speaks a `state` for, beside them"
     spoken.map(&:ref) == %w[demo#10 plans#2 demo#21 demo#22 demo#30].map { |text| ref(text) }
-    spoken.map { |row| row_facts(row) } == derived.rows.map { |row| row_facts(row) }
+    spoken.map { |row| row_facts(row) } == derived.rows.reject(&:top?).map { |row| row_facts(row) }
+    derived.rows.select(&:top?).map(&:ref) == [ref("plans#1"), ref("plans#3")]
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -388,12 +497,12 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     presenter, view, = presenter_over(dir, plan: leaf_plan(pull_request: patched), parent: [], child: nil)
 
     When
-    [Key::Down, Key::Enter, Key::Open].each { |key| presenter.on_key(key) }
+    (TO_LEAF + [Key::Down, Key::Enter, Key::Open]).each { |key| presenter.on_key(key) }
 
     Then
     view.last_frame.screen == Screen::Board
     focused(view.last_frame) == "demo#110"
-    view.last_frame.rows.fetch(1).mark == Dev::Plan::PullRequest::Standing::Patch
+    view.last_frame.rows.fetch(2).mark == Dev::Plan::PullRequest::Standing::Patch
     view.urls == ["https://github.com/d3mlabs/demo/issues/10#issuecomment-77", "https://github.com/d3mlabs/demo/pull/110"]
 
     Cleanup
@@ -406,18 +515,19 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     dir = Dir.mktmpdir("dev-plan-board-")
     issues = FakeLabelStore.new
     presenter, view, = presenter_over(dir, plan: leaf_plan, parent: [], child: nil, issues: issues)
+    TO_LEAF.each { |key| presenter.on_key(key) }
 
     When
     presenter.on_key(Key::Hold)
     presenter.on_tick(ended: false)
-    presenter.on_key(Key::Down)
+    presenter.on_key(Key::Up)
 
     Then
     issues.writes == [[:add, "#{REPO}#10", ["held"]]]
-    view.frames.fetch(2).footer == "held demo#10 — the row follows at the driver's next pass"
     view.frames.fetch(3).footer == "held demo#10 — the row follows at the driver's next pass"
-    view.frames.fetch(4).footer == "driving"
-    view.frames.fetch(4).rows.fetch(0).mark == State::Ready
+    view.frames.fetch(4).footer == "held demo#10 — the row follows at the driver's next pass"
+    view.frames.fetch(5).footer == "driving"
+    view.frames.fetch(5).rows.fetch(1).mark == State::Ready
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -428,6 +538,7 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     dir = Dir.mktmpdir("dev-plan-board-")
     issues = FakeLabelStore.new.seed(ref("demo#10"), *carried)
     presenter, view, = presenter_over(dir, plan: leaf_plan(labels: carried), parent: [], child: nil, issues: issues)
+    TO_LEAF.each { |key| presenter.on_key(key) }
 
     When
     presenter.on_key(Key::Resume)
@@ -436,7 +547,7 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     issues.writes == removed.map { |name| [:remove, "#{REPO}#10", name] }
     issues.labels(ref("demo#10")) == left
     view.last_frame.footer == footer
-    view.last_frame.rows.fetch(0).mark == drawn
+    view.last_frame.rows.fetch(1).mark == drawn
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -455,13 +566,14 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     issues = FakeLabelStore.new.seed(ref("demo#10"), *carried)
     posture.call(issues)
     presenter, view, = presenter_over(dir, plan: leaf_plan(labels: ["held"]), parent: [], child: nil, issues: issues)
+    TO_LEAF.each { |earlier| presenter.on_key(earlier) }
 
     When
     presenter.on_key(key)
 
     Then
     view.last_frame.footer == footer
-    view.last_frame.rows.fetch(0).mark == State::Held
+    view.last_frame.rows.fetch(1).mark == State::Held
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -479,6 +591,7 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     dir = Dir.mktmpdir("dev-plan-board-")
     issues = FakeLabelStore.new.seed(ref("demo#10"), "held")
     presenter, view, = presenter_over(dir, plan: leaf_plan(labels: ["held"]), parent: [], child: nil, issues: issues)
+    TO_LEAF.each { |key| presenter.on_key(key) }
 
     When
     presenter.on_key(Key::Hold)
@@ -498,7 +611,7 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     presenter, view, = presenter_over(dir, child: nil, issues: issues)
 
     When
-    [Key::Down, Key::Hold, Key::Resume].each { |key| presenter.on_key(key) }
+    (TO_LEAF + [Key::Down, Key::Hold, Key::Resume]).each { |key| presenter.on_key(key) }
 
     Then
     issues.writes == []
@@ -525,10 +638,10 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
 
     Then
     view.frames.fetch(2).footer == PAUSED
-    view.frames.fetch(2).keys == "↑↓ move · ⏎ details · ← → fold · h hold · b build · o open link · q detach"
+    view.frames.fetch(2).keys == "↑↓ move · ⏎ fold · ← → fold · h hold · b build · o open link · q detach"
     view.frames.fetch(3).footer == PAUSED
     view.frames.fetch(4).footer == "driving"
-    view.frames.fetch(4).keys == LEAF_KEYS
+    view.frames.fetch(4).keys == PLAN_KEYS
     view.frames.fetch(5).footer == "driving"
     !record.paused?
 
@@ -573,7 +686,7 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     Then "the refusal is the footer until the next key; the keys line still offers b, the flag standing"
     view.frames.fetch(2).footer == "the driver of plans#1 is still paused after the write"
     view.frames.fetch(3).footer == "the driver of plans#1 is still paused after the write"
-    view.frames.fetch(3).keys == "↑↓ move · ⏎ details · ← → fold · h hold · b build · o open link · q detach"
+    view.frames.fetch(3).keys == "↑↓ move · ⏎ fold · ← → fold · h hold · b build · o open link · q detach"
     record.paused?
 
     Cleanup
@@ -586,16 +699,16 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     presenter, view, = presenter_over(dir, parent: parent_stream + [tally(built: ["demo#10"])], child: nil)
 
     When
-    [Key::Down, Key::Down, Key::Right].each { |key| presenter.on_key(key) }
+    (TO_SUB_PLAN + [Key::Right]).each { |key| presenter.on_key(key) }
     outcome = presenter.on_key(Key::Quit)
 
     Then
     outcome == Outcome::Detached
-    view.last_frame.title == "plans#1 · finished · 20261223T100000Z-0001"
+    view.last_frame.title == "finished · 20261223T100000Z-0001"
     view.last_frame.footer == "tally — built: demo#10"
-    view.last_frame.rows.map(&:ref) == ["demo#10", "demo#110", "plans#2", "demo#21", "demo#121", "demo#22", "demo#30", "demo#130"]
-    view.last_frame.rows.fetch(2).caption == "Sub-plan — 1 of 2"
-    view.last_frame.rows.fetch(2).mark == State::Ready
+    view.last_frame.rows.map(&:ref) == UNFOLDED_ROWS
+    view.last_frame.rows.fetch(3).caption == "Sub-plan — 1 of 2"
+    view.last_frame.rows.fetch(3).mark == State::Ready
     view.last_frame.keys == "↑↓ move · ⏎ fold · ← → fold · h hold · o open link · q detach"
     presenter.parting_lines(outcome, width: 80) == []
 
@@ -613,7 +726,7 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
 
     Then "nothing to stop: q detaches, saying how to come back"
     outcome == Outcome::Detached
-    view.last_frame.title == "plans#1 · abandoned · 20261223T100000Z-0001"
+    view.last_frame.title == "abandoned · 20261223T100000Z-0001"
     view.last_frame.footer == "abandoned — the driver died without a tally"
     presenter.parting_lines(outcome, width: 80) ==
       ["{{i}} detached — the driver keeps building; `dev plan watch #{PLANS}#1` re-attaches, `dev plan watch` lists this machine's builds."]
@@ -666,7 +779,7 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     after_q == [nil, nil, nil]
     outcome == Outcome::Stopped
     view.frames.fetch(2).footer == "stopping the driver — nothing in flight; its tally follows"
-    view.last_frame.title == "plans#1 · finished · 20261223T100000Z-0001"
+    view.last_frame.title == "finished · 20261223T100000Z-0001"
     issues.writes == []
     !record.paused?
     presenter.parting_lines(outcome, width: 80) == ["tally — built: demo#10"]

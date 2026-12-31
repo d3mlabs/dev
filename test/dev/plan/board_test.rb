@@ -21,11 +21,13 @@ transform!(RSpock::AST::Transformation)
 class Dev::Plan::BoardTest < Minitest::Test
   include BoardStreamFixtures
   include PulledPlanFiles
+  # A Where cell is evaluated on the class: the fixture's plans are reachable there too.
+  extend PulledPlanFiles
 
   Key = Dev::Plan::Key
   State = Dev::Plan::State
 
-  test "BoardModel.derive: a row per member of the build in the reach's order, each node's state derived over the files and the runs; the blocker's tree under `upstream` alone" do
+  test "BoardModel.derive: a row per member of the build and per plan a member belongs to, in the reach's order, each node's state derived over the files and the runs; the blocker's tree under `upstream` alone" do
     Given "the board's plan pulled under a checkout, the sub-plan's driver and demo#22's pass under way"
     dir = Pathname(Dir.mktmpdir("dev-plan-board-"))
     pull_files(dir, board_plan)
@@ -36,16 +38,24 @@ class Dev::Plan::BoardTest < Minitest::Test
     whole = Dev::Plan::BoardModel.derive(reach: reach, runs: runs, upstream: true)
     subtree = Dev::Plan::BoardModel.derive(reach: reach, runs: runs, upstream: false)
 
-    Then "the root is no row; demo#30 is a row of the `--reach` build alone, external, its plan no row"
+    Then "the root is the top of its tree, named as its own plan; demo#30 and its plan are rows of the `--reach` build alone, both outside the subtree, the plan a second top"
     whole.rows.map { |row| [row.ref.to_s, row.state, row.plan.to_s, row.external] } == [
+      ["#{PLANS}#1", State::Running, "#{PLANS}#1", false],
       ["#{REPO}#10", State::Built, "#{PLANS}#1", false], ["#{PLANS}#2", State::Running, "#{PLANS}#1", false],
       ["#{REPO}#21", State::Built, "#{PLANS}#2", false], ["#{REPO}#22", State::Running, "#{PLANS}#2", false],
-      ["#{REPO}#30", State::Built, "#{PLANS}#3", true],
+      ["#{REPO}#30", State::Built, "#{PLANS}#3", true], ["#{PLANS}#3", State::Built, "#{PLANS}#3", true],
     ]
-    subtree.rows.map { |row| row.ref.to_s } == ["#{REPO}#10", "#{PLANS}#2", "#{REPO}#21", "#{REPO}#22"]
-    whole.roots.map { |row| row.ref.to_s } == ["#{REPO}#10", "#{PLANS}#2", "#{REPO}#30"]
+    subtree.rows.map { |row| row.ref.to_s } == ["#{PLANS}#1", "#{REPO}#10", "#{PLANS}#2", "#{REPO}#21", "#{REPO}#22"]
+    whole.roots.map { |row| row.ref.to_s } == ["#{PLANS}#1", "#{PLANS}#3"]
+    subtree.roots.map { |row| row.ref.to_s } == ["#{PLANS}#1"]
+    whole.rows.map(&:top?) == [true, false, false, false, false, false, true]
+    whole.rows.map(&:plan?) == [true, false, true, false, false, false, true]
+    whole.children(ref("plans#1")).map { |row| row.ref.to_s } == ["#{REPO}#10", "#{PLANS}#2"]
     whole.children(ref("plans#2")).map { |row| row.ref.to_s } == ["#{REPO}#21", "#{REPO}#22"]
+    whole.children(ref("plans#3")).map { |row| row.ref.to_s } == ["#{REPO}#30"]
     whole.progress(ref("plans#2")) == [1, 2]
+    whole.progress(ref("plans#1")) == [1, 2]
+    whole.progress(ref("plans#3")) == [1, 1]
     whole.row(ref("plans#2")).run == "local:#{CHILD_ID}"
     whole.row(ref("plans#2")).nodes == 2
     whole.row(ref("demo#10")).pull_request.ref == ref("demo#110")
@@ -57,6 +67,33 @@ class Dev::Plan::BoardTest < Minitest::Test
 
     Cleanup
     FileUtils.rm_rf(dir)
+  end
+
+  # The root is counted through its rows, never beside them (dev#1282).
+  test "a board with the plans' rows counts as the same rows without them — #{label}: the lull, its count, a pass in flight and a plan's progress" do
+    Given "the plan pulled under a checkout in the posture given"
+    dir = Pathname(Dir.mktmpdir("dev-plan-board-"))
+    pull_files(dir, plan)
+    reach = Dev::Plan::GraphReader.new(store: Dev::Plan::LocalStore.new(directory: Dev::Plan::Workspace.plans_dir_of(dir))).reach(ref("plans#1"))
+
+    When
+    with = Dev::Plan::BoardModel.derive(reach: reach, runs: {}, upstream: true)
+    without = Dev::Plan::BoardModel.new(rows: with.rows.reject(&:top?))
+
+    Then "the tops are rows, and no count moves for them"
+    with.roots.map { |row| row.ref.to_s } == ["#{PLANS}#1", "#{PLANS}#3"]
+    with.row(ref("plans#1")).state == root_state
+    [with.lull?, with.lull, with.in_flight?, with.progress(ref("plans#2"))] == [without.lull?, without.lull, without.in_flight?, without.progress(ref("plans#2"))]
+    with.lull == lull
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                                                       | plan                                                                               | root_state   | lull
+    "a node ready"                                              | board_plan                                                                         | State::Ready | { State::Built => 3 }
+    "the root held: the sub-plan held through it"               | board_plan.add("plans#1", title: "The plan", labels: ["held"])                     | State::Held  | { State::Built => 3 }
+    "every node stuck: the root reads ready, the lull does not" | board_plan.add("demo#22", title: "Second of sub", parent: "plans#2", labels: ["held"]) | State::Ready | { State::Built => 3, State::Held => 1 }
   end
 
   test "a StreamFacts keeps each node's last state event as a row for a board without files, a sub-plan's driver by its dispatch, and the own driver's tally alone" do
@@ -155,24 +192,59 @@ class Dev::Plan::BoardTest < Minitest::Test
     board.entries(tree).map { |entry| [entry.ref.to_s, entry.depth] } == [
       ["#{REPO}#10", 0], ["#{REPO}#110", 1], ["#{PLANS}#2", 0], ["#{REPO}#21", 1], ["#{REPO}#121", 2], ["#{REPO}#22", 1], ["#{REPO}#30", 0], ["#{REPO}#130", 1],
     ]
-    board.expanded == Set[ref("plans#2")]
+    board.folds == { ref("plans#2") => true }
     board.focus == ref("plans#2")
     down_into.focus == ref("demo#21")
     back_up.focus == ref("plans#2")
-    back_up.expanded == Set[ref("plans#2")]
-    collapsed.expanded == Set.new
+    back_up.folds == { ref("plans#2") => true }
+    collapsed.folds == { ref("plans#2") => false }
     collapsed.entries(tree).size == 5
-    toggled.expanded == Set.new
+    toggled.folds == { ref("plans#2") => false }
     board.press(Key::Up, tree).focus == ref("demo#110")
     board.press(Key::Up, tree).press(Key::Up, tree).focus == ref("demo#10")
     board.press(Key::Up, tree).press(Key::Left, tree).focus == ref("demo#10")
     board.press(Key::Up, tree).press(Key::Right, tree).focus == ref("demo#110")
-    board.press(Key::Up, tree).press(Key::Space, tree).expanded == Set[ref("plans#2")]
+    board.press(Key::Up, tree).press(Key::Space, tree).folds == { ref("plans#2") => true }
     down_into.press(Key::Down, tree).focus == ref("demo#121")
     down_into.press(Key::Down, tree).press(Key::Down, tree).focus == ref("demo#22")
     (1..4).reduce(board) { |current, _| current.press(Key::Down, tree) }.focus == ref("demo#30")
     fresh.press(Key::Right, tree).equal?(fresh)
     fresh.press(Key::Open, tree).equal?(fresh)
+  end
+
+  # The plan's root is a row (plans#135; dev#1282).
+  test "keys on a tree with its root: open until folded, ← on it folds it and on a top-level node lands on it, Space and Enter toggle it, ← on a folded root stays" do
+    Given "the board's plan as the files show it, the sub-plan's driver under way"
+    dir = Pathname(Dir.mktmpdir("dev-plan-board-"))
+    pull_files(dir, board_plan)
+    reach = Dev::Plan::GraphReader.new(store: Dev::Plan::LocalStore.new(directory: Dev::Plan::Workspace.plans_dir_of(dir))).reach(ref("plans#1"))
+    tree = Dev::Plan::BoardModel.derive(reach: reach, runs: { ref("plans#2") => run_record("plans#2", id: CHILD_ID).run }, upstream: true)
+    fresh = Dev::Plan::Board.new
+
+    When
+    folded = fresh.press(Key::Left, tree)
+    from_node = fresh.press(Key::Down, tree).press(Key::Left, tree)
+    toggled = fresh.press(Key::Enter, tree).press(Key::Space, tree)
+    other_top = (1..4).reduce(fresh) { |board, _| board.press(Key::Down, tree) }
+
+    Then "two trees, each open at its top; the first fold shuts the root's alone"
+    fresh.entries(tree).map { |entry| [entry.ref.to_s, entry.depth] } == [
+      ["#{PLANS}#1", 0], ["#{REPO}#10", 1], ["#{REPO}#110", 2], ["#{PLANS}#2", 1], ["#{PLANS}#3", 0], ["#{REPO}#30", 1], ["#{REPO}#130", 2],
+    ]
+    fresh.current(tree).ref == ref("plans#1")
+    fresh.open?(tree.row(ref("plans#1")))
+    !fresh.open?(tree.row(ref("plans#2")))
+    folded.entries(tree).map { |entry| entry.ref.to_s } == ["#{PLANS}#1", "#{PLANS}#3", "#{REPO}#30", "#{REPO}#130"]
+    folded.folds == { ref("plans#1") => false }
+    folded.press(Key::Left, tree).equal?(folded)
+    folded.press(Key::Right, tree).entries(tree).size == 7
+    from_node.focus == ref("plans#1")
+    toggled.folds == { ref("plans#1") => true }
+    other_top.focus == ref("plans#3")
+    other_top.press(Key::Left, tree).folds == { ref("plans#3") => false }
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   test "a board taller than the page scrolls to keep the cursor on it — by each row's height, a subline counted: down past the bottom, up past the top" do

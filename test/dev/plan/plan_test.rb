@@ -58,11 +58,11 @@ class Dev::Plan::PlanTest < Minitest::Test
     aside.manual?
     aside.held?
     aside.open?
-    !aside.sub_plan?
+    !aside.plan?
     !aside.templated?
     aside.repo == "d3mlabs/dev"
     aside.parent == ref("plans#1")
-    plan.root.sub_plan?
+    plan.root.plan?
     plan.root.sub_issue_count == 4
     plan.root.edges == []
   end

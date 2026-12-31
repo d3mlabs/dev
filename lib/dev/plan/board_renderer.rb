@@ -111,7 +111,7 @@ module Dev
       end
 
       # @param fold [Frame::Fold]
-      # @return [String] ▾ for an expanded sub-plan, ▸ for a collapsed one, blank for a leaf
+      # @return [String] ▾ for an expanded plan, ▸ for a collapsed one, blank for a leaf
       sig { params(fold: Frame::Fold).returns(String) }
       def fold_mark(fold)
         case fold

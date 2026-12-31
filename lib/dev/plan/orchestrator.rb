@@ -613,7 +613,7 @@ module Dev
       # @return [Derivation]
       sig { params(reach: Reach, runs: T::Hash[IssueRef, Run]).returns(Derivation) }
       def derivation_of(reach, runs)
-        placeholders = reach.nodes.values.select { |node| node.open? && !node.sub_plan? && !@executor.runnable?(node.repo) }
+        placeholders = reach.nodes.values.select { |node| node.open? && !node.plan? && !@executor.runnable?(node.repo) }
         Derivation.new(reach: reach, runs: runs, placeholders: placeholders.map(&:ref).to_set)
       end
 
@@ -717,7 +717,7 @@ module Dev
       #   blockers' open PRs, otherwise
       sig { params(reach: Reach, node: Node).returns(Dispatch) }
       def dispatch_of(reach, node)
-        if node.sub_plan?
+        if node.plan?
           Dispatch.new(plan: node.ref, node: nil, requester: @requester, id: Dispatch.mint_id, model: @model,
             driver_run: @driver_run, runner: @driver_runner, title: node.title)
         else

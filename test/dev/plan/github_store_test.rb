@@ -160,7 +160,7 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
     node.held?
     node.assignees == ["me"]
     node.parent == ref("plans#1")
-    node.sub_plan?
+    node.plan?
     node.blocked_by == [ref("ai-flow#3")]
     node.pull_request == Dev::Plan::PullRequest.new(
       url: "https://github.com/d3mlabs/dev/pull/9", ref: ref("dev#9"), head: "ai/7-leaf", title: "PR 9", merged: true,
@@ -230,7 +230,7 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
     node.ref == ref("dev#1247")
     node.parent == ref("plans#136")
     node.blocked_by == [ref("dev#1246")]
-    !node.sub_plan?
+    !node.plan?
     node.pull_request.nil?
     node.title.start_with?("The sized plan query:")
   end
@@ -249,7 +249,7 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
     SUB_ISSUES_PAGE_FIXTURE.dig("response", "data", "rateLimit", "cost") == PLAN_COST
     meter.budget.cost == PLAN_COST * 2
     plan.nodes.map(&:ref) == [ref("dev#784"), ref("dev#1032"), ref("plans#125")]
-    plan.node(ref("plans#125")).sub_plan?
+    plan.node(ref("plans#125")).plan?
   end
 
   # plans#136: a `first:` is a page, never a cap — the hundred-sub-issue

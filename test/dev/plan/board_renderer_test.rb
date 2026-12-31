@@ -128,7 +128,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
 
     Then "a built node's PR is a row of its own under it, one level in, the PR's page on that row (dev#1180)"
     drawn == [
-      "plans#1 · running · 20261223T100000Z-0001",
+      "running · 20261223T100000Z-0001",
       "❯   🛠️ built       demo#10   Base",
       "      ✋ mergeable   demo#110  Base: the PR — https://github.com/d3mlabs/demo/pull/110",
       "  ▸ ⏳ running     plans#2   Sub-plan — 1 of 2 — local:20261223T100000Z-0002",
@@ -482,7 +482,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
 
     Then "the reason's subline first, the findings' after it; the unplaced ones take rows off the page"
     drawn == [
-      "plans#1 · running · 20261223T100000Z-0001 · 4 findings (2 failures)",
+      "running · 20261223T100000Z-0001 · 4 findings (2 failures)",
       "  ✗ a cycle: demo#10 → demo#11 → demo#10",
       "  i plans#1 no milestone",
       "❯   ⛔ blocked     demo#10  Base",
@@ -506,8 +506,8 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     tree.apply(check("failure", "orphan dependency", ref_text: "demo#10"), own: true)
 
     Expect
-    lines(tree, Dev::Plan::Board.new).fetch(0) == "plans#1 · running · 20261223T100000Z-0001 · 1 finding (1 failure)"
-    lines(stream_facts(child: []), Dev::Plan::Board.new).fetch(0) == "plans#1 · running · 20261223T100000Z-0001"
+    lines(tree, Dev::Plan::Board.new).fetch(0) == "running · 20261223T100000Z-0001 · 1 finding (1 failure)"
+    lines(stream_facts(child: []), Dev::Plan::Board.new).fetch(0) == "running · 20261223T100000Z-0001"
   end
 
   # The keys line follows the focused row and the driver (dev#1226).
