@@ -3808,11 +3808,31 @@ class Dev::Plan::AccessorTest < Minitest::Test
     lines = lines.first(events) if events
     lines.pop unless tally
     stream.write(lines.join)
+    land_runs(Dev::Plan::BuildRecord.open(scenario / "record"), lines)
     (scenario / "stopped.ndjson").write(stop_tally(dispatched: dispatched, built: built).json)
     FileUtils.touch(scenario / "hold") if hold
     (scenario / "status").write(status.to_s)
     (scenario / "pause").write(pause.to_s)
     scenario
+  end
+
+  # The run records the local executor leaves beside its stream (dev#1179),
+  # one per pass the kept events dispatched, as the pass stands at the
+  # stream's end: in flight while its last state is `running`, ended by
+  # failure after. The board derives ⏳ and ❌ from these, not from the
+  # stream (dev#1280), so a scenario without them shows every node ready.
+  def land_runs(record, lines)
+    events = lines.map { |line| JSON.parse(line) }
+    events.select { |event| event.fetch("event") == "dispatch" }.each do |dispatch|
+      last = events.reverse.find { |event| event.fetch("event") == "state" && event.fetch("ref") == dispatch.fetch("ref") }
+      running = last&.fetch("state") == "running"
+      record.write_run(Dev::Plan::BuildRecord::RunRecord.new(
+        ref: Dev::Plan::IssueRef.parse(dispatch.fetch("ref"), default_repo: ""), dispatch_id: dispatch.fetch("id"),
+        status: running ? Dev::Plan::Run::Status::InProgress : Dev::Plan::Run::Status::Completed,
+        outcome: running ? nil : Dev::Plan::Run::Outcome::Failure, exit_status: running ? nil : 1, pid: running ? Process.pid : nil,
+        dispatched_at: Time.now, ended_at: running ? nil : Time.now, worktree: nil, log: nil,
+      ))
+    end
   end
 
   # The scenario's events up to demo#10's `running` state: what a fake

@@ -11,6 +11,8 @@
 #   scenario/record/driver.json    the facts, the pid replaced by this process's
 #   scenario/record/stream.ndjson  the events, appended one per `pause` seconds;
 #                                  a last `tally` line is held for the end
+#   scenario/record/<n>.json       a pass's run record, copied whole at the
+#                                  start: what the board derives the node from
 #   scenario/stopped.ndjson        the tally appended on SIGINT instead, when
 #                                  present; absent, SIGINT ends the process as
 #                                  it ends any
@@ -50,6 +52,9 @@ facts = JSON.parse(scenario.join("record", "driver.json").read).merge("pid" => P
 # Whole by a rename, as `BuildRecord.create` lands it: a watcher never reads a half.
 (dir / "driver.json.tmp").write("#{JSON.pretty_generate(facts)}\n")
 File.rename(dir / "driver.json.tmp", dir / "driver.json")
+scenario.join("record").glob("*.json").each do |run|
+  FileUtils.cp(run, dir / run.basename) unless run.basename.to_s == "driver.json"
+end
 stream = dir / "stream.ndjson"
 FileUtils.touch(stream)
 append = ->(line) { File.open(stream, File::WRONLY | File::APPEND) { |file| file.write(line) } }

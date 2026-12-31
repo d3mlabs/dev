@@ -3,7 +3,7 @@
 
 require "pathname"
 require_relative "board"
-require_relative "board_state"
+require_relative "board_model"
 require_relative "build_event"
 require_relative "build_record"
 require_relative "frame"
@@ -11,21 +11,24 @@ require_relative "issue_ref"
 require_relative "run"
 require_relative "state"
 require_relative "state_column"
+require_relative "stream_facts"
 require_relative "terminal_row"
 
 module Dev
   module Plan
     # The words of the board (plans#135): each `Frame` the presenter
-    # shows, composed from the model (`BoardState`), the presenter's
-    # position on it (`Board`) and what the presenter knows of the driver
-    # — the title naming the driver and where it is, each row's caption
-    # and sublines in `graph`'s words, the footer (the tally; where the
-    # driver is, with what its last pass cost against the hour and the
-    # tick it is paced to, plans#136; a lull's count; or the notice the
-    # last key left), the keys line naming the keys that apply to the
-    # focused row and the driver's state, a node's facts in full. Pure
-    # functions: nothing here is kept between frames, and nothing here
-    # knows a terminal — the renderer lays the words out.
+    # shows, composed from the model (`BoardModel`: the rows), what the
+    # streams say of the driver (`StreamFacts`: the findings, the tally,
+    # where the driver is), the presenter's position on the model
+    # (`Board`) and what the presenter knows of the driver — the title
+    # naming the driver and where it is, each row's caption and sublines
+    # in `graph`'s words, the footer (the tally; where the driver is,
+    # with what its last pass cost against the hour and the tick it is
+    # paced to, plans#136; a lull's count; or the notice the last key
+    # left), the keys line naming the keys that apply to the focused row
+    # and the driver's state, a node's facts in full. Pure functions:
+    # nothing here is kept between frames, and nothing here knows a
+    # terminal — the renderer lays the words out.
     class FrameComposer
       extend T::Sig
 
@@ -93,7 +96,8 @@ module Dev
 
       # The board screen.
       #
-      # @param state [BoardState]
+      # @param model [BoardModel] the rows
+      # @param stream [StreamFacts] what the streams say of the driver
       # @param board [Board] folds, focus, scroll — the scroll as given, the caller having settled it
       # @param status [BuildRecord::Status] where the driver is: the title's word, the footer's
       # @param paused [Boolean] whether the driver is paused — as the stream said, or as a key just set it
@@ -102,30 +106,32 @@ module Dev
       # @param height [Integer] the screen's rows
       # @return [Frame]
       sig do
-        params(state: BoardState, board: Board, status: BuildRecord::Status, paused: T::Boolean, notice: T.nilable(String), width: Integer, height: Integer)
-          .returns(Frame)
+        params(
+          model: BoardModel, stream: StreamFacts, board: Board, status: BuildRecord::Status, paused: T::Boolean, notice: T.nilable(String),
+          width: Integer, height: Integer,
+        ).returns(Frame)
       end
-      def board(state, board, status:, paused:, notice:, width:, height:)
-        current = board.current(state)
+      def board(model, stream, board, status:, paused:, notice:, width:, height:)
+        current = board.current(model)
         Frame.new(
           screen: Frame::Screen::Board,
-          title: titled(state, [@ref.relative_to(@from), status.serialize, @id].join(SEPARATOR)),
-          footer: notice || footer(state, status, paused),
+          title: titled(stream, [@ref.relative_to(@from), status.serialize, @id].join(SEPARATOR)),
+          footer: notice || footer(model, stream, status, paused),
           keys: board_keys(current, status, paused),
           width: width, height: height,
-          rows: board.entries(state).map { |entry| row(state, board, entry, focused: entry.ref == current&.ref) },
-          notes: notes(state), scroll: board.scroll,
+          rows: board.entries(model).map { |entry| row(model, stream, board, entry, focused: entry.ref == current&.ref) },
+          notes: notes(model, stream), scroll: board.scroll,
         )
       end
 
-      # @param state [BoardState]
+      # @param stream [StreamFacts]
       # @param entry [Board::Entry]
       # @return [Integer] the screen lines the entry's row takes: its line, its reason's under it, one per finding
-      sig { params(state: BoardState, entry: Board::Entry).returns(Integer) }
-      def row_height(state, entry)
+      sig { params(stream: StreamFacts, entry: Board::Entry).returns(Integer) }
+      def row_height(stream, entry)
         return 1 if entry.pull_request?
 
-        1 + (entry.row.reason ? 1 : 0) + state.findings_of(entry.row.ref).size
+        1 + (entry.row.reason ? 1 : 0) + stream.findings_of(entry.row.ref).size
       end
 
       # A node's details (dev#1226): its state and reason, its plan, its
@@ -133,19 +139,19 @@ module Dev
       # the run record holds it — outcome, when, exit status, log and
       # worktree — or its page on the forge, and its findings in full.
       #
-      # @param state [BoardState]
-      # @param row [BoardState::Row] the node
+      # @param stream [StreamFacts]
+      # @param row [BoardModel::Row] the node
       # @param run [BuildRecord::RunRecord, nil] the pass's record on this machine, when one was written
       # @param notice [String, nil] what the last key left for the footer
       # @param width [Integer]
       # @param height [Integer]
       # @return [Frame]
       sig do
-        params(state: BoardState, row: BoardState::Row, run: T.nilable(BuildRecord::RunRecord), notice: T.nilable(String), width: Integer, height: Integer)
+        params(stream: StreamFacts, row: BoardModel::Row, run: T.nilable(BuildRecord::RunRecord), notice: T.nilable(String), width: Integer, height: Integer)
           .returns(Frame)
       end
-      def details(state, row, run:, notice:, width:, height:)
-        findings = state.findings_of(row.ref)
+      def details(stream, row, run:, notice:, width:, height:)
+        findings = stream.findings_of(row.ref)
         facts = [
           Frame::Fact.new(label: "state", text: [@state_column.cell(row.state).rstrip, row.reason].compact.join(" — ")),
           Frame::Fact.new(label: "plan", text: row.plan.relative_to(@from)),
@@ -162,13 +168,13 @@ module Dev
       # A pass's log.
       #
       # @param ref [IssueRef] the leaf whose log is viewed
-      # @param row [BoardState::Row, nil] its row
+      # @param row [BoardModel::Row, nil] its row
       # @param path [Pathname] where the log is
       # @param text [String] the log so far
       # @param width [Integer]
       # @param height [Integer]
       # @return [Frame]
-      sig { params(ref: IssueRef, row: T.nilable(BoardState::Row), path: Pathname, text: String, width: Integer, height: Integer).returns(Frame) }
+      sig { params(ref: IssueRef, row: T.nilable(BoardModel::Row), path: Pathname, text: String, width: Integer, height: Integer).returns(Frame) }
       def log(ref, row, path:, text:, width:, height:)
         Frame.new(
           screen: Frame::Screen::Log, title: "#{ref.relative_to(@from)}  #{row&.title} — #{path}", footer: "", keys: LOG_KEYS,
@@ -200,13 +206,14 @@ module Dev
       # behind its glyph under it; or the PR row under a built node
       # (dev#1180): the PR's standing, its ref and its caption.
       #
-      # @param state [BoardState]
+      # @param model [BoardModel]
+      # @param stream [StreamFacts]
       # @param board [Board]
       # @param entry [Board::Entry]
       # @param focused [Boolean] whether the cursor is on it
       # @return [Frame::Row]
-      sig { params(state: BoardState, board: Board, entry: Board::Entry, focused: T::Boolean).returns(Frame::Row) }
-      def row(state, board, entry, focused:)
+      sig { params(model: BoardModel, stream: StreamFacts, board: Board, entry: Board::Entry, focused: T::Boolean).returns(Frame::Row) }
+      def row(model, stream, board, entry, focused:)
         pull_request = entry.pull_request
         if pull_request
           return Frame::Row.new(mark: pull_request.standing, ref: pull_request.ref.relative_to(@from), caption: pull_request.caption, depth: entry.depth, focused: focused)
@@ -215,49 +222,49 @@ module Dev
         row = entry.row
         reason = row.reason
         Frame::Row.new(
-          mark: row.state, ref: row.ref.relative_to(@from), caption: caption(state, row), depth: entry.depth, focused: focused, fold: fold(state, board, row),
-          sublines: [reason && "#{TerminalRow::SUBLINE_MARK}#{reason}", *state.findings_of(row.ref).map { |finding| finding_line(finding) }].compact,
+          mark: row.state, ref: row.ref.relative_to(@from), caption: caption(model, row), depth: entry.depth, focused: focused, fold: fold(model, board, row),
+          sublines: [reason && "#{TerminalRow::SUBLINE_MARK}#{reason}", *stream.findings_of(row.ref).map { |finding| finding_line(finding) }].compact,
         )
       end
 
-      # @param state [BoardState]
-      # @param row [BoardState::Row]
+      # @param model [BoardModel]
+      # @param row [BoardModel::Row]
       # @return [String] the title, then the plan of an external node the board has no row for,
       #   a sub-plan's progress, and the link: the run of a node with a PR row, else its PR or its run
-      sig { params(state: BoardState, row: BoardState::Row).returns(String) }
-      def caption(state, row)
+      sig { params(model: BoardModel, row: BoardModel::Row).returns(String) }
+      def caption(model, row)
         link = row.pull_request ? row.run : (row.pr || row.run)
         [
           row.title,
-          (" (#{row.plan.relative_to(@from)})" if row.external && state.row(row.plan).nil?),
-          (" — #{progress(state, row)}" if row.sub_plan),
+          (" (#{row.plan.relative_to(@from)})" if row.external && model.row(row.plan).nil?),
+          (" — #{progress(model, row)}" if row.sub_plan),
           (" — #{link}" if link),
         ].join
       end
 
-      # @param state [BoardState]
+      # @param model [BoardModel]
       # @param board [Board]
-      # @param row [BoardState::Row]
+      # @param row [BoardModel::Row]
       # @return [Frame::Fold] a sub-plan expanded with children shown, collapsed otherwise; a leaf's none
-      sig { params(state: BoardState, board: Board, row: BoardState::Row).returns(Frame::Fold) }
-      def fold(state, board, row)
+      sig { params(model: BoardModel, board: Board, row: BoardModel::Row).returns(Frame::Fold) }
+      def fold(model, board, row)
         return Frame::Fold::Leaf unless row.sub_plan
 
-        board.expanded.include?(row.ref) && !state.children(row.ref).empty? ? Frame::Fold::Expanded : Frame::Fold::Collapsed
+        board.expanded.include?(row.ref) && !model.children(row.ref).empty? ? Frame::Fold::Expanded : Frame::Fold::Collapsed
       end
 
-      # @param state [BoardState]
-      # @param row [BoardState::Row] a sub-plan's
+      # @param model [BoardModel]
+      # @param row [BoardModel::Row] a sub-plan's
       # @return [String] `N of M`
-      sig { params(state: BoardState, row: BoardState::Row).returns(String) }
-      def progress(state, row)
-        done, total = state.progress(row.ref)
+      sig { params(model: BoardModel, row: BoardModel::Row).returns(String) }
+      def progress(model, row)
+        done, total = model.progress(row.ref)
         "#{done} of #{total}"
       end
 
-      # @param finding [BoardState::Finding]
+      # @param finding [StreamFacts::Finding]
       # @return [String] `✗ <message>` or `i <message>`
-      sig { params(finding: BoardState::Finding).returns(String) }
+      sig { params(finding: StreamFacts::Finding).returns(String) }
       def finding_line(finding)
         "#{finding.glyph} #{finding.message}"
       end
@@ -265,22 +272,23 @@ module Dev
       # The findings no row carries, under the title: the plan's own and
       # the graph's, each naming its ref when it has one.
       #
-      # @param state [BoardState]
+      # @param model [BoardModel]
+      # @param stream [StreamFacts]
       # @return [Array<String>]
-      sig { params(state: BoardState).returns(T::Array[String]) }
-      def notes(state)
-        state.unplaced_findings.map { |finding| [finding.glyph, finding.ref&.relative_to(@from), finding.message].compact.join(" ") }
+      sig { params(model: BoardModel, stream: StreamFacts).returns(T::Array[String]) }
+      def notes(model, stream)
+        stream.unplaced_findings(model).map { |finding| [finding.glyph, finding.ref&.relative_to(@from), finding.message].compact.join(" ") }
       end
 
-      # @param state [BoardState]
+      # @param stream [StreamFacts]
       # @param title [String] the title before the count
       # @return [String] the title, ending `· N findings (M failures)` when any stand
-      sig { params(state: BoardState, title: String).returns(String) }
-      def titled(state, title)
-        findings = state.findings
+      sig { params(stream: StreamFacts, title: String).returns(String) }
+      def titled(stream, title)
+        findings = stream.findings
         return title if findings.empty?
 
-        "#{title}#{SEPARATOR}#{count(findings.size, "finding")} (#{count(state.failures, "failure")})"
+        "#{title}#{SEPARATOR}#{count(findings.size, "finding")} (#{count(stream.failures, "failure")})"
       end
 
       # @param number [Integer]
@@ -291,40 +299,42 @@ module Dev
         "#{number} #{word}#{number == 1 ? "" : "s"}"
       end
 
-      # @param state [BoardState]
+      # @param model [BoardModel]
+      # @param stream [StreamFacts]
       # @param status [BuildRecord::Status]
       # @param paused [Boolean]
       # @return [String] the tally once written; `abandoned` for a driver
       #   that died without one; else where the driver is, with what its
       #   last pass cost against the hour once a pass has said, and the
       #   tick it is paced to while it is
-      sig { params(state: BoardState, status: BuildRecord::Status, paused: T::Boolean).returns(String) }
-      def footer(state, status, paused)
-        tally = state.tally
+      sig { params(model: BoardModel, stream: StreamFacts, status: BuildRecord::Status, paused: T::Boolean).returns(String) }
+      def footer(model, stream, status, paused)
+        tally = stream.tally
         return tally_line(tally) if tally
         return ABANDONED if status == BuildRecord::Status::Abandoned
 
-        budget = state.budget
-        paced = state.paced
+        budget = stream.budget
+        paced = stream.paced
         [
-          posture(state, paused),
+          posture(model, stream, paused),
           budget && BuildEvent::Budget.from_h(budget).caption,
           paced && BuildEvent::Paced.from_h(paced).caption,
         ].compact.join(SEPARATOR)
       end
 
-      # @param state [BoardState]
+      # @param model [BoardModel]
+      # @param stream [StreamFacts]
       # @param paused [Boolean]
       # @return [String] where a live driver is — holding for GitHub's
       #   reset, paused, driving, or driving at a lull
-      sig { params(state: BoardState, paused: T::Boolean).returns(String) }
-      def posture(state, paused)
-        waiting = state.waiting
+      sig { params(model: BoardModel, stream: StreamFacts, paused: T::Boolean).returns(String) }
+      def posture(model, stream, paused)
+        waiting = stream.waiting
         return "waiting until #{waiting.fetch("until")} — #{waiting.fetch("reason")}" if waiting
         return PAUSED if paused
-        return DRIVING unless state.lull?
+        return DRIVING unless model.lull?
 
-        lull = state.lull
+        lull = model.lull
         return DRIVING if lull.empty?
 
         LULL + lull.map { |lull_state, count| "#{count} #{LULL_WORDS.fetch(lull_state).call(count)}" }.join(", ")
@@ -374,17 +384,17 @@ module Dev
         paused ? BUILD_KEY : PAUSE_KEY
       end
 
-      # @param row [BoardState::Row] the node whose details are shown
+      # @param row [BoardModel::Row] the node whose details are shown
       # @return [String] the details screen's keys: the log, the issue, the PR when it has one, back, detach
-      sig { params(row: BoardState::Row).returns(String) }
+      sig { params(row: BoardModel::Row).returns(String) }
       def details_keys(row)
         [LOG_KEY, ISSUE_KEY, (PULL_REQUEST_KEY if row.pr), BACK_KEY, QUIT_KEY].compact.join(KEY_SEPARATOR)
       end
 
-      # @param row [BoardState::Row]
+      # @param row [BoardModel::Row]
       # @return [Array<Frame::Fact>] the PR's facts: its row as the board draws it, then
       #   mergeability, checks and the patch; its page alone for a merged one; none without
-      sig { params(row: BoardState::Row).returns(T::Array[Frame::Fact]) }
+      sig { params(row: BoardModel::Row).returns(T::Array[Frame::Fact]) }
       def pull_request_facts(row)
         pull_request = row.pull_request
         return [Frame::Fact.new(label: "pr", text: row.pr || NONE)] if pull_request.nil?
@@ -402,13 +412,13 @@ module Dev
         ]
       end
 
-      # @param row [BoardState::Row]
+      # @param row [BoardModel::Row]
       # @param run [BuildRecord::RunRecord, nil]
       # @return [Array<Frame::Fact>] the last run's facts from its record — how it stands and ended,
       #   when, its log and worktree — the one the pass works in while it runs, the kept one after,
       #   `none — removed by the pass` when a completed pass left none; the run's page when it is the
       #   forge's; none without
-      sig { params(row: BoardState::Row, run: T.nilable(BuildRecord::RunRecord)).returns(T::Array[Frame::Fact]) }
+      sig { params(row: BoardModel::Row, run: T.nilable(BuildRecord::RunRecord)).returns(T::Array[Frame::Fact]) }
       def run_facts(row, run)
         return [Frame::Fact.new(label: "run", text: row.run || NONE)] if run.nil?
 
@@ -427,9 +437,9 @@ module Dev
         ]
       end
 
-      # @param findings [Array<BoardState::Finding>] the node's
+      # @param findings [Array<StreamFacts::Finding>] the node's
       # @return [String] `none`, or the count with its failures
-      sig { params(findings: T::Array[BoardState::Finding]).returns(String) }
+      sig { params(findings: T::Array[StreamFacts::Finding]).returns(String) }
       def findings_summary(findings)
         return NONE if findings.empty?
 

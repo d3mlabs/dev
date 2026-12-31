@@ -10,6 +10,7 @@ require "dev/plan"
 require "support/board_stream_fixtures"
 require "support/fake_board_view"
 require "support/fake_label_store"
+require "support/pulled_plan_files"
 require "support/recording_ui"
 
 # The board's host (dev#1155, plans#135): a sitting over real record
@@ -21,12 +22,13 @@ require "support/recording_ui"
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::BoardSessionTest < Minitest::Test
   include BoardStreamFixtures
+  include PulledPlanFiles
 
   Key = Dev::Plan::Key
   Outcome = Dev::Plan::BoardPresenter::Outcome
 
   def session_over(records, record, view, ui: RecordingUi.new, issues: FakeLabelStore.new, ended: Dev::Plan::BoardSession::NEVER_ENDED)
-    presenter = Dev::Plan::BoardPresenter.new(view: view, record: record, acts: Dev::Plan::BoardActs.new(issues: issues))
+    presenter = Dev::Plan::BoardPresenter.new(view: view, record: record, acts: Dev::Plan::BoardActs.new(issues: issues), records: records)
     Dev::Plan::BoardSession.new(presenter: presenter, view: view, records: records, record: record, ui: ui, ended: ended, poll_interval: 0.01)
   end
 
@@ -85,6 +87,35 @@ class Dev::Plan::BoardSessionTest < Minitest::Test
     view.frames.fetch(5).rows.fetch(2).fold == Dev::Plan::Frame::Fold::Collapsed
     view.last_frame.rows.map(&:ref) == ["demo#10", "demo#110", "plans#2", "demo#21", "demo#121", "demo#22", "demo#30", "demo#130"]
     view.last_frame.rows.fetch(2).fold == Dev::Plan::Frame::Fold::Expanded
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  # The model is the pulled files (dev#1280): the host watches them and
+  # has the presenter derive again when the driver's pass refreshed them.
+  test "a sitting over a checkout with pulled files derives its rows from them on the first tick, and again on the tick after the driver's pass refreshes them; a tick they did not move draws no extra frame" do
+    Given "the files the driver left under its checkout; a pass that refreshes them — demo#22 built since — while the board is up"
+    dir = Dir.mktmpdir("dev-plan-board-")
+    records, record = records_of(dir, parent: [dispatch("plans#2", plan: "plans#1", id: CHILD_ID, sub_plan: true)], child: [])
+    pull_files(dir, board_plan)
+    refreshes = lambda do |_view|
+      pull_files(dir, board_plan.add("demo#22", title: "Second of sub", parent: "plans#2", pull_request: demo_pull_request(122, title: "Second: the PR")))
+      nil
+    end
+    view = FakeBoardView.new(keys: [Key::Down, Key::Down, Key::Right, refreshes, Key::Quit], size: [12, 120])
+
+    When
+    outcome = session_over(records, record, view).run
+
+    Then "the snapshot's frame and the tick's on the first tick; the keys' frames; the refresh's snapshot and tick; the quit's"
+    outcome == Outcome::Detached
+    view.frames.size == 11
+    view.frames.fetch(0).rows.map(&:ref) == ["demo#10", "demo#110", "plans#2", "demo#30", "demo#130"]
+    view.frames.fetch(0).rows.fetch(2).caption == "Sub-plan — 1 of 2 — local:#{CHILD_ID}"
+    view.frames.fetch(7).rows.map(&:ref) == ["demo#10", "demo#110", "plans#2", "demo#21", "demo#121", "demo#22", "demo#30", "demo#130"]
+    view.last_frame.rows.map(&:ref) == ["demo#10", "demo#110", "plans#2", "demo#21", "demo#121", "demo#22", "demo#122", "demo#30", "demo#130"]
+    view.last_frame.rows.fetch(2).caption == "Sub-plan — 2 of 2 — local:#{CHILD_ID}"
 
     Cleanup
     FileUtils.rm_rf(dir)
