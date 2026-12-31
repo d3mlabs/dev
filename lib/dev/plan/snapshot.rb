@@ -76,7 +76,7 @@ module Dev
             "depth" => depth,
             "manual" => node.manual?,
             "templated" => node.templated?,
-            "sub_plan" => node.sub_plan?,
+            "sub_plan" => node.plan?,
             "external" => external,
             "blocked_by" => node.blocked_by.map(&:to_s),
             "pr" => node.pull_request&.url,

@@ -12,19 +12,24 @@ require_relative "state"
 module Dev
   module Plan
     # The board's model (plans#135, *the model is the plan's pulled files
-    # behind the store port*; dev#1280): one row per member of the build,
-    # in the reach's order, each the node as the store read it with the
-    # state derived over it and its latest run — the same facts and the
-    # same derivation the driver's pass reports, read off the pulled
-    # files and the run records instead of the stream. A value: built
-    # whole, replaced whole when the driver's pass refreshes the files.
-    # The rows make a containment tree by each row's `plan`; a sub-plan's
-    # progress is counted through its rows.
+    # behind the store port*; dev#1280): one row per member of the build
+    # and one per plan a member belongs to, in the reach's order, each
+    # the node as the store read it with the state derived over it and
+    # its latest run — the same facts and the same derivation the
+    # driver's pass reports, read off the pulled files and the run
+    # records instead of the stream. A value: built whole, replaced whole
+    # when the driver's pass refreshes the files. The rows make a
+    # containment tree by each row's `plan`, each plan's root the top of
+    # its tree (plans#135, *the plan's root is a row*; dev#1282): the
+    # ref's own plan, a sub-plan under its parent, and under `--reach`
+    # each plan the blockers led into, its nodes under it. A plan's
+    # progress and the lull's count go through its rows, never beside them.
     #
     # A record whose driver predates the pulled files has no file to
     # derive from: its model is the stream's `state` events, each row as
     # the event carried it (`Row.from_h`), as the board drew before the
-    # files were the model.
+    # files were the model — no row for a plan's root, which the stream
+    # never speaks a `state` for.
     class BoardModel
       extend T::Sig
 
@@ -35,7 +40,8 @@ module Dev
         extend T::Sig
 
         const :ref, IssueRef
-        # The plan the node belongs to: its parent row, when that is a row.
+        # The plan the node belongs to: its parent, when the board has it;
+        # itself at the top of a tree — a plan the board follows.
         const :plan, IssueRef
         const :title, String
         const :state, State
@@ -46,10 +52,10 @@ module Dev
         const :pull_request, T.nilable(PullRequest)
         # The node's run, when it has one.
         const :run, T.nilable(String)
-        const :sub_plan, T::Boolean
         # Outside the subtree being built: an upstream blocker.
         const :external, T::Boolean
-        # A sub-plan's node count as the store showed it.
+        # The issue's sub-issue count as the store showed it: what makes
+        # it a plan (`plan?`), and a plan's total while none of them is a row.
         const :nodes, Integer
 
         class << self
@@ -59,15 +65,16 @@ module Dev
           # of it — the facts a pass puts on its `state` event.
           #
           # @param node [Node] as the store read it
+          # @param plan [IssueRef] the plan it belongs to: its parent when the reach holds it, else itself
           # @param derived [Derivation::Derived] its state and reason
           # @param run [Run, nil] its latest run, when one is recorded
           # @param external [Boolean] whether it lies outside the subtree built
           # @return [Row]
-          sig { params(node: Node, derived: Derivation::Derived, run: T.nilable(Run), external: T::Boolean).returns(Row) }
-          def of(node:, derived:, run:, external:)
+          sig { params(node: Node, plan: IssueRef, derived: Derivation::Derived, run: T.nilable(Run), external: T::Boolean).returns(Row) }
+          def of(node:, plan:, derived:, run:, external:)
             new(
               ref: node.ref,
-              plan: node.parent || node.ref,
+              plan: plan,
               title: node.title,
               state: derived.state,
               reason: derived.reason,
@@ -75,7 +82,6 @@ module Dev
               # A merged PR is the node's `done`: no row of its own.
               pull_request: derived.state == State::Built ? node.pull_request : nil,
               run: run&.url,
-              sub_plan: node.sub_plan?,
               external: external,
               nodes: node.sub_issue_count,
             )
@@ -97,8 +103,8 @@ module Dev
               pr: event["pr"],
               pull_request: event["pull_request"].nil? ? nil : PullRequest.from_h(event.fetch("pull_request")),
               run: event["run"],
-              sub_plan: event["sub_plan"] == true,
               external: event["external"] == true,
+              # The event's `sub_plan` is this count's sign: one fact, read once.
               nodes: Integer(event["nodes"] || 0),
             )
           end
@@ -118,6 +124,26 @@ module Dev
         def page
           ref.url
         end
+
+        # Whether the issue is a plan of its own — has sub-issues —
+        # `Node#plan?` as the row carries it: true of a plan's root as of
+        # a sub-plan, what folds on the board and counts through its rows.
+        #
+        # @return [Boolean]
+        sig { returns(T::Boolean) }
+        def plan?
+          nodes.positive?
+        end
+
+        # Whether the row is the top of a tree: a plan the board follows,
+        # named as its own plan — the ref's plan, or one the blockers led
+        # into — never a node under a row.
+        #
+        # @return [Boolean]
+        sig { returns(T::Boolean) }
+        def top?
+          plan == ref
+        end
       end
 
       # The states a lull's footer counts (dev#1232), in the order it
@@ -131,10 +157,13 @@ module Dev
       class << self
         extend T::Sig
 
-        # The model derived over a reach: a row per member of the build,
-        # in the reach's order, each node's state from the derivation
-        # over the reach and the runs (plans#104, *every surface derives
-        # the same answer*).
+        # The model derived over a reach: a row per member of the build
+        # and per plan a member belongs to — the top of its tree — in the
+        # reach's order, each node's state from the derivation over the
+        # reach and the runs (plans#104, *every surface derives the same
+        # answer*). The derivation already reads a node's hold from its
+        # plan root's label, so the root's row needs no shape of its own
+        # (plans#135).
         #
         # @param reach [Reach] the graph as the store now reads it
         # @param runs [Hash{IssueRef => Run}] each node's latest run
@@ -143,8 +172,15 @@ module Dev
         sig { params(reach: Reach, runs: T::Hash[IssueRef, Run], upstream: T::Boolean).returns(BoardModel) }
         def derive(reach:, runs:, upstream:)
           derived = Derivation.new(reach: reach, runs: runs).call
-          rows = reach.members(upstream: upstream).map do |ref|
-            Row.of(node: reach.node(ref), derived: derived.fetch(ref), run: runs[ref], external: reach.external?(ref))
+          members = reach.members(upstream: upstream)
+          tops = members.filter_map { |ref| reach.node(ref).parent }.uniq.select { |plan| reach.include?(plan) } - members
+          rows = reach.nodes.keys.select { |ref| members.include?(ref) || tops.include?(ref) }.map do |ref|
+            node = reach.node(ref)
+            parent = node.parent
+            Row.of(
+              node: node, plan: parent && reach.include?(parent) ? parent : ref, derived: derived.fetch(ref), run: runs[ref],
+              external: reach.external?(ref),
+            )
           end
           new(rows: rows)
         end
@@ -169,17 +205,18 @@ module Dev
         @rows[ref]
       end
 
-      # @return [Array<Row>] the rows whose plan is no row: the top of the tree
+      # @return [Array<Row>] the rows at the top of a tree: each plan the
+      #   board follows, and any row whose plan is no row
       sig { returns(T::Array[Row]) }
       def roots
-        rows.reject { |row| @rows.key?(row.plan) }
+        rows.select { |row| row.top? || !@rows.key?(row.plan) }
       end
 
       # @param ref [IssueRef] a row's ref
-      # @return [Array<Row>] the rows whose plan it is, in order
+      # @return [Array<Row>] the rows whose plan it is, in order — itself never one
       sig { params(ref: IssueRef).returns(T::Array[Row]) }
       def children(ref)
-        rows.select { |row| row.plan == ref }
+        rows.select { |row| row.plan == ref && !row.top? }
       end
 
       # How far a sub-plan is: the children that let a dependent proceed
@@ -203,26 +240,36 @@ module Dev
 
       # Whether the driver is at a lull (dev#1232): no pass under way and
       # nothing ready for the next one — what an attended driver idles at.
+      # Read through the rows a plan is counted by: a plan whose nodes
+      # are all stuck derives `ready` for a driver that would start it,
+      # and stands for nothing its nodes do not.
       #
       # @return [Boolean]
       sig { returns(T::Boolean) }
       def lull?
-        rows.none? { |row| row.state.in_flight? || row.state == State::Ready }
+        counted.none? { |row| row.state.in_flight? || row.state == State::Ready }
       end
 
       # What stands in the way at a lull: the nodes in each of
       # {LULL_STATES}, in that order, the states no node is in left out.
-      # A sub-plan with rows of its own is counted through them, not
-      # beside them; one without is one row.
       #
       # @return [Hash{State => Integer}]
       sig { returns(T::Hash[State, Integer]) }
       def lull
-        counted = rows.reject { |row| row.sub_plan && !children(row.ref).empty? }
         LULL_STATES.to_h { |state| [state, counted.count { |row| row.state == state }] }.reject { |_state, count| count.zero? }
       end
 
       private
+
+      # The rows a count goes over: a plan with rows of its own — the top
+      # of a tree, a sub-plan whose nodes are rows — is counted through
+      # them, never beside them; one without is one row.
+      #
+      # @return [Array<Row>]
+      sig { returns(T::Array[Row]) }
+      def counted
+        rows.reject { |row| row.plan? && !children(row.ref).empty? }
+      end
 
       # Whether a node lets a dependent proceed, the derivation's rule
       # read off what a row carries (dev#1180): finished, or built on a

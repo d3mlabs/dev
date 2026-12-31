@@ -26,7 +26,7 @@ module Dev
         end
       end
 
-      # A row's fold mark: a sub-plan's, expanded or collapsed; a leaf's none.
+      # A row's fold mark: a plan's — a root's or a sub-plan's — expanded or collapsed; a leaf's none.
       class Fold < T::Enum
         enums do
           Leaf = new("leaf")

@@ -3889,9 +3889,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
     record.driver_log_path.read.start_with?("driver #{record.driver.pid}: building #{REPO}#1\n")
     screen.opened == 1
     !screen.open?
-    screen.frames.fetch(0).fetch(0) == "demo#1 · running · #{record.id} · 3 findings (0 failures)"
-    # The focused row is demo#10, its pass in flight: `h`, not `r` (dev#1226).
-    screen.last_frame.fetch(-1) == "↑↓ move · ⏎ details · ← → fold · h hold · p pause · o open link · q detach"
+    screen.frames.fetch(0).fetch(0) == "running · #{record.id} · 3 findings (0 failures)"
+    # The focused row is the plan's root (dev#1282), nothing holding it: `h`, not `r` (dev#1226).
+    screen.last_frame.fetch(-1) == "↑↓ move · ⏎ fold · ← → fold · h hold · p pause · o open link · q detach"
     screen.last_frame.any? { |line| line.include?("demo#10  Base") }
     notes(ui) == [DETACHED_LINE]
 
@@ -3924,7 +3924,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     _ * driver.exited? >> false
     record.status == Dev::Plan::BuildRecord::Status::Running
     screen.opened == 1
-    screen.frames.fetch(0).fetch(0) == "demo#1 · running · #{DRIVER_ID} · 3 findings (0 failures)"
+    screen.frames.fetch(0).fetch(0) == "running · #{DRIVER_ID} · 3 findings (0 failures)"
     notes(ui) == [DETACHED_LINE]
 
     Cleanup
@@ -3999,7 +3999,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     record.status == Dev::Plan::BuildRecord::Status::Finished
     screen.opened == 1
     !screen.open?
-    screen.last_frame.fetch(0) == "demo#1 · finished · #{DRIVER_ID} · 3 findings (0 failures)"
+    screen.last_frame.fetch(0) == "finished · #{DRIVER_ID} · 3 findings (0 failures)"
     screen.last_frame.fetch(-2) == "tally — failed: demo#10"
     notes(ui) == ["tally — failed: demo#10"]
 
@@ -4361,9 +4361,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
     end
 
     Then
-    by_ref.fetch(0) == "demo#1 · finished · 20261223T110000Z-0002"
+    by_ref.fetch(0) == "finished · 20261223T110000Z-0002"
     by_ref.fetch(-2) == "tally — failed: demo#10"
-    by_id.fetch(0) == "demo#1 · finished · 20261223T090000Z-0001"
+    by_id.fetch(0) == "finished · 20261223T090000Z-0001"
     by_id.fetch(-2) == "tally — built: demo#10"
     screen.opened == 2
     !screen.open?
@@ -4406,7 +4406,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     record.tally.fetch("stopped") == ["#{REPO}#10"]
     screen.opened == 1
     !screen.open?
-    screen.frames.fetch(0).fetch(0) == "demo#1 · running · #{DRIVER_ID} · 3 findings (0 failures)"
+    screen.frames.fetch(0).fetch(0) == "running · #{DRIVER_ID} · 3 findings (0 failures)"
     # The footer from q to the tally: what the key did, until the board is given back.
     screen.last_frame.fetch(-2) == "stopping the driver — nothing in flight; its tally follows"
     notes(ui) == ["tally — stopped: demo#10"]
@@ -4532,7 +4532,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     0 * drivers.spawn
     build_records(dir).all.map(&:id) == [running.id]
     screen.opened == 1
-    screen.frames.fetch(0).fetch(0) == "demo#1 · running · #{running.id} · 3 findings (0 failures)"
+    screen.frames.fetch(0).fetch(0) == "running · #{running.id} · 3 findings (0 failures)"
     running.status == Dev::Plan::BuildRecord::Status::Running
     notes(ui) == [DETACHED_LINE]
 

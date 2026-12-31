@@ -43,7 +43,7 @@ class Dev::Plan::GraphReaderTest < Minitest::Test
     reach.checked == refs("plans#106")
     reach.subtree.to_a.sort_by(&:to_s) == refs("ai-flow#231", "ai-flow#252", "ai-flow#253", "plans#104", "plans#105", "plans#106", "plans#95").sort_by(&:to_s)
     reach.plans.keys.sort_by(&:to_s) == refs("plans#105", "plans#106", "plans#95").sort_by(&:to_s)
-    !reach.node(ref("plans#104")).sub_plan?
+    !reach.node(ref("plans#104")).plan?
     reach.unreadable == {}
   end
 

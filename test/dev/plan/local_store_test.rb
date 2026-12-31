@@ -188,7 +188,7 @@ class Dev::Plan::LocalStoreTest < Minitest::Test
     leaf.ref == ref("dev#3")
     leaf.parent == ref("plans#9")
     leaf.manual?
-    !leaf.sub_plan?
+    !leaf.plan?
     store.fetch(ref("dev#3")).leaf?
 
     Cleanup

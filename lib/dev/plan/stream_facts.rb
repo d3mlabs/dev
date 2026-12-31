@@ -159,9 +159,9 @@ module Dev
         findings.select { |finding| finding.ref == ref }
       end
 
-      # The findings no row of the model carries — a plan's root, which
-      # is no row of its own build, and one about the graph: drawn under
-      # the title.
+      # The findings no row of the model carries — one about the graph,
+      # or about a node the model has no row for (a plan's root, under a
+      # driver that predates the pulled files): drawn under the title.
       #
       # @param model [BoardModel] whose rows place the findings
       # @return [Array<Finding>]

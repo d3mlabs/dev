@@ -61,7 +61,7 @@ module Dev
         ref_column = node.ref.relative_to(from).ljust(ref_width)
         line = +"#{@state_column.cell(row.state)} #{ref_column}  #{node.title}"
         line << " (#{T.must(node.parent).relative_to(from)})" if row.external && node.parent
-        line << " — sub-plan of #{node.sub_issue_count}" if node.sub_plan?
+        line << " — sub-plan of #{node.sub_issue_count}" if node.plan?
         link = node.pull_request&.url || row.run&.url
         line << " — #{link}" if link
         # The title column: the state column, a space, the ref column, two

@@ -83,7 +83,8 @@ module Dev
       # failure (dev#1234).
       REMOVED_WORKTREE = T.let("#{NONE} — removed by the pass".freeze, String)
 
-      # @param ref [IssueRef] the driver's ref: what the title names, and what every ref is shortened against
+      # @param ref [IssueRef] the driver's ref: what every ref is shortened against — its own row
+      #   names it on the board (plans#135, *the plan's root is a row*), so the title does not
       # @param id [String] the driver's dispatch id, the title's last part
       # @param state_column [StateColumn] the state cell, `graph`'s — a details fact's word for a state
       sig { params(ref: IssueRef, id: String, state_column: StateColumn).void }
@@ -115,7 +116,7 @@ module Dev
         current = board.current(model)
         Frame.new(
           screen: Frame::Screen::Board,
-          title: titled(stream, [@ref.relative_to(@from), status.serialize, @id].join(SEPARATOR)),
+          title: titled(stream, [status.serialize, @id].join(SEPARATOR)),
           footer: notice || footer(model, stream, status, paused),
           keys: board_keys(current, status, paused),
           width: width, height: height,
@@ -230,14 +231,14 @@ module Dev
       # @param model [BoardModel]
       # @param row [BoardModel::Row]
       # @return [String] the title, then the plan of an external node the board has no row for,
-      #   a sub-plan's progress, and the link: the run of a node with a PR row, else its PR or its run
+      #   a plan's progress, and the link: the run of a node with a PR row, else its PR or its run
       sig { params(model: BoardModel, row: BoardModel::Row).returns(String) }
       def caption(model, row)
         link = row.pull_request ? row.run : (row.pr || row.run)
         [
           row.title,
           (" (#{row.plan.relative_to(@from)})" if row.external && model.row(row.plan).nil?),
-          (" — #{progress(model, row)}" if row.sub_plan),
+          (" — #{progress(model, row)}" if row.plan?),
           (" — #{link}" if link),
         ].join
       end
@@ -245,16 +246,16 @@ module Dev
       # @param model [BoardModel]
       # @param board [Board]
       # @param row [BoardModel::Row]
-      # @return [Frame::Fold] a sub-plan expanded with children shown, collapsed otherwise; a leaf's none
+      # @return [Frame::Fold] a plan open with children shown, collapsed otherwise; a leaf's none
       sig { params(model: BoardModel, board: Board, row: BoardModel::Row).returns(Frame::Fold) }
       def fold(model, board, row)
-        return Frame::Fold::Leaf unless row.sub_plan
+        return Frame::Fold::Leaf unless row.plan?
 
-        board.expanded.include?(row.ref) && !model.children(row.ref).empty? ? Frame::Fold::Expanded : Frame::Fold::Collapsed
+        board.open?(row) && !model.children(row.ref).empty? ? Frame::Fold::Expanded : Frame::Fold::Collapsed
       end
 
       # @param model [BoardModel]
-      # @param row [BoardModel::Row] a sub-plan's
+      # @param row [BoardModel::Row] a plan's
       # @return [String] `N of M`
       sig { params(model: BoardModel, row: BoardModel::Row).returns(String) }
       def progress(model, row)
@@ -269,8 +270,8 @@ module Dev
         "#{finding.glyph} #{finding.message}"
       end
 
-      # The findings no row carries, under the title: the plan's own and
-      # the graph's, each naming its ref when it has one.
+      # The findings no row carries, under the title: the graph's, and a
+      # node's the model has no row for, each naming its ref when it has one.
       #
       # @param model [BoardModel]
       # @param stream [StreamFacts]
@@ -360,7 +361,7 @@ module Dev
       sig { params(entry: T.nilable(Board::Entry)).returns(String) }
       def enter_key(entry)
         return ENTER_OPEN if entry&.pull_request?
-        return ENTER_FOLD if entry&.row&.sub_plan
+        return ENTER_FOLD if entry&.row&.plan?
 
         ENTER_DETAILS
       end

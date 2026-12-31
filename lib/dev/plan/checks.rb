@@ -187,7 +187,7 @@ module Dev
           notice(node.ref, "waits on #{blocker}, which no Consumes entry names — write the entry or drop the edge")
         end
         notice(node.ref, "was closed as completed with no PR — a human did it") if node.closure == Closure::Completed && node.pull_request.nil?
-        notice_split_candidate(node) unless node.sub_plan?
+        notice_split_candidate(node) unless node.plan?
       end
 
       # The edges a node's Consumes entries do not account for — the
