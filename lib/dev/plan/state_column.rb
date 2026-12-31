@@ -16,16 +16,18 @@ module Dev
     # spaces after one the font draws over the cell after it.
     #
     # The PR row under a built node (dev#1180) opens with the same column
-    # over the PR's standing — `✋ mergeable`, `❌ red`, `⏳ pending` — so
-    # its ref lines up under the node's.
+    # over the PR's standing — `🧩 patch`, `⏳ pending`, `💥 conflicting`,
+    # `❌ red`, `✋ mergeable` — so its ref lines up under the node's.
     class StateColumn
       extend T::Sig
 
       sig { void }
       def initialize
-        # The widest cell over the whole enum, so the column never has to
-        # be retuned when a state's word or glyph changes.
-        @width = T.let(State.values.map { |state| DisplayWidth.cells(text(state.glyph, state.serialize)) }.max || 0, Integer)
+        # The widest cell over both enums, so the column never has to be
+        # retuned when a state's or a standing's word or glyph changes.
+        cells = State.values.map { |state| text(state.glyph, state.serialize) } +
+          PullRequest::Standing.values.map { |standing| text(standing.glyph, standing.serialize) }
+        @width = T.let(cells.map { |cell| DisplayWidth.cells(cell) }.max || 0, Integer)
       end
 
       # @return [Integer] the column's width, in terminal cells

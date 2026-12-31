@@ -145,9 +145,9 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
   end
 
   # dev#1180's table: ⏳ while checks run or GitHub has yet to compute
-  # mergeability, ❌ conflicting or a check failed, ✋ mergeable and green;
-  # a merged PR is the node's `done` and has no row. The board prints the
-  # glyph and standing the stream carries.
+  # mergeability, 💥 conflicting (plans#128), ❌ a check failed, ✋
+  # mergeable and green; a merged PR is the node's `done` and has no row.
+  # The board prints the glyph and standing the stream carries.
   test "a built node's PR row reads #{glyph} #{standing} — #{label}" do
     Given
     stream = [
@@ -165,12 +165,13 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     ]
 
     Where
-    label                  | mergeable     | checks    | standing    | glyph
-    "checks running"       | "mergeable"   | "pending" | "pending"   | "⏳"
-    "mergeability unknown" | "unknown"     | "success" | "pending"   | "⏳"
-    "conflicting"          | "conflicting" | "success" | "red"       | "❌"
-    "a check failed"       | "mergeable"   | "failure" | "red"       | "❌"
-    "mergeable and green"  | "mergeable"   | "success" | "mergeable" | "✋"
+    label                  | mergeable     | checks    | standing      | glyph
+    "checks running"       | "mergeable"   | "pending" | "pending"     | "⏳"
+    "mergeability unknown" | "unknown"     | "success" | "pending"     | "⏳"
+    "conflicting"          | "conflicting" | "success" | "conflicting" | "💥"
+    "conflicting and red"  | "conflicting" | "failure" | "conflicting" | "💥"
+    "a check failed"       | "mergeable"   | "failure" | "red"         | "❌"
+    "mergeable and green"  | "mergeable"   | "success" | "mergeable"   | "✋"
   end
 
   test "a built node whose PR carries `workflows-patch` reads 🧩 patch with the notice, as the stream's caption carries it (dev#1181)" do

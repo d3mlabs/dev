@@ -10,6 +10,7 @@ require "dev/plan"
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::StateColumnTest < Minitest::Test
   State = Dev::Plan::State
+  Standing = Dev::Plan::PullRequest::Standing
 
   test "every state's cell is the column's width — the widest cell over the enum — and opens with glyph, gap, word" do
     Given
@@ -22,6 +23,22 @@ class Dev::Plan::StateColumnTest < Minitest::Test
     cells.all? { |state, cell| cell.start_with?("#{state.glyph}#{Dev::Plan::DisplayWidth.gap(state.glyph)}#{state.serialize}") }
     cells.fetch(State::Placeholder) == "⚠️ placeholder"
     cells.fetch(State::Ready) == "🟢 ready      "
+  end
+
+  # dev#1180's PR row shares the column; plans#128's `💥 conflicting` is as
+  # wide as `⚠️ placeholder`, the widest state, and the column is measured
+  # over both enums so no standing can outgrow it.
+  test "every standing's cell is the column's width and opens with glyph, gap, word" do
+    Given
+    column = Dev::Plan::StateColumn.new
+    cells = Standing.values.to_h { |standing| [standing, column.standing_cell(standing)] }
+
+    Expect
+    column.width == 14
+    cells.values.all? { |cell| Dev::Plan::DisplayWidth.cells(cell) == column.width }
+    cells.all? { |standing, cell| cell.start_with?("#{standing.glyph}#{Dev::Plan::DisplayWidth.gap(standing.glyph)}#{standing.serialize}") }
+    cells.fetch(Standing::Conflicting) == "💥 conflicting"
+    cells.fetch(Standing::Red) == "❌ red        "
   end
 
   # ⏸️ advances the terminal one cell and is drawn over two: a single space

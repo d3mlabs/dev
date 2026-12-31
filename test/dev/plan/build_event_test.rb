@@ -101,11 +101,11 @@ class Dev::Plan::BuildEventTest < Minitest::Test
 
   # dev#1180: a built node's PR is a row of its own under the node's line,
   # set in by one level and opening with the PR's standing — ⏳ while
-  # checks run or GitHub has yet to say whether it merges, ❌ conflicting
-  # or a check failed, ✋ mergeable and green — then the PR's ref, title
-  # and page; the `state` event carries the PR as an object with the two
-  # facts, the standing and its glyph. A merged PR is the node's `done`:
-  # no row, no object.
+  # checks run or GitHub has yet to say whether it merges, 💥 conflicting
+  # (plans#128: ahead of the checks), ❌ a check failed, ✋ mergeable and
+  # green — then the PR's ref, title and page; the `state` event carries
+  # the PR as an object with the two facts, the standing and its glyph. A
+  # merged PR is the node's `done`: no row, no object.
   test "a built node's state event carries its PR — #{label} — as an object and a row under the node's line" do
     Given
     pull_request = PlanPullRequests.pull_request(
@@ -125,12 +125,13 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     JSON.parse(event.json).fetch("pr") == "https://github.com/d3mlabs/dev/pull/30"
 
     Where
-    label                     | mergeable                                         | checks                                  | standing    | glyph | pr_line
-    "mergeable and green"     | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Success | "mergeable" | "✋"   | "  ✋ mergeable   dev#30  Node: the PR — https://github.com/d3mlabs/dev/pull/30"
-    "checks running"          | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Pending | "pending"   | "⏳"   | "  ⏳ pending     dev#30  Node: the PR — https://github.com/d3mlabs/dev/pull/30"
-    "mergeability unknown"    | Dev::Plan::PullRequest::Mergeability::Unknown     | Dev::Plan::PullRequest::Checks::Success | "pending"   | "⏳"   | "  ⏳ pending     dev#30  Node: the PR — https://github.com/d3mlabs/dev/pull/30"
-    "conflicting"             | Dev::Plan::PullRequest::Mergeability::Conflicting | Dev::Plan::PullRequest::Checks::Success | "red"       | "❌"   | "  ❌ red         dev#30  Node: the PR — https://github.com/d3mlabs/dev/pull/30"
-    "a check failed"          | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Failure | "red"       | "❌"   | "  ❌ red         dev#30  Node: the PR — https://github.com/d3mlabs/dev/pull/30"
+    label                     | mergeable                                         | checks                                  | standing      | glyph | pr_line
+    "mergeable and green"     | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Success | "mergeable"   | "✋"   | "  ✋ mergeable   dev#30  Node: the PR — https://github.com/d3mlabs/dev/pull/30"
+    "checks running"          | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Pending | "pending"     | "⏳"   | "  ⏳ pending     dev#30  Node: the PR — https://github.com/d3mlabs/dev/pull/30"
+    "mergeability unknown"    | Dev::Plan::PullRequest::Mergeability::Unknown     | Dev::Plan::PullRequest::Checks::Success | "pending"     | "⏳"   | "  ⏳ pending     dev#30  Node: the PR — https://github.com/d3mlabs/dev/pull/30"
+    "conflicting"             | Dev::Plan::PullRequest::Mergeability::Conflicting | Dev::Plan::PullRequest::Checks::Success | "conflicting" | "💥"   | "  💥 conflicting dev#30  Node: the PR — https://github.com/d3mlabs/dev/pull/30"
+    "conflicting and red"     | Dev::Plan::PullRequest::Mergeability::Conflicting | Dev::Plan::PullRequest::Checks::Failure | "conflicting" | "💥"   | "  💥 conflicting dev#30  Node: the PR — https://github.com/d3mlabs/dev/pull/30"
+    "a check failed"          | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Failure | "red"         | "❌"   | "  ❌ red         dev#30  Node: the PR — https://github.com/d3mlabs/dev/pull/30"
   end
 
   test "a done node's merged PR is no row and no object: the node's line carries the PR's page as before" do
