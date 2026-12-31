@@ -67,6 +67,6 @@ class Dev::Cli::RemoteDispatchesTest < Minitest::Test
     dispatch.dispatch(Dev::Lifecycle::VerbInvocation.new(words: ["build", "x"])) { flunk("the env was resolved") }
 
     Then "it refuses before any gh or git runs"
-    raises Dev::Lifecycle::LifecycleWorkflow::WorkflowMissingError
+    raises Dev::Lifecycle::ShippedWorkflow::WorkflowMissingError
   end
 end

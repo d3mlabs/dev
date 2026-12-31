@@ -1436,9 +1436,13 @@ A verb that leaves the machine:
 **On a runner**, dev dispatches its generic workflow on the snapshot
 branch. The project copies the stub verbatim from
 `share/workflows/dev-lifecycle.yml` to `.github/workflows/dev-lifecycle.yml`
-and commits it; a dispatch that finds it missing, or not byte-for-byte
-the one this dev ships, refuses before anything is pushed and names the
-`cp`. The stub declares the inputs, grants the job `contents: write`,
+and commits it; a dispatch that finds it missing refuses before anything
+is pushed and names the `cp`, and one that finds a copy dev rendered
+under its marker first line (`# carried from dev <version> — …`,
+[agents.md — The plan workflow stub](agents.md#the-plan-workflow-stub))
+at another dev version refuses naming both versions; a copy without the
+marker is the repo's own and dispatched as it is. The stub declares the
+inputs, grants the job `contents: write`,
 and calls the body — `d3mlabs/dev/.github/workflows/dev-lifecycle.yml@v0`,
 `v0` being dev's own series tag, moved by `dev deploy gh` from each dev
 release — so the job a project runs is the one the release on its box

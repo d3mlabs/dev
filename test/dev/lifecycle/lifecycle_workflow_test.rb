@@ -39,38 +39,43 @@ class Dev::Lifecycle::LifecycleWorkflowTest < Minitest::Test
     workflow.assert_installed!
 
     Then
-    error = raises(Dev::Lifecycle::LifecycleWorkflow::WorkflowMissingError)
+    error = raises(Dev::Lifecycle::ShippedWorkflow::WorkflowMissingError)
     error.message == "#{@root} has no .github/workflows/dev-lifecycle.yml: the remote dispatch runs dev's generic workflow from the " \
       "project's checkout — copy it in and commit it (mkdir -p .github/workflows && cp #{workflow.source} " \
       ".github/workflows/dev-lifecycle.yml)"
   end
 
-  test "a project whose copy is not this dev's is refused with the re-copy named: an older stub, or a hand-edited one" do
-    Given
+  test "a project whose copy carries dev's marker at another dev's version is refused naming both versions and the marker's refresh" do
+    Given "a copy an older dev rendered under the marker"
     workflow = Dev::Lifecycle::LifecycleWorkflow.new(root: @root)
     workflow.path.dirname.mkpath
-    workflow.path.write(workflow.source.read.sub("@v0", "@main"))
+    workflow.path.write("# carried from dev 0.0.1 — do not hand-edit; run `dev up` to refresh\n#{workflow.source.read}")
 
     When
     workflow.assert_installed!
 
     Then
-    error = raises(Dev::Lifecycle::LifecycleWorkflow::WorkflowStaleError)
-    error.message == "#{@root}'s .github/workflows/dev-lifecycle.yml is not the one this dev ships — re-copy it and commit it " \
-      "(mkdir -p .github/workflows && cp #{workflow.source} .github/workflows/dev-lifecycle.yml)"
+    error = raises(Dev::Lifecycle::ShippedWorkflow::WorkflowStaleError)
+    error.message == "#{@root}'s .github/workflows/dev-lifecycle.yml was rendered from dev 0.0.1 and this dev is " \
+      "#{Dev::Version.current} — run `dev up` and commit the update, or drop the marker to own the copy"
   end
 
-  test "a project carrying the copy is ready" do
-    Given "the copy the refusal names"
+  test "a project carrying the copy is ready: #{what}" do
+    Given
     workflow = Dev::Lifecycle::LifecycleWorkflow.new(root: @root)
     workflow.path.dirname.mkpath
-    FileUtils.cp(workflow.source, workflow.path)
+    workflow.path.write(content.call(workflow))
 
     When
     workflow.assert_installed!
 
     Then "nothing raised"
     workflow.path.file?
+
+    Where
+    what                                              | content
+    "the cp the refusal names"                        | ->(w) { w.source.read }
+    "a copy without the marker, edited: the repo's"   | ->(w) { w.source.read.sub("@v0", "@main") }
   end
 
   test "the inputs are the invocation as one verbs entry, the label, and fetch as the word the workflow's boolean input reads: #{what}" do

@@ -5,10 +5,10 @@ require "pathname"
 require "dev/github_remote"
 require "dev/lifecycle/builder"
 require "dev/lifecycle/builder_spec"
+require "dev/lifecycle/carried_workflow"
 require "dev/lifecycle/git"
 require "dev/lifecycle/project_version"
 require "dev/lifecycle/target"
-require "dev/plan/mirror"
 require_relative "deploy_workflow"
 require_relative "plan"
 require_relative "planner"
@@ -88,11 +88,11 @@ module Dev
       end
 
       # The fleet workflow the deploy dispatches (DeployWorkflow) must be
-      # in the fleet repo, current: a missing or stale mirror is not the
-      # build's to refuse — the plan is whole without it — but the deploy
-      # of this very plan lands nowhere, or on a body that has moved, so
-      # the build says so and names `dev fleet init`. A repo-owned copy is
-      # the repo's: nothing to warn of.
+      # in the fleet repo, current: a missing copy, or a marked one behind
+      # this dev's render, is not the build's to refuse — the plan is whole
+      # without it — but the deploy of this very plan lands nowhere, or on
+      # a body that has moved, so the build says so and names `dev fleet
+      # init`. An unmarked copy is the repo's: nothing to warn of.
       #
       # @param target [Lifecycle::Target] unused: the workflow is the fleet's, one per checkout
       # @return [Array<String>] the one warning, or none
@@ -100,17 +100,21 @@ module Dev
       def advisories(target)
         _ = target
         workflow = DeployWorkflow.new(root: @project_root)
-        state = workflow.mirror.state
-        case state
-        when Dev::Plan::Mirror::State::Missing
+        copy = workflow.carried.state
+        case copy
+        when Lifecycle::CarriedWorkflow::State::Missing
           ["#{workflow.path} is not in the checkout — `dev deploy runners` dispatches it on every host; run `dev fleet init` and commit it"]
-        when Dev::Plan::Mirror::State::Stale
-          ["#{workflow.path} is behind the workflow this dev ships — run `dev fleet init` and commit the update"]
-        when Dev::Plan::Mirror::State::Current, Dev::Plan::Mirror::State::RepoOwned
+        when Lifecycle::CarriedWorkflow::State::Marked
+          if copy.current?
+            []
+          else
+            ["#{workflow.path} is behind the workflow this dev ships — run `dev fleet init` and commit the update"]
+          end
+        when Lifecycle::CarriedWorkflow::State::Unmarked
           []
         else
-          # simplecov:disable — the enum has no other member; T.absurd keeps the static proof.
-          T.absurd(state)
+          # simplecov:disable — the module is sealed with no other member; T.absurd keeps the static proof.
+          T.absurd(copy)
           # simplecov:enable
         end
       end

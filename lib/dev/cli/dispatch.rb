@@ -180,8 +180,8 @@ module Dev
         end
 
         # @raise [Transport::ActionsRunner::DispatchFromJobError],
-        #   [Lifecycle::LifecycleWorkflow::WorkflowMissingError],
-        #   [Lifecycle::LifecycleWorkflow::WorkflowStaleError],
+        #   [Lifecycle::ShippedWorkflow::WorkflowMissingError],
+        #   [Lifecycle::ShippedWorkflow::WorkflowStaleError],
         #   [ProjectContainer::EngineUnavailableError] and the transport's
         #   other refusals, before anything leaves the machine
         # @raise [Lifecycle::WorkflowTriggers::UnfilteredPushTriggerError] and

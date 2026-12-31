@@ -11,17 +11,11 @@ module Dev
     # (`share/workflows/dev-lifecycle.yml`, the stub whose job calls the
     # body at dev's series tag): the file name a project carries it under
     # and its three inputs, spelled once here. dev does not write the file
-    # into the project; a dispatch that finds it missing, or not the one
-    # this dev ships, refuses with the copy named.
+    # into the project; a dispatch that finds it missing, or carrying dev's
+    # marker at another version, refuses with the copy named
+    # (ShippedWorkflow).
     class LifecycleWorkflow
       extend T::Sig
-
-      # The project carries no copy of the workflow.
-      class WorkflowMissingError < RuntimeError; end
-
-      # The project's copy is not the one this dev ships: an older stub, or
-      # a hand-edited one.
-      class WorkflowStaleError < RuntimeError; end
 
       FILE_NAME = "dev-lifecycle.yml"
 
@@ -49,23 +43,14 @@ module Dev
       end
 
       # Refuse before anything leaves the machine when the project carries
-      # no copy to dispatch, or a copy that is not this dev's.
+      # no copy to dispatch, or a marked copy that is not this dev's render.
       #
       # @return [void]
-      # @raise [WorkflowMissingError]
-      # @raise [WorkflowStaleError]
+      # @raise [ShippedWorkflow::WorkflowMissingError]
+      # @raise [ShippedWorkflow::WorkflowStaleError]
       sig { void }
       def assert_installed!
-        unless @shipped.installed?
-          raise WorkflowMissingError,
-            "#{@root} has no #{@shipped.project_path}: the remote dispatch runs dev's generic workflow from the project's checkout — " \
-              "copy it in and commit it (#{@shipped.copy_instruction})"
-        end
-        return if @shipped.current?
-
-        raise WorkflowStaleError,
-          "#{@root}'s #{@shipped.project_path} is not the one this dev ships — " \
-            "re-copy it and commit it (#{@shipped.copy_instruction})"
+        @shipped.assert_current!(purpose: "the remote dispatch runs dev's generic workflow from the project's checkout")
       end
 
       # The dispatch's inputs for one invocation on one runner label.

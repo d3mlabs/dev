@@ -124,7 +124,7 @@ class Dev::Cli::DispatchTest < Minitest::Test
     remote.dispatch(Dev::Lifecycle::VerbInvocation.new(words: ["build", "x"])) { nil }
 
     Then
-    error = raises(Dev::Lifecycle::LifecycleWorkflow::WorkflowMissingError)
+    error = raises(Dev::Lifecycle::ShippedWorkflow::WorkflowMissingError)
     error.message.include?("#{root} has no .github/workflows/dev-lifecycle.yml")
     error.message.include?("cp #{Dev::Lifecycle::LifecycleWorkflow.new(root:).source} .github/workflows/dev-lifecycle.yml")
     gh.calls.empty?

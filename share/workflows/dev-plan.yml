@@ -1,10 +1,10 @@
-# mirrored from dev share/workflows/dev-plan.yml — do not hand-edit; run `dev plan init` to update
 #
 # The plan workflow stub dev ships (plans#104; dev#1076): the job a `dev
 # plan build` driver dispatches on this repo, once per leaf of a plan that
 # lands here, at any depth — one driver drives the whole tree, and a
-# sub-plan is derived, never started (plans#139). `dev plan init` writes
-# this file; a copy carrying the marker above is dev's to update, one
+# sub-plan is derived, never started (plans#139). `dev plan init` renders
+# this file under the marker line above, which names the dev version it
+# was rendered from; a copy carrying the marker is dev's to update, one
 # without it is the repo's. The
 # job is dev's generic plan workflow, by reference: `@v0` is dev's gh
 # channel's series head — the `^0` constraint in the one syntax Actions

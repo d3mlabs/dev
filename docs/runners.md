@@ -1602,12 +1602,15 @@ finishes before the next begins), downloads `fleet-<generation>.zip`
 from the fleet repo's release with the job's own token (`contents:
 read`, the one permission), and runs `dev runner <verb>` on it as the
 operator the slot runs as; the host's frame lands in the job summary.
-The stub carries a `# mirrored from dev` marker: `dev fleet init`
-rewrites a copy behind the one this dev ships and leaves a copy
-without the marker alone, and `dev build fleet` warns of a missing or
-stale copy (`⚠️ .github/workflows/dev-fleet.yml is behind the workflow
-this dev ships — run `dev fleet init` and commit the update`). Steps
-change in the body; nothing of a fleet's own is an edit to the stub.
+The stub's first line is dev's marker (`# carried from dev <version> —
+do not hand-edit; run `dev fleet init` to refresh`, the one grammar
+every carried workflow opens with — [agents.md — The plan workflow
+stub](agents.md#the-plan-workflow-stub)): `dev fleet init` rewrites a
+marked copy that is not this dev's render and leaves a copy without the
+marker alone, and `dev build fleet` warns of a missing or stale copy
+(`⚠️ .github/workflows/dev-fleet.yml is behind the workflow this dev
+ships — run `dev fleet init` and commit the update`). Steps change in
+the body; nothing of a fleet's own is an edit to the stub.
 
 **`dev deploy status`** prints, beside the channel's headline, one line
 per host the last deploy named — a pending run re-read at the fleet

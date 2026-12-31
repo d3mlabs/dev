@@ -2018,10 +2018,10 @@ class Dev::Plan::AccessorTest < Minitest::Test
     When "running init"
     accessor.init
 
-    Then "the stub is written verbatim from dev's shipped copy, no issue template appears; " \
+    Then "the stub is dev's template under the marker at the running version, no issue template appears; " \
          "one frame names the file, the result says commit"
     workflow = Dev::Plan::DispatchWorkflow.new(root: root)
-    workflow.path.read == workflow.source.read
+    workflow.path.read == "# carried from dev #{Dev::Version.current} — do not hand-edit; run `dev plan init` to refresh\n#{workflow.source.read}"
     !(root / ".github" / "ISSUE_TEMPLATE").exist?
     ui.rows == [
       [:frame, "Plan workflow stub (#{workflow.path})", 0],
@@ -2052,26 +2052,31 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "init updates a stale marker-carrying stub" do
+  test "init updates a stale marker-carrying stub: #{what}" do
     Given "a stub from an older dev"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     accessor, root, _issues = build_env(dir, ui: ui)
     workflow = Dev::Plan::DispatchWorkflow.new(root: root)
     FileUtils.mkdir_p(workflow.path.dirname)
-    workflow.path.write(workflow.source.read.sub("@v0", "@v1"))
+    workflow.path.write("#{first_line}\n#{workflow.source.read.sub("@v0", "@v1")}")
 
     When "running init"
     accessor.init
 
     Then "it is overwritten and the result points at git diff for review"
-    workflow.path.read == workflow.source.read
+    workflow.path.read == workflow.carried.render(refresh: Dev::Plan::DispatchWorkflow::REFRESH)
     ui.rows.select { |kind, _text, _depth| kind == :note } == [
       [:note, "{{v}} updated #{workflow.path} — review with `git diff`, then commit.", 1],
     ]
 
     Cleanup
     FileUtils.rm_rf(dir)
+
+    Where
+    what                                     | first_line
+    "an older dev's render"                  | "# carried from dev 0.0.1 — do not hand-edit; run `dev plan init` to refresh"
+    "a copy under the old, unversioned line" | "# mirrored from dev share/workflows/dev-plan.yml — do not hand-edit; run `dev plan init` to update"
   end
 
   test "init leaves a repo-owned workflow (no marker) untouched" do
@@ -2090,7 +2095,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Then "the file is untouched and reported as repo-owned — a fact, not a failure, so no glyph"
     workflow.path.read == owned_workflow
     ui.rows.select { |kind, _text, _depth| kind == :note } == [
-      [:note, "#{workflow.path} is repo-owned (no dev marker) — left untouched.", 1],
+      [:note, "#{workflow.path} is repo-owned (no marker) — left untouched.", 1],
     ]
 
     Cleanup
