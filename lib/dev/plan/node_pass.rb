@@ -20,6 +20,7 @@ require_relative "issue_ref"
 require_relative "provenance"
 require_relative "pull_request"
 require_relative "reach"
+require_relative "rebase"
 require_relative "state"
 require_relative "store"
 require_relative "workflows_patch"
@@ -59,11 +60,28 @@ module Dev
     # `workflows-patch` until `dev plan apply-workflows` pushes them with
     # an operator's credentials. A `--local` pass pushes as the operator
     # and commits everything.
+    #
+    # A rework pass (dev#1333, plans#128) is the same pass on the node's
+    # existing branch: the worktree added on the PR's head, rebased onto
+    # the PR's base first — a stopped rebase briefed to the agent as the
+    # unmerged paths and the rules, then continued by the pass; markers
+    # left or a `--continue` git refuses fail it with the branch as it
+    # was — then `dev up`, the fix loop, and a push to the same branch
+    # under the same PR; no new PR, no new branch. Its built comment says
+    # what the rebase came to. Refused for a node without an open PR, and
+    # under a job: the dispatched rework pass is plans#128's phase 2.
     class NodePass
       extend T::Sig
 
       # The node carries the `manual` label: a human step, never built.
       class ManualNodeError < RuntimeError; end
+
+      # A rework was asked of a node with no open PR: nothing to rework.
+      class NoPullRequestError < RuntimeError; end
+
+      # A rework was asked under a job: it runs on this machine alone
+      # (plans#128, *the hand's path lands first, on the local executor*).
+      class ReworkDispatchedError < RuntimeError; end
 
       # A label the pass writes — `workflows-patch` on the PR, `failed` on
       # the node — did not read back as written.
@@ -92,6 +110,7 @@ module Dev
       # The verb the project's `agent: models:` is read for.
       VERB = "build-node"
       COMMIT_SUBJECT = "dev plan build-node: %<title>s"
+      REWORK_COMMIT_SUBJECT = "dev plan build-node --rework: %<title>s"
       # What the result line says when the ⏳ comment could not be edited
       # and the terminal mark is a comment of its own.
       MARK_APPENDED = "the ⏳ comment could not be edited, so the mark is a new comment"
@@ -147,6 +166,7 @@ module Dev
       # @param job [NodeJob] the job's facts
       # @return [Result]
       # @raise [ManualNodeError, NotReadyError, NotANodeError] a preflight refusal, before any mark
+      # @raise [NoPullRequestError, ReworkDispatchedError] a rework's preflight refusal, before any mark
       # @raise [LabelError] the `failed` label did not read back as written — at the ⏳ step, marked ❌
       #   like any failure; at the ❌ step, raised in the failure's place with it as the cause
       # @raise [NoOutcomeError] the agent changed nothing and stated no completion — marked ❌ like any failure
@@ -155,12 +175,17 @@ module Dev
       def call(job)
         reach = @ui.spin("Reading #{job.plan}'s reach off GitHub") { @graph_reader.reach(job.plan) }
         node = node_of(reach, job)
-        refuse_unless_ready(reach, node)
+        pull_request = T.let(nil, T.nilable(PullRequest))
+        if job.rework
+          pull_request = refuse_unless_reworkable(job, reach, node)
+        else
+          refuse_unless_ready(reach, node)
+        end
         marks = NodeMarks.new(job: job, node: node)
-        comment = @ui.spin("Marking #{node.ref} as building") { @issues.comment(node.ref, marks.start_comment) }
+        comment = @ui.spin("Marking #{node.ref} as #{pull_request ? "reworking" : "building"}") { @issues.comment(node.ref, marks.start_comment) }
         begin
           clear_failed(node)
-          build(job, reach, node, marks, comment)
+          pull_request ? rework(job, reach, node, pull_request, marks, comment) : build(job, reach, node, marks, comment)
         rescue StandardError => e
           kept = kept_worktree(node)
           finish_mark(node, comment, marks.failed_comment(e.message, worktree: kept))
@@ -208,6 +233,28 @@ module Dev
         raise NotReadyError, "#{node.ref} is #{state.serialize}#{detail.empty? ? "" : " (#{detail})"} — nothing to build"
       end
 
+      # A rework's preflight: on this machine, of a built node — one with
+      # an open PR to rework.
+      #
+      # @return [PullRequest] the node's open PR
+      # @raise [ReworkDispatchedError] the pass runs in a job
+      # @raise [NoPullRequestError] the node has no open PR
+      sig { params(job: NodeJob, reach: Reach, node: Node).returns(PullRequest) }
+      def refuse_unless_reworkable(job, reach, node)
+        unless job.local?
+          raise ReworkDispatchedError, "a rework runs on this machine alone — `dev plan build-node #{job.plan} #{job.node} --rework --local`; " \
+            "the dispatched rework pass is plans#128's phase 2"
+        end
+
+        state = Derivation.new(reach: reach).of(node.ref).state
+        pull_request = node.pull_request
+        if state != State::Built || pull_request.nil? || pull_request.merged?
+          raise NoPullRequestError, "#{node.ref} is #{state.serialize} with no open PR — nothing to rework"
+        end
+
+        pull_request
+      end
+
       # The pass proper, in the node's worktree: stood, made runnable,
       # worked in, marked, removed.
       #
@@ -228,16 +275,114 @@ module Dev
         result
       end
 
-      # The ⏳ comment edited into the outcome's mark — ✅ Built with the
-      # PR (and the workflow patch the pass withheld, under its marker),
-      # or ✅ Closed as completed; when it could not be, the result line
-      # says the mark is a comment of its own.
+      # The rework pass proper (dev#1333), in a worktree on the PR's head:
+      # rebased onto the PR's base — the agent resolving a stop, the
+      # rebase continued — made runnable, worked in, pushed back, marked,
+      # removed.
       #
+      # @param pull_request [PullRequest] the node's open PR
+      # @param comment [Issues::Comment] the ⏳ comment, edited into the outcome
+      # @return [Result]
+      sig do
+        params(job: NodeJob, reach: Reach, node: Node, pull_request: PullRequest, marks: NodeMarks, comment: Issues::Comment).returns(Result)
+      end
+      def rework(job, reach, node, pull_request, marks, comment)
+        base = @ui.spin("Reading #{pull_request.url}'s base") { @pull_requests.fetch(pull_request.url).base }
+        worktree = stand_on_head(node)
+        worktree.ensure_clean!
+        rebase = @ui.step("Rebasing #{node.branch} onto #{base}") { worktree.rebase(onto: base) }
+        resolve_conflicts(job, reach, node, pull_request, worktree, rebase) if rebase.in_progress?
+        make_runnable(worktree)
+        brief = @ui.spin("Assembling #{node.ref}'s brief") do
+          @assembler.assemble(reach, node, bases: [], rework: rework_of(pull_request, node, rebase, stopped: false))
+        end
+        run = run_agent(job, node, brief, worktree)
+        rebased = NodeMarks::Rebased.new(base: base, conflicts: rebase.conflicts)
+        stamp = BuildStamp.new(node: node.ref, base: rebase.base_head, model: run.model, parent_synced_at: parent_synced_at(reach, node))
+        result = mark_outcome(node, marks, comment, push_rework(job, node, pull_request, worktree, run, rebased), rebased: rebased)
+        remove(worktree)
+        write_summary(job, marks, stamp, result)
+        @ui.note(result.line)
+        result
+      end
+
+      # @return [NodeWorktree] the pass's worktree, on the PR's head
+      sig { params(node: Node).returns(NodeWorktree) }
+      def stand_on_head(node)
+        default_branch = @ui.spin("Reading #{node.repo}'s default branch") { @issues.default_branch(node.repo) }
+        path = @checkout.worktree_path(node.ref.number)
+        @ui.note("replacing the worktree a previous pass left at #{path}.") if path.exist?
+        @ui.spin("Adding worktree #{path} on #{node.branch}") do
+          @checkout.prepare_rework(number: node.ref.number, branch: node.branch, default_branch: default_branch)
+        end
+      end
+
+      # A stopped rebase: the agent's turn over the unmerged paths, then
+      # the tree staged and the rebase continued. An agent that stops
+      # without completing leaves the branch as it was, not mid-rebase with
+      # the markers it never resolved; markers left, or a `--continue` git
+      # refuses, are the rebase's own refusals, aborted before they raise.
+      #
+      # @return [void]
+      # @raise [AgentStoppedError]
+      # @raise [Rebase::UnresolvedError, Rebase::ContinueFailedError]
+      sig { params(job: NodeJob, reach: Reach, node: Node, pull_request: PullRequest, worktree: NodeWorktree, rebase: Rebase).void }
+      def resolve_conflicts(job, reach, node, pull_request, worktree, rebase)
+        @ui.note("the rebase stopped on #{rebase.conflicts.join(", ")} — the agent resolves the markers before anything else runs.")
+        brief = @ui.spin("Assembling #{node.ref}'s resolution brief") do
+          @assembler.assemble(reach, node, bases: [], rework: rework_of(pull_request, node, rebase, stopped: true))
+        end
+        begin
+          run_agent(job, node, brief, worktree)
+        rescue StandardError
+          rebase.abort!
+          raise
+        end
+        @ui.spin("Continuing the rebase onto #{rebase.base}") do
+          worktree.stage_changes
+          rebase.continue!
+        end
+      end
+
+      # @return [Brief::Rework] the rework as the brief renders it
+      sig { params(pull_request: PullRequest, node: Node, rebase: Rebase, stopped: T::Boolean).returns(Brief::Rework) }
+      def rework_of(pull_request, node, rebase, stopped:)
+        Brief::Rework.new(pull_request_url: pull_request.url, branch: node.branch, base: rebase.base, conflicts: rebase.conflicts, stopped: stopped)
+      end
+
+      # The rework's one end: what the agent left committed when it left
+      # anything, the branch pushed back under the same PR — against the
+      # head the pass fetched, so a commit made there meanwhile refuses
+      # the push.
+      #
+      # @return [Result]
+      sig do
+        params(
+          job: NodeJob, node: Node, pull_request: PullRequest, worktree: NodeWorktree, run: Dev::Agent::RunResult, rebased: NodeMarks::Rebased,
+        ).returns(Result)
+      end
+      def push_rework(job, node, pull_request, worktree, run, rebased)
+        @ui.spin("Pushing #{node.branch} back under #{pull_request.url}") do
+          worktree.commit("#{format(REWORK_COMMIT_SUBJECT, title: node.title)}\n\nRequested by @#{job.requester}") if worktree.stage_changes
+          worktree.push(lease: worktree.base.sha)
+        end
+        Result.new(
+          pull_request_url: pull_request.url, model: run.model,
+          line: "{{v}} reworked #{pull_request.url} — #{rebased.line}; model #{model_label(run)}, #{run.usage_label}",
+        )
+      end
+
+      # The ⏳ comment edited into the outcome's mark — ✅ Built with the
+      # PR (and the workflow patch the pass withheld, under its marker, or
+      # what a rework's rebase came to), or ✅ Closed as completed; when it
+      # could not be, the result line says the mark is a comment of its own.
+      #
+      # @param rebased [NodeMarks::Rebased, nil] what a rework's rebase came to
       # @return [Result] the result, its line amended on the fallback
-      sig { params(node: Node, marks: NodeMarks, comment: Issues::Comment, result: Result).returns(Result) }
-      def mark_outcome(node, marks, comment, result)
+      sig { params(node: Node, marks: NodeMarks, comment: Issues::Comment, result: Result, rebased: T.nilable(NodeMarks::Rebased)).returns(Result) }
+      def mark_outcome(node, marks, comment, result, rebased: nil)
         url = result.pull_request_url
-        text = url ? marks.built_comment(url, patch: result.workflows_patch) : marks.completed_comment
+        text = url ? marks.built_comment(url, patch: result.workflows_patch, rebased: rebased) : marks.completed_comment
         return result if finish_mark(node, comment, text)
 
         Result.new(pull_request_url: url, model: result.model, line: "#{result.line}; #{MARK_APPENDED}", workflows_patch: result.workflows_patch)

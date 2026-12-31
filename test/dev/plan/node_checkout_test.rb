@@ -129,6 +129,37 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
     "absent"   | false | 0
   end
 
+  test "prepare_rework fetches the node's branch, adds the worktree detached on origin's copy of it and checks the branch out there; the base is the default branch at the head's sha — the lease a rework pushes against" do
+    Given
+    @git.stubs(:capture).with(["ls-remote", "--heads", "origin", BRANCH]).returns(format(ON_ORIGIN, BRANCH))
+
+    When
+    worktree = checkout.prepare_rework(number: 5, branch: BRANCH, default_branch: "main")
+
+    Then
+    1 * @git.capture(["fetch", "-q", "origin", "+refs/heads/#{BRANCH}:refs/remotes/origin/#{BRANCH}"])
+    1 * @git.capture(["worktree", "add", "--force", "--detach", WORKTREE.to_s, "origin/#{BRANCH}"])
+    1 * @worktree_git.capture(["checkout", "-B", BRANCH])
+    0 * @git.capture(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"])
+    worktree.path == WORKTREE
+    worktree.branch == BRANCH
+    worktree.base.serialize == { "branch" => "main", "sha" => SHA, "stacked" => [], "gone" => [], "default_branch" => "main" }
+  end
+
+  test "prepare_rework of a branch origin no longer has is BranchGoneError naming it, before any fetch or add" do
+    Given
+    @git.stubs(:capture).with(["ls-remote", "--heads", "origin", BRANCH]).returns("")
+
+    When
+    checkout.prepare_rework(number: 5, branch: BRANCH, default_branch: "main")
+
+    Then
+    error = raises(Dev::Plan::NodeCheckout::BranchGoneError)
+    error.message == "origin no longer has #{BRANCH} — nothing to rework"
+    0 * @git.capture(["fetch", "-q", "origin", anything])
+    0 * @git.capture(["worktree", "add", "--force", "--detach", anything, anything])
+  end
+
   test "remove deletes the worktree by force and the node's local branch" do
     Given
     worktree = Dev::Plan::NodeWorktree.new(git: @worktree_git, branch: BRANCH, base: base("main"))
@@ -247,6 +278,34 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
     ""                          | 0
   end
 
+  test "push with a lease names the remote head it replaces and asks origin nothing first: the pass knows the head it stood on" do
+    When
+    worktree.push(lease: SHA)
+
+    Then
+    1 * @worktree_git.capture(["push", "--force-with-lease=#{BRANCH}:#{SHA}", "origin", BRANCH])
+    0 * @worktree_git.capture(["ls-remote", "--heads", "origin", BRANCH])
+    0 * @worktree_git.capture(["fetch", "-q", "origin", anything])
+  end
+
+  test "rebase starts a Rebase of this worktree onto the branch given and answers it" do
+    Given
+    @worktree_git.stubs(:capture).with(["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]).returns("")
+    @worktree_git.stubs(:capture).with(%w[rev-parse origin/main]).returns("#{SHA}\n")
+    @worktree_git.stubs(:capture).with(%w[merge-base origin/main HEAD]).returns("#{SHA}\n")
+    @worktree_git.stubs(:capture).with(["cherry", "origin/main", "HEAD", SHA]).returns("")
+    @worktree_git.stubs(:capture).with(["log", "-z", "--reverse", "--format=%B", "#{SHA}..HEAD"]).returns("one\n")
+    @worktree_git.stubs(:capture).with(["rebase", "--onto", "origin/main", SHA], env: anything).returns("")
+
+    When
+    rebase = worktree.rebase(onto: "main")
+
+    Then
+    rebase.base == "main"
+    rebase.base_head == SHA
+    !rebase.in_progress?
+  end
+
   test "pull_request_base is the base while origin has it and the default branch once it is gone; the default branch itself is never asked of origin — #{label}" do
     When
     target = worktree(base(base_branch)).pull_request_base
@@ -322,6 +381,29 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
     label                                  | removed_by_hand
     "the tree still there"                 | false
     "the tree removed by hand, registered" | true
+  end
+
+  test "over a real clone: prepare_rework stands the worktree on origin's copy of the node's branch, the branch checked out there at that head, the base's sha that head" do
+    Given "origin carries the node's branch from an earlier pass"
+    dir, origin, clone = fixture
+    branch_with_file(origin, BRANCH, "earlier.txt")
+    checkout = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
+
+    When
+    worktree = checkout.prepare_rework(number: 5, branch: BRANCH, default_branch: "main")
+
+    Then
+    worktree.path == clone / ".git/dev/worktrees/5"
+    git(worktree.path, "rev-parse", "--abbrev-ref", "HEAD") == BRANCH
+    git(worktree.path, "rev-parse", "HEAD") == git(origin, "rev-parse", BRANCH)
+    worktree.base.sha == git(origin, "rev-parse", BRANCH)
+    worktree.base.branch == "main"
+    (worktree.path / "earlier.txt").exist?
+    git(clone, "rev-parse", "--abbrev-ref", "HEAD") == "main"
+    git(clone, "status", "--porcelain") == ""
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   test "over a real clone: a nested checkout's gitlink is what git's raw diff calls 160000, and the sweep leaves it out of the commit" do

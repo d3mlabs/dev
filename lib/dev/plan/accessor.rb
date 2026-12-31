@@ -1064,44 +1064,51 @@ module Dev
         end
       end
 
-      # `dev plan build-node <plan> <node> [--model <id>] [--local]` — one
-      # node's agent pass in a worktree of this checkout's repo (NodePass,
-      # dev#1143): the brief from the node's body, its blockers' Provides
-      # and PR diffs, the parent's TL;DR and Key decisions, its siblings'
-      # titles and the base refs; the result a PR on `ai/<n>-…` with the
-      # requester as reviewer, or the node closed as completed under the
-      # agent's `Complete:` reason (dev#1244), the worktree removed; a
-      # pass that leaves neither fails, and a failed pass keeps the
-      # worktree and names it in its mark. Inside the plan workflow's job the
-      # dispatch inputs are read from the environment the stub set
-      # (`DEV_PLAN_*`); `local` runs the same pass for the operator, who is
-      # then the requester, with the bases read off the blockers' open PRs
-      # and the node as typed on the start comment's driver line.
+      # `dev plan build-node <plan> <node> [--model <id>] [--local]
+      # [--rework]` — one node's agent pass in a worktree of this
+      # checkout's repo (NodePass, dev#1143): the brief from the node's
+      # body, its blockers' Provides and PR diffs, the parent's TL;DR and
+      # Key decisions, its siblings' titles and the base refs; the result
+      # a PR on `ai/<n>-…` with the requester as reviewer, or the node
+      # closed as completed under the agent's `Complete:` reason
+      # (dev#1244), the worktree removed; a pass that leaves neither
+      # fails, and a failed pass keeps the worktree and names it in its
+      # mark. Inside the plan workflow's job the dispatch inputs are read
+      # from the environment the stub set (`DEV_PLAN_*`); `local` runs the
+      # same pass for the operator, who is then the requester, with the
+      # bases read off the blockers' open PRs and the node as typed on the
+      # start comment's driver line. `rework` is the pass on the node's
+      # existing branch instead (dev#1333): the worktree on the PR's head,
+      # rebased onto the PR's base — the agent resolving what the rebase
+      # stops on — then the fix loop, then a push to the same branch; on
+      # this machine only, refused under a job.
       #
       # @param plan [String] the plan, as typed
       # @param node [String] the node, as typed; the plan itself for a leaf
       # @param model [String, nil] `--model`, over the node's own
       # @param local [Boolean] run outside a job
+      # @param rework [Boolean] rework the node's existing PR
       # @param environment [Hash{String => String, nil}] the process environment
       # @return [void]
       # @raise [UsageError] a malformed ref
       # @raise [NodeJob::IncompleteDispatchError] outside a job without `local`
       # @raise [NodePass::ManualNodeError, NodePass::NotReadyError, NodePass::NotANodeError] a preflight refusal
+      # @raise [NodePass::NoPullRequestError, NodePass::ReworkDispatchedError] a rework's preflight refusal
       sig do
         params(
-          plan: String, node: String, model: T.nilable(String), local: T::Boolean,
+          plan: String, node: String, model: T.nilable(String), local: T::Boolean, rework: T::Boolean,
           environment: T::Hash[String, T.nilable(String)],
         ).void
       end
-      def build_node(plan, node, model: nil, local: false, environment: ENV.to_h)
+      def build_node(plan, node, model: nil, local: false, rework: false, environment: ENV.to_h)
         plan_ref = parse_ref(plan)
         node_ref = parse_ref(node)
         job = if local
-          NodeJob.local(plan: plan_ref, node: node_ref, requester: @issues.viewer_login, driver_ref: node, model: model)
+          NodeJob.local(plan: plan_ref, node: node_ref, requester: @issues.viewer_login, driver_ref: node, model: model, rework: rework)
         else
-          NodeJob.from_environment(plan: plan_ref, node: node_ref, model: model, env: environment)
+          NodeJob.from_environment(plan: plan_ref, node: node_ref, model: model, rework: rework, env: environment)
         end
-        @ui.frame("Building #{job.node} of #{job.plan}") { node_pass.call(job) }
+        @ui.frame("#{rework ? "Reworking" : "Building"} #{job.node} of #{job.plan}") { node_pass.call(job) }
       end
 
       # `dev plan build <ref> [--reach] [--dry] [--local [--jobs N]]

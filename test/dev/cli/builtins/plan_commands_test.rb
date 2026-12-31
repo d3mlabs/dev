@@ -143,8 +143,9 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:graph]  | :graph    | ["--org"] | [nil] | { reach: false, json: false, check: false, deep: false, org: true }
     LEAVES[:split]  | :split    | ["104"] | ["104"] | { apply: false, model: nil }
     LEAVES[:split]  | :split    | ["plans#104", "--apply", "--model", "acme-mini"] | ["plans#104"] | { apply: true, model: "acme-mini" }
-    LEAVES[:build_node] | :build_node | ["104", "1075"] | ["104", "1075"] | { model: nil, local: false }
-    LEAVES[:build_node] | :build_node | ["plans#104", "1075", "--model", "acme-mini", "--local"] | ["plans#104", "1075"] | { model: "acme-mini", local: true }
+    LEAVES[:build_node] | :build_node | ["104", "1075"] | ["104", "1075"] | { model: nil, local: false, rework: false }
+    LEAVES[:build_node] | :build_node | ["plans#104", "1075", "--model", "acme-mini", "--local"] | ["plans#104", "1075"] | { model: "acme-mini", local: true, rework: false }
+    LEAVES[:build_node] | :build_node | ["plans#104", "1075", "--rework", "--local"] | ["plans#104", "1075"] | { model: nil, local: true, rework: true }
     LEAVES[:build] | :build | ["104"] | ["104"] | { reach: false, dry: false, local: false, jobs: nil, watch: false, model: nil, json: false }
     LEAVES[:build] | :build | ["plans#104", "--reach", "--dry", "--local", "--jobs", "3", "--watch", "--model", "acme-mini", "--json"] | ["plans#104"] | { reach: true, dry: true, local: true, jobs: 3, watch: true, model: "acme-mini", json: true }
     LEAVES[:build_driver] | :build_driver | ["104", "--record", "20261223T100000Z-ab12"] | ["104"] | { record: "20261223T100000Z-ab12", dispatched: false, reach: false, dry: false, jobs: nil, watch: false, model: nil, paused: false, attended: false }

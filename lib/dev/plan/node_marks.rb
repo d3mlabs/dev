@@ -16,14 +16,17 @@ module Dev
     # node is being built, from where and for whom, and edited into its
     # terminal form in the same shape (✅ Built with the PR, ✅ Closed as
     # completed, ❌ Failed naming the worktree it kept) — the completed
-    # closure's reason, and the PR's title and body with its stamp. Pure
-    # text over the job's facts; of it all, only the workflow patch under
-    # the built comment's marker is ever read back by dev
-    # (`apply-workflows`, dev#1181).
+    # closure's reason, and the PR's title and body with its stamp. A
+    # rework pass (dev#1333) starts as ⏳ Reworking and ends ✅ Built with
+    # the PR and, under it, what its rebase came to. Pure text over the
+    # job's facts; of it all, only the workflow patch under the built
+    # comment's marker is ever read back by dev (`apply-workflows`,
+    # dev#1181).
     class NodeMarks
       extend T::Sig
 
       BUILDING = "⏳ Building"
+      REWORKING = "⏳ Reworking"
       BUILT = "✅ Built"
       COMPLETED = "✅ Closed as completed"
       FAILED = "❌ Failed"
@@ -43,6 +46,25 @@ module Dev
       # GitHub's cap on a comment body, in characters.
       COMMENT_LIMIT = 65_536
 
+      # What a rework's rebase came to (dev#1333), as the built comment's
+      # line under the PR's says it.
+      class Rebased < T::Struct
+        extend T::Sig
+
+        # @return [String] the base the branch was rebased onto
+        const :base, String
+        # @return [Array<String>] the paths the rebase stopped on, resolved; none for a clean one
+        const :conflicts, T::Array[String]
+
+        # @return [String] `rebased onto <base> — N conflicts resolved (<paths>)`, or `rebased onto <base> cleanly`
+        sig { returns(String) }
+        def line
+          return "rebased onto #{base} cleanly" if conflicts.empty?
+
+          "rebased onto #{base} — #{conflicts.size} conflict#{"s" unless conflicts.size == 1} resolved (#{conflicts.join(", ")})"
+        end
+      end
+
       # @param job [NodeJob]
       # @param node [Node]
       sig { params(job: NodeJob, node: Node).void }
@@ -54,13 +76,13 @@ module Dev
       # The start comment: this run and its dispatch id; the driver's
       # command, the plan as a link and the driver's run — or, for a laptop
       # driver, whose machine it ran on; the requester in backticks —
-      # attribution, no mention.
+      # attribution, no mention. A rework pass starts as ⏳ Reworking.
       #
       # @return [String]
       sig { returns(String) }
       def start_comment
         blockquote([
-          headline(BUILDING),
+          headline(@job.rework ? REWORKING : BUILDING),
           "🎮 Driven by `#{@job.driver_command}` #{driven_from}",
           "🗣️ Requested by `@#{@job.requester}`",
         ])
@@ -68,7 +90,8 @@ module Dev
 
       # The built mark the start comment is edited into: the run, and the
       # PR on the second line — a bare URL, which GitHub renders as the
-      # PR's reference. A pass that withheld a workflow patch (dev#1181)
+      # PR's reference. A rework's (dev#1333) adds what its rebase came to
+      # under the PR. A pass that withheld a workflow patch (dev#1181)
       # adds a 🧩 line naming the verb that pushes it, and the patch under
       # the marker below the blockquote; a patch the comment cannot hold
       # (GitHub's 65,536 characters) is said to be in the job log instead
@@ -76,16 +99,17 @@ module Dev
       #
       # @param pull_request_url [String]
       # @param patch [WorkflowsPatch, nil] the workflow diff the pass withheld
+      # @param rebased [Rebased, nil] what a rework's rebase came to
       # @return [String]
-      sig { params(pull_request_url: String, patch: T.nilable(WorkflowsPatch)).returns(String) }
-      def built_comment(pull_request_url, patch: nil)
-        return blockquote([headline(BUILT), pull_request_url]) if patch.nil?
+      sig { params(pull_request_url: String, patch: T.nilable(WorkflowsPatch), rebased: T.nilable(Rebased)).returns(String) }
+      def built_comment(pull_request_url, patch: nil, rebased: nil)
+        lines = [headline(BUILT), pull_request_url, rebased&.line].compact
+        return blockquote(lines) if patch.nil?
 
-        head = blockquote([headline(BUILT), pull_request_url, format(PATCH_LINE, url: pull_request_url)])
-        full = "#{head}\n\n#{patch.section}"
+        full = "#{blockquote(lines + [format(PATCH_LINE, url: pull_request_url)])}\n\n#{patch.section}"
         return full if full.size <= COMMENT_LIMIT
 
-        blockquote([headline(BUILT), pull_request_url, format(PATCH_TOO_LARGE, size: patch.diff.size)])
+        blockquote(lines + [format(PATCH_TOO_LARGE, size: patch.diff.size)])
       end
 
       # The completed mark the start comment is edited into (dev#1244);

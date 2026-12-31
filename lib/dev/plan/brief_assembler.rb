@@ -36,15 +36,17 @@ module Dev
       # @param reach [Reach] the plan's reach, the node and its blockers loaded
       # @param node [Node] the node being built
       # @param bases [Array<String>] the refs the checkout stands on
+      # @param rework [Brief::Rework, nil] the rework the pass is, when it is one (dev#1333)
       # @return [Brief]
-      sig { params(reach: Reach, node: Node, bases: T::Array[String]).returns(Brief) }
-      def assemble(reach, node, bases:)
+      sig { params(reach: Reach, node: Node, bases: T::Array[String], rework: T.nilable(Brief::Rework)).returns(Brief) }
+      def assemble(reach, node, bases:, rework: nil)
         Brief.new(
           node: node,
           dependencies: node.blocked_by.select { |ref| reach.include?(ref) }.map { |ref| dependency_of(reach.node(ref)) },
           ancestors: ancestors_of(reach, node),
           siblings: siblings_of(reach, node),
           bases: bases,
+          rework: rework,
         )
       end
 

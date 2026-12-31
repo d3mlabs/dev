@@ -2553,9 +2553,37 @@ class Dev::Plan::AccessorTest < Minitest::Test
     job.run_url.nil?
     job.driver_ref == "demo#12"
     job.driver_command == "dev plan build demo#12 --local --model acme-large-v2"
+    !job.rework
 
     Cleanup
     FileUtils.rm_rf(dir)
+  end
+
+  # dev#1333: `--rework` rides on the job and names the frame; whether the
+  # job may rework is the pass's preflight, so the accessor hands it
+  # through for a dispatched job too.
+  test "build-node --rework marks the job a rework — #{label} — and frames the pass as Reworking" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, node_pass = build_node_env(dir, ui: ui)
+
+    When
+    accessor.build_node("10", "demo#12", local: local, rework: true, environment: dispatch_env)
+
+    Then
+    job = node_pass.jobs.fetch(0)
+    job.rework
+    job.local? == local
+    ui.rows.fetch(0) == [:frame, "Reworking d3mlabs/demo#12 of d3mlabs/demo#10", 0]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label          | local
+    "--local"      | true
+    "under a job"  | false
   end
 
   test "build-node refuses #{args.inspect} outside a job: #{reason}" do

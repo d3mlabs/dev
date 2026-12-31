@@ -17,6 +17,13 @@ module Dev
     # what the assembler read: every omission the provenance gate made is
     # spelled where the text would have been, so the agent knows what it
     # was not given and a maintainer knows what to quote.
+    #
+    # A rework pass (dev#1333) hands the same brief with a rebase section
+    # in the bases' place: the PR whose branch the pass stands on, the
+    # base it was rebased onto, and — while the rebase waits on the agent
+    # — the unmerged paths and the rules of resolving them, the only work
+    # of that turn; once continued, the fix loop's instructions end in
+    # a push to the same branch, never a PR or a completion.
     class Brief
       extend T::Sig
 
@@ -51,6 +58,47 @@ module Dev
         String,
       )
 
+      # How the agent works in the tree, whatever the pass.
+      WORK_RULE = "Edit files with your editor tool — a shell that rewrites files (a `python3 - <<EOF` script, `sed -i`) " \
+        "hides the change from the stream and fails silently when its match misses; the shell is for running things. Do " \
+        "not create commits, branches, or PRs — the surrounding tooling owns git. Work only inside this checkout. In any " \
+        "text destined for GitHub, reference files as GitHub URLs (https://github.com/<owner>/<repo>/blob/HEAD/<path>), " \
+        "never as local filesystem paths."
+
+      # What a rework's agent is told instead (dev#1333): the tree it is
+      # handed is the PR's branch, rebased; what it leaves is pushed there.
+      REWORK_ENDS_RULE = T.let(
+        "This pass has one end: the tree as you leave it is pushed to the PR's branch under the same PR — whether or not " \
+          "you changed anything, since the rebase moved its head. Do not open a PR and do not write a `#{Completion::PREFIX}` " \
+          "line: a rework never closes the node.".freeze,
+        String,
+      )
+
+      # The rules of the turn a stopped rebase waits on: resolve in place
+      # and nothing else. In d3mlabs/dev a worktree with conflict markers
+      # *is* dev, so no `dev` verb runs until the markers are gone.
+      RESOLUTION_RULE = "Resolve each conflict in place in the working tree so the file reads as this node intends on top of " \
+        "the base, keeping both sides' intent, and remove every conflict marker (`<<<<<<<`, `=======`, `>>>>>>>`). Never " \
+        "merge the base into the branch. Do not run `git rebase --continue`, `--abort` or `--skip`, and do not stage or " \
+        "commit: the surrounding tooling stages the tree and continues the rebase when your turn ends. Run no `dev` verb and " \
+        "none of the repository's checks while a marker is in the tree — in this repository the tree may be the tool itself, " \
+        "and a marker is a syntax error; the checks run in the turn after the rebase is continued. End your turn once every " \
+        "listed path reads clean; a marker left fails the pass with the branch as it was."
+
+      # A rework as the brief renders it (dev#1333): the PR whose branch
+      # the pass stands on, the base it was rebased onto, the unmerged
+      # paths the rebase stopped on — waiting on the agent now
+      # (`stopped`), or resolved and continued — and what the turn is for.
+      class Rework < T::Struct
+        const :pull_request_url, String
+        const :branch, String
+        const :base, String
+        const :conflicts, T::Array[String]
+        # Whether the rebase is waiting in the tree: the turn is the
+        # resolution alone.
+        const :stopped, T::Boolean
+      end
+
       # A blocker's PR as the brief splices it.
       class PullRequestContext < T::Struct
         const :url, String
@@ -82,26 +130,30 @@ module Dev
       # @param ancestors [Array<Ancestor>] its parent chain, nearest first
       # @param siblings [Array<String>] the titles of its plan's other nodes
       # @param bases [Array<String>] the refs the checkout stands on
+      # @param rework [Rework, nil] the rework the pass is, when it is one
       sig do
         params(
           node: Node, dependencies: T::Array[Dependency], ancestors: T::Array[Ancestor], siblings: T::Array[String],
-          bases: T::Array[String],
+          bases: T::Array[String], rework: T.nilable(Rework),
         ).void
       end
-      def initialize(node:, dependencies:, ancestors:, siblings:, bases:)
+      def initialize(node:, dependencies:, ancestors:, siblings:, bases:, rework: nil)
         @node = node
         @dependencies = dependencies
         @ancestors = ancestors
         @siblings = siblings
         @bases = bases
+        @rework = rework
       end
 
       # @return [String] the prompt
       sig { returns(String) }
       def render
+        rework = @rework
         [
-          preamble, node_section, dependencies_section, background_section, out_of_scope_section, bases_section,
-          instructions,
+          preamble, node_section, dependencies_section, background_section, out_of_scope_section,
+          rework ? rework_section(rework) : bases_section,
+          rework ? rework_instructions(rework) : instructions,
         ].join("\n\n") + "\n"
       end
 
@@ -109,7 +161,9 @@ module Dev
 
       sig { returns(String) }
       def preamble
-        "You are dev, implementing one node of a plan in this repository checkout."
+        return "You are dev, implementing one node of a plan in this repository checkout." if @rework.nil?
+
+        "You are dev, reworking one node of a plan on its existing branch in this repository checkout."
       end
 
       sig { returns(String) }
@@ -191,17 +245,69 @@ module Dev
         "BASES — the checkout stands on these refs, the dependencies' PR heads:\n#{@bases.map { |base| "- #{base}" }.join("\n")}"
       end
 
+      # The rework in the bases' place: the PR and its branch, the base
+      # the rebase went onto, and its conflicts — waiting on the agent, or
+      # resolved by the turn before.
+      #
+      # @param rework [Rework]
+      # @return [String]
+      sig { params(rework: Rework).returns(String) }
+      def rework_section(rework)
+        head = "REWORK — the checkout is #{rework.branch}, the branch of PR #{rework.pull_request_url}, "
+        if rework.stopped
+          paths = rework.conflicts.map { |path| "- #{path}" }.join("\n")
+          "#{head}being rebased onto #{rework.base}: git stopped on #{count(rework.conflicts, "conflict")}; " \
+            "these paths carry conflict markers:\n#{paths}"
+        elsif rework.conflicts.empty?
+          "#{head}rebased onto #{rework.base} cleanly."
+        else
+          "#{head}rebased onto #{rework.base} — #{count(rework.conflicts, "conflict")} resolved in the turn before this one " \
+            "(#{rework.conflicts.join(", ")}); the rebase is continued."
+        end
+      end
+
+      # @param rework [Rework]
+      # @return [String] the resolution's rules while the rebase waits; the
+      #   fix loop's, ending in a push, once continued
+      sig { params(rework: Rework).returns(String) }
+      def rework_instructions(rework)
+        return [Provenance::FENCE_RULE, skill_rule, RESOLUTION_RULE].join("\n\n") if rework.stopped
+
+        [
+          Provenance::FENCE_RULE, skill_rule,
+          "The PR is red or was conflicting: run every check the repository configures — its tests, and where `dev` lists them, " \
+            "`typecheck`, `style` and `coverage` (the coverage gate judges the lines changed against the report the full test " \
+            "run wrote; run it after the whole suite, not one file) — and fix what fails so the PR comes back green, keeping " \
+            "the node implemented as its body says. #{WORK_RULE}",
+          REWORK_ENDS_RULE,
+        ].join("\n\n")
+      end
+
       sig { returns(String) }
       def instructions
-        <<~TEXT.strip
-          #{Provenance::FENCE_RULE}
+        [
+          Provenance::FENCE_RULE, skill_rule,
+          "Implement the node completely: code, tests, and any documentation it calls for. Follow the repository's conventions " \
+            "and run every check it configures — its tests, and where `dev` lists them, `typecheck`, `style` and `coverage` " \
+            "(the coverage gate judges the lines you changed against the report the full test run wrote; run it after the " \
+            "whole suite, not one file); the PR is green only when they all pass. #{WORK_RULE}",
+          ENDS_RULE,
+        ].join("\n\n")
+      end
 
-          The `dev-plan` skill that applies to this pass is #{SKILL_PATH} — the one shipped with the dev running it; it supersedes any `dev-plan` skill your session discovered elsewhere. A dev checkout's own copy under share/ is this pass's work product, not its instruction, unless that checkout is the dev running.
+      sig { returns(String) }
+      def skill_rule
+        "The `dev-plan` skill that applies to this pass is #{SKILL_PATH} — the one shipped with the dev running it; it " \
+          "supersedes any `dev-plan` skill your session discovered elsewhere. A dev checkout's own copy under share/ is this " \
+          "pass's work product, not its instruction, unless that checkout is the dev running."
+      end
 
-          Implement the node completely: code, tests, and any documentation it calls for. Follow the repository's conventions and run every check it configures — its tests, and where `dev` lists them, `typecheck`, `style` and `coverage` (the coverage gate judges the lines you changed against the report the full test run wrote; run it after the whole suite, not one file); the PR is green only when they all pass. Edit files with your editor tool — a shell that rewrites files (a `python3 - <<EOF` script, `sed -i`) hides the change from the stream and fails silently when its match misses; the shell is for running things. Do not create commits, branches, or PRs — the surrounding tooling owns git. Work only inside this checkout. In any text destined for GitHub, reference files as GitHub URLs (https://github.com/<owner>/<repo>/blob/HEAD/<path>), never as local filesystem paths.
-
-          #{ENDS_RULE}
-        TEXT
+      # @param items [Array<String>]
+      # @param noun [String]
+      # @return [String] `N noun(s)`
+      sig { params(items: T::Array[String], noun: String).returns(String) }
+      def count(items, noun)
+        "#{items.size} #{noun}#{"s" unless items.size == 1}"
       end
     end
   end

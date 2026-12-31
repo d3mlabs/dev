@@ -122,7 +122,7 @@ class Dev::Plan::ApplyWorkflowsTest < Minitest::Test
   end
 
   def detail(merged: false, body: stamped_body)
-    Dev::Plan::GithubPullRequests::Detail.new(number: 41, html_url: PR_URL, head: HEAD, title: "Thing", body: body, merged: merged)
+    Dev::Plan::GithubPullRequests::Detail.new(number: 41, html_url: PR_URL, head: HEAD, base: "main", title: "Thing", body: body, merged: merged)
   end
 
   # The PR body a pass leaves: dev's stamp names the node.
