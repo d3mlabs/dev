@@ -5039,12 +5039,12 @@ class Dev::Plan::AccessorTest < Minitest::Test
     build_records(dir).create(id: id, driver: facts)
   end
 
-  test "rework writes the request into the plan's running local driver's record, wakes it and says the row follows; nothing reaches GitHub" do
+  test "rework writes the request into the plan's running #{local ? "local" : "dispatched"} driver's record, wakes it and says the row follows; nothing reaches GitHub" do
     Given
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     accessor, issues, _executor = build_plan_env(dir, built_plan_store(checks: Dev::Plan::PullRequest::Checks::Failure), ui: ui)
-    record = driver_record(dir)
+    record = driver_record(dir, local: local)
 
     When
     accessor.rework("10")
@@ -5062,6 +5062,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Cleanup
     FileUtils.rm_rf(dir)
+
+    Where
+    local
+    true
+    false
   end
 
   test "a rework the act refuses is the typed error with the act's line: #{label}" do
@@ -5069,7 +5074,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     store = pull_request ? built_plan_store(mergeable: pull_request) : linear_plan_store
     accessor, _issues, _executor = build_plan_env(dir, store)
-    record = driver_record(dir, local: local)
+    record = driver_record(dir)
 
     When
     error = assert_raises(Dev::Plan::Accessor::HoldError) { accessor.rework("10") }
@@ -5082,10 +5087,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
 
     Where
-    label                            | pull_request                                      | local | reason
-    "the PR is a base"               | Dev::Plan::PullRequest::Mergeability::Mergeable   | true  | "has a PR whose standing is mergeable, not conflicting or red — nothing to rework"
-    "the node has no PR"             | nil                                               | true  | "has no open PR to rework"
-    "the driver is a dispatched one" | Dev::Plan::PullRequest::Mergeability::Conflicting | false | "is built by a dispatched driver (build 20261230T100000Z-0001) — a rework runs under a local one: `dev plan open d3mlabs/demo#1 --local`"
+    label                | pull_request                                    | reason
+    "the PR is a base"   | Dev::Plan::PullRequest::Mergeability::Mergeable | "has a PR whose standing is mergeable, not conflicting or red — nothing to rework"
+    "the node has no PR" | nil                                             | "has no open PR to rework"
   end
 
   test "rework with no record of the plan's driver on this machine is refused naming `dev plan open <plan> --local`; a record whose driver is not running, naming the build and the same" do

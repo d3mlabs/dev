@@ -26,7 +26,35 @@ module Dev
       # A rework's branch is no longer on origin: nothing to rework.
       class BranchGoneError < RuntimeError; end
 
+      # A branch's head commit as origin has it: the fact a rework's
+      # took-it rule reads (dev#1339; plans#128). Every commit dev makes
+      # on a node's branch is authored as `DEV_IDENTITY_ENV`, under either
+      # executor — the App is the pusher there, never the author — so a
+      # head with another author is a hand's.
+      class Head < T::Struct
+        extend T::Sig
+
+        const :sha, String
+        const :author_name, String
+        const :author_email, String
+
+        # @return [Boolean] whether dev authored the commit
+        sig { returns(T::Boolean) }
+        def by_dev?
+          author_email == Dev::Lifecycle::Git::DEV_IDENTITY_ENV.fetch("GIT_AUTHOR_EMAIL")
+        end
+
+        # @return [String] the author as git prints it: `name <email>`
+        sig { returns(String) }
+        def author
+          "#{author_name} <#{author_email}>"
+        end
+      end
+
       REMOTE = NodeWorktree::REMOTE
+      # `git log` format for one `Head`: sha, author name, author email,
+      # one per line.
+      HEAD_FORMAT = "%H%n%an%n%ae"
       # Where a node's worktree lives under the git common dir: inside the
       # repo's own `.git`, so no clone, hosted clean or `dev cd` sees it as
       # a tree of its own.
@@ -98,6 +126,23 @@ module Dev
         sha = worktree.capture(%w[rev-parse HEAD]).strip
         base = NodeWorktree::Base.new(branch: present.last || default_branch, sha: sha, stacked: present, gone: gone, default_branch: default_branch)
         NodeWorktree.new(git: worktree, branch: branch, base: base)
+      end
+
+      # The head of a branch as origin has it now, fetched and read: what
+      # a rework pass asks before standing on the branch (dev#1339), since
+      # a head a hand authored means the branch was taken from the driver.
+      #
+      # @param branch [String] the node's branch, the PR's head
+      # @return [Head] the head commit and its author
+      # @raise [BranchGoneError] origin has no such branch
+      # @raise [Dev::Lifecycle::Git::CommandFailedError] a fetch or log that failed
+      sig { params(branch: String).returns(Head) }
+      def head_of(branch:)
+        raise BranchGoneError, "#{REMOTE} no longer has #{branch} — nothing to rework" unless remote_has?(branch)
+
+        fetch(branch)
+        sha, name, email = @git.capture(["log", "-1", "--format=#{HEAD_FORMAT}", "#{REMOTE}/#{branch}"]).lines(chomp: true)
+        Head.new(sha: T.must(sha), author_name: T.must(name), author_email: T.must(email))
       end
 
       # Add the node's worktree on the node's existing branch, for a rework

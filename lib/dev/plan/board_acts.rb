@@ -34,10 +34,12 @@ module Dev
     # touches nothing. A verb has no board and no driver to wake: it
     # hands neither, and the act is the write and its verdict alone.
     #
-    # A rework (dev#1334) is asked of the local driver: the request is a
-    # file in its record, written here and read back, that the driver's
-    # next pass turns into a `build-node --rework` of a built node whose
-    # PR is 💥 conflicting or ❌ red. Nothing of it goes to GitHub.
+    # A rework (dev#1334) is asked of the driver: the request is a file
+    # in its record, written here and read back, that the driver's next
+    # pass turns into a `build-node --rework` of a built node whose PR is
+    # 💥 conflicting or ❌ red — run on this machine by a local driver,
+    # dispatched to the pools by a dispatched one (dev#1339). Nothing of
+    # it goes to GitHub.
     class BoardActs
       extend T::Sig
 
@@ -253,14 +255,13 @@ module Dev
         Refused.new(act: Act::Drive, ref: record.driver.ref, reason: not_done(Act::Drive, e))
       end
 
-      # A rework of a node asked of its local driver (dev#1334): the
-      # request written into the record and read back, the driver woken
-      # to pick it up. Refused, nothing written, when the node has no
-      # open PR, when its PR is a base (a 🧩 patch, ⏳ pending or ✋
-      # mergeable one: a rework is for a 💥 conflicting or ❌ red PR),
-      # when a pass of the node is in flight in the record, or when the
-      # record is a dispatched driver's — a dispatched pass cannot rework.
-      # Nothing written when the request already stands.
+      # A rework of a node asked of its driver (dev#1334; dispatched under
+      # dev#1339): the request written into the record and read back, the
+      # driver woken to pick it up. Refused, nothing written, when the
+      # node has no open PR, when its PR is a base (a 🧩 patch, ⏳ pending
+      # or ✋ mergeable one: a rework is for a 💥 conflicting or ❌ red PR)
+      # or when a pass of the node is in flight in the record. Nothing
+      # written when the request already stands.
       #
       # @param ref [IssueRef] the node
       # @param record [BuildRecord] the driver's record the request goes into
@@ -290,11 +291,6 @@ module Dev
       # @raise [Store::UnreadableError, Store::RateLimitedError] the store's refusal of the node's read
       sig { params(ref: IssueRef, record: BuildRecord).returns(T.nilable(String)) }
       def rework_refusal(ref, record)
-        unless record.driver.local
-          return "is built by a dispatched driver (build #{record.id}) — a rework runs under a local one: " \
-            "`dev plan open #{record.driver.ref} --local`"
-        end
-
         pull_request = @store.fetch_leaf(ref).pull_request
         return "has no open PR to rework" if pull_request.nil? || pull_request.merged?
 

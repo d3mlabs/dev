@@ -250,8 +250,8 @@ module Dev
       #   for a driver nothing can wake — one in a job, one without a
       #   record — whose waits run whole
       # @param rework_requested [Proc] whether the driver's record carries
-      #   a rework request for a node (dev#1334) — a local driver's
-      #   record's; a driver without a record is asked none
+      #   a rework request for a node (dev#1334) — a local or dispatched
+      #   driver's record's; a driver without a record is asked none
       # @param clear_rework [Proc] the node's request taken back — as its
       #   rework pass dispatches, or when its PR is no rework's anymore
       sig do

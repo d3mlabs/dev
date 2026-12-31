@@ -88,7 +88,9 @@ module Dev
       # A rework as the brief renders it (dev#1333): the PR whose branch
       # the pass stands on, the base it was rebased onto, the unmerged
       # paths the rebase stopped on — waiting on the agent now
-      # (`stopped`), or resolved and continued — and what the turn is for.
+      # (`stopped`), or resolved and continued — the workflow files the
+      # pass took out of the rebased commit and left uncommitted in the
+      # tree (dev#1339), and what the turn is for.
       class Rework < T::Struct
         const :pull_request_url, String
         const :branch, String
@@ -97,6 +99,11 @@ module Dev
         # Whether the rebase is waiting in the tree: the turn is the
         # resolution alone.
         const :stopped, T::Boolean
+        # The paths under `.github/workflows/` whose change the branch
+        # carried, standing uncommitted in the tree: the pass carries them
+        # as its patch, and the agent is told not to take them for its own
+        # leftovers.
+        const :carried_workflows, T::Array[String], default: []
       end
 
       # A blocker's PR as the brief splices it.
@@ -256,14 +263,34 @@ module Dev
         head = "REWORK — the checkout is #{rework.branch}, the branch of PR #{rework.pull_request_url}, "
         if rework.stopped
           paths = rework.conflicts.map { |path| "- #{path}" }.join("\n")
-          "#{head}being rebased onto #{rework.base}: git stopped on #{count(rework.conflicts, "conflict")}; " \
+          return "#{head}being rebased onto #{rework.base}: git stopped on #{count(rework.conflicts, "conflict")}; " \
             "these paths carry conflict markers:\n#{paths}"
-        elsif rework.conflicts.empty?
+        end
+
+        rebased = if rework.conflicts.empty?
           "#{head}rebased onto #{rework.base} cleanly."
         else
           "#{head}rebased onto #{rework.base} — #{count(rework.conflicts, "conflict")} resolved in the turn before this one " \
             "(#{rework.conflicts.join(", ")}); the rebase is continued."
         end
+        [rebased, carried_workflows_note(rework)].compact.join("\n\n")
+      end
+
+      # The workflow changes the pass left uncommitted in the tree
+      # (dev#1339), named so the agent leaves them be: they are the PR's
+      # own, carried by the pass as its patch, not a leftover to revert.
+      #
+      # @param rework [Rework]
+      # @return [String, nil] nil when the pass carried none
+      sig { params(rework: Rework).returns(T.nilable(String)) }
+      def carried_workflows_note(rework)
+        return nil if rework.carried_workflows.empty?
+
+        paths = rework.carried_workflows.map { |path| "- #{path}" }.join("\n")
+        "The PR's changes under `.github/workflows/` stand uncommitted in the tree — the surrounding tooling took them out of " \
+          "the rebased commit and carries them to the PR as a patch, since the identity pushing this pass cannot push " \
+          "workflows. They are the PR's own: leave them as they are unless the fix needs them changed, and do not revert them.\n" \
+          "#{paths}"
       end
 
       # @param rework [Rework]

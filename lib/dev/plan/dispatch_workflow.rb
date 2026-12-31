@@ -47,12 +47,18 @@ module Dev
       MODEL_INPUT = "model"
       DRIVER_RUN_INPUT = "driver_run"
       RUNNER_INPUT = "runner"
+      # `true` dispatches a rework of the node's PR (dev#1339): the pass on
+      # its existing branch rather than a fresh one.
+      REWORK_INPUT = "rework"
       INPUTS = T.let(
-        [PLAN_INPUT, NODE_INPUT, BASES_INPUT, REQUESTER_INPUT, ID_INPUT, MODEL_INPUT, DRIVER_RUN_INPUT, RUNNER_INPUT].freeze,
+        [PLAN_INPUT, NODE_INPUT, BASES_INPUT, REQUESTER_INPUT, ID_INPUT, MODEL_INPUT, DRIVER_RUN_INPUT, RUNNER_INPUT, REWORK_INPUT].freeze,
         T::Array[String],
       )
       # GitHub's ceiling on `workflow_dispatch` input keys.
       INPUT_LIMIT = 10
+      # The one value the rework input takes when set. A string, as every
+      # input is: the stub's `if` compares it by text.
+      REWORK_SET = "true"
 
       # What the body's verb step exports for `dev plan build-node` and
       # `dev plan build`: the dispatch, on the environment. The runner label
@@ -64,6 +70,7 @@ module Dev
       DISPATCH_ID_ENV = "DEV_PLAN_DISPATCH_ID"
       MODEL_ENV = "DEV_PLAN_MODEL"
       DRIVER_RUN_ENV = "DEV_PLAN_DRIVER_RUN"
+      REWORK_ENV = "DEV_PLAN_REWORK"
       # Input → the environment variable the body exports it as.
       INPUT_ENV = T.let(
         {
@@ -74,6 +81,7 @@ module Dev
           ID_INPUT => DISPATCH_ID_ENV,
           MODEL_INPUT => MODEL_ENV,
           DRIVER_RUN_INPUT => DRIVER_RUN_ENV,
+          REWORK_INPUT => REWORK_ENV,
         }.freeze,
         T::Hash[String, String],
       )

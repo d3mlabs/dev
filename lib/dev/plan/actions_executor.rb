@@ -31,13 +31,13 @@ module Dev
     # body is not among the group's admitted `workflows:` — fleet facts
     # the driver can neither read nor fix, so it names both and keeps
     # waiting.
+    #
+    # A rework dispatch (dev#1339) is a dispatch like any other: the
+    # stub's `rework` input rides it, the run carries the node's name and
+    # group, and the job runs `build-node --rework` as the App — the pass
+    # on the node's existing branch, pushed back under the same PR.
     class ActionsExecutor < Executor
       extend T::Sig
-
-      # A rework dispatch (dev#1334) asked of this executor: a rework is a
-      # local driver's pass on the node's existing branch, and the plan
-      # workflow has no input for it.
-      class ReworkNotDispatchableError < RuntimeError; end
 
       # Seconds between looks at the runs in flight. A forty-leaf plan
       # polling at this pace stays far under GitHub's per-repo API budget.
@@ -93,15 +93,9 @@ module Dev
         @carrying = T.let({}, T::Hash[String, T::Boolean])
       end
 
-      # @raise [ReworkNotDispatchableError] a rework dispatch: the pools cannot rework
       sig { override.params(dispatch: Dispatch).returns(Run) }
       def dispatch(dispatch)
         ref = dispatch.node || dispatch.plan
-        if dispatch.rework
-          raise ReworkNotDispatchableError,
-            "#{ref} cannot be reworked on the pools — a rework runs under a local driver: `dev plan open #{dispatch.plan} --local`"
-        end
-
         known = @known[ref]
         return known if known&.in_flight?
 

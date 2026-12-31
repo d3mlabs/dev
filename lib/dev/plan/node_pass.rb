@@ -68,8 +68,21 @@ module Dev
     # left or a `--continue` git refuses fail it with the branch as it
     # was — then `dev up`, the fix loop, and a push to the same branch
     # under the same PR; no new PR, no new branch. Its built comment says
-    # what the rebase came to. Refused for a node without an open PR, and
-    # under a job: the dispatched rework pass is plans#128's phase 2.
+    # what the rebase came to, and the PR's body is refreshed: the stamp
+    # and fork-point marker move to the base the branch now sits on.
+    # Refused for a node without an open PR, and for a branch a hand took
+    # (dev#1339; plans#128's *human-took-it* rule): every commit dev makes
+    # on a node's branch is authored as dev under either executor, so a
+    # head commit with another author is a person's, and the PR is theirs
+    # to finish — a rework would squash their commit into dev's.
+    #
+    # Dispatched (dev#1339), the rework runs as the App like a build: the
+    # rebased commit is new to the remote, so the workflow changes the
+    # branch carried — pushed by an operator's `--local` pass or applied
+    # by `apply-workflows` — are taken out of it before the agent runs and
+    # left in the tree, where the sweep withholds them with the agent's
+    # own as this pass's patch under the built comment; the PR is labelled
+    # `workflows-patch` again and its body points at the patch.
     class NodePass
       extend T::Sig
 
@@ -79,9 +92,9 @@ module Dev
       # A rework was asked of a node with no open PR: nothing to rework.
       class NoPullRequestError < RuntimeError; end
 
-      # A rework was asked under a job: it runs on this machine alone
-      # (plans#128, *the hand's path lands first, on the local executor*).
-      class ReworkDispatchedError < RuntimeError; end
+      # A rework was asked of a branch whose head commit is not dev's: a
+      # person took the PR, and it is theirs to finish (plans#128).
+      class BranchTakenError < RuntimeError; end
 
       # A label the pass writes — `workflows-patch` on the PR, `failed` on
       # the node — did not read back as written.
@@ -166,7 +179,7 @@ module Dev
       # @param job [NodeJob] the job's facts
       # @return [Result]
       # @raise [ManualNodeError, NotReadyError, NotANodeError] a preflight refusal, before any mark
-      # @raise [NoPullRequestError, ReworkDispatchedError] a rework's preflight refusal, before any mark
+      # @raise [NoPullRequestError, BranchTakenError, NodeCheckout::BranchGoneError] a rework's preflight refusal, before any mark
       # @raise [LabelError] the `failed` label did not read back as written — at the ⏳ step, marked ❌
       #   like any failure; at the ❌ step, raised in the failure's place with it as the cause
       # @raise [NoOutcomeError] the agent changed nothing and stated no completion — marked ❌ like any failure
@@ -177,7 +190,7 @@ module Dev
         node = node_of(reach, job)
         pull_request = T.let(nil, T.nilable(PullRequest))
         if job.rework
-          pull_request = refuse_unless_reworkable(job, reach, node)
+          pull_request = refuse_unless_reworkable(reach, node)
         else
           refuse_unless_ready(reach, node)
         end
@@ -233,23 +246,27 @@ module Dev
         raise NotReadyError, "#{node.ref} is #{state.serialize}#{detail.empty? ? "" : " (#{detail})"} — nothing to build"
       end
 
-      # A rework's preflight: on this machine, of a built node — one with
-      # an open PR to rework.
+      # A rework's preflight: of a built node — one with an open PR to
+      # rework — whose branch is still dev's: its head as origin has it
+      # authored as dev (dev#1339). A head a person authored means they
+      # took the PR, and a rework would squash their commit into dev's.
       #
       # @return [PullRequest] the node's open PR
-      # @raise [ReworkDispatchedError] the pass runs in a job
       # @raise [NoPullRequestError] the node has no open PR
-      sig { params(job: NodeJob, reach: Reach, node: Node).returns(PullRequest) }
-      def refuse_unless_reworkable(job, reach, node)
-        unless job.local?
-          raise ReworkDispatchedError, "a rework runs on this machine alone — `dev plan build-node #{job.plan} #{job.node} --rework --local`; " \
-            "the dispatched rework pass is plans#128's phase 2"
-        end
-
+      # @raise [BranchTakenError] the branch's head is a person's commit
+      # @raise [NodeCheckout::BranchGoneError] origin no longer has the branch
+      sig { params(reach: Reach, node: Node).returns(PullRequest) }
+      def refuse_unless_reworkable(reach, node)
         state = Derivation.new(reach: reach).of(node.ref).state
         pull_request = node.pull_request
         if state != State::Built || pull_request.nil? || pull_request.merged?
           raise NoPullRequestError, "#{node.ref} is #{state.serialize} with no open PR — nothing to rework"
+        end
+
+        head = @ui.spin("Reading #{node.branch}'s head off #{NodeCheckout::REMOTE}") { @checkout.head_of(branch: node.branch) }
+        unless head.by_dev?
+          raise BranchTakenError, "#{node.branch} was taken: its head #{head.sha[0, 7]} is #{head.author}'s commit, not dev's — " \
+            "#{pull_request.url} is theirs to finish; a rework runs on a branch of dev's commits alone"
         end
 
         pull_request
@@ -277,8 +294,9 @@ module Dev
 
       # The rework pass proper (dev#1333), in a worktree on the PR's head:
       # rebased onto the PR's base — the agent resolving a stop, the
-      # rebase continued — made runnable, worked in, pushed back, marked,
-      # removed.
+      # rebase continued — the carried workflow changes taken out of the
+      # rebased commit under the App (dev#1339), made runnable, worked in,
+      # pushed back, the PR's body refreshed, marked, removed.
       #
       # @param pull_request [PullRequest] the node's open PR
       # @param comment [Issues::Comment] the ⏳ comment, edited into the outcome
@@ -287,23 +305,46 @@ module Dev
         params(job: NodeJob, reach: Reach, node: Node, pull_request: PullRequest, marks: NodeMarks, comment: Issues::Comment).returns(Result)
       end
       def rework(job, reach, node, pull_request, marks, comment)
-        base = @ui.spin("Reading #{pull_request.url}'s base") { @pull_requests.fetch(pull_request.url).base }
+        detail = @ui.spin("Reading #{pull_request.url}'s base") { @pull_requests.fetch(pull_request.url) }
         worktree = stand_on_head(node)
         worktree.ensure_clean!
-        rebase = @ui.step("Rebasing #{node.branch} onto #{base}") { worktree.rebase(onto: base) }
+        rebase = @ui.step("Rebasing #{node.branch} onto #{detail.base}") { worktree.rebase(onto: detail.base) }
         resolve_conflicts(job, reach, node, pull_request, worktree, rebase) if rebase.in_progress?
+        carried = strip_carried_workflows(job, worktree, rebase)
         make_runnable(worktree)
         brief = @ui.spin("Assembling #{node.ref}'s brief") do
-          @assembler.assemble(reach, node, bases: [], rework: rework_of(pull_request, node, rebase, stopped: false))
+          @assembler.assemble(reach, node, bases: [], rework: rework_of(pull_request, node, rebase, stopped: false, carried: carried))
         end
         run = run_agent(job, node, brief, worktree)
-        rebased = NodeMarks::Rebased.new(base: base, conflicts: rebase.conflicts)
+        rebased = NodeMarks::Rebased.new(base: detail.base, conflicts: rebase.conflicts)
         stamp = BuildStamp.new(node: node.ref, base: rebase.base_head, model: run.model, parent_synced_at: parent_synced_at(reach, node))
-        result = mark_outcome(node, marks, comment, push_rework(job, node, pull_request, worktree, run, rebased), rebased: rebased)
+        pushed = push_rework(job, node, marks, detail, worktree, run, stamp, comment, rebased)
+        result = mark_outcome(node, marks, comment, pushed, rebased: rebased)
         remove(worktree)
         write_summary(job, marks, stamp, result)
         @ui.note(result.line)
         result
+      end
+
+      # Under the App identity, the workflow changes the rebased commit
+      # carries leave it for the tree (dev#1339): a commit new to the
+      # remote that touches `.github/workflows/**` is a push the App
+      # cannot make. The sweep after the agent's turn withholds them again,
+      # with the agent's own, as this pass's patch. A `--local` pass
+      # pushes as the operator and strips nothing.
+      #
+      # @return [WorkflowsPatch, nil] what the commit carried, now in the tree
+      sig { params(job: NodeJob, worktree: NodeWorktree, rebase: Rebase).returns(T.nilable(WorkflowsPatch)) }
+      def strip_carried_workflows(job, worktree, rebase)
+        return nil unless job.app_identity?
+
+        diff = @ui.spin("Reading the workflow changes #{worktree.branch} carries") { worktree.strip_workflows(since: rebase.base_head) }
+        return nil if diff.nil?
+
+        patch = WorkflowsPatch.new(diff: diff)
+        @ui.note("🧩 carrying #{patch.files.join(", ")} across the rebase uncommitted — the App identity cannot push workflows; " \
+          "the pass withholds them again as its patch.")
+        patch
       end
 
       # @return [NodeWorktree] the pass's worktree, on the PR's head
@@ -344,32 +385,48 @@ module Dev
         end
       end
 
+      # @param carried [WorkflowsPatch, nil] the workflow changes the pass left uncommitted in the tree
       # @return [Brief::Rework] the rework as the brief renders it
-      sig { params(pull_request: PullRequest, node: Node, rebase: Rebase, stopped: T::Boolean).returns(Brief::Rework) }
-      def rework_of(pull_request, node, rebase, stopped:)
-        Brief::Rework.new(pull_request_url: pull_request.url, branch: node.branch, base: rebase.base, conflicts: rebase.conflicts, stopped: stopped)
+      sig do
+        params(pull_request: PullRequest, node: Node, rebase: Rebase, stopped: T::Boolean, carried: T.nilable(WorkflowsPatch)).returns(Brief::Rework)
+      end
+      def rework_of(pull_request, node, rebase, stopped:, carried: nil)
+        Brief::Rework.new(
+          pull_request_url: pull_request.url, branch: node.branch, base: rebase.base, conflicts: rebase.conflicts, stopped: stopped,
+          carried_workflows: carried&.files || [],
+        )
       end
 
       # The rework's one end: what the agent left committed when it left
-      # anything, the branch pushed back under the same PR — against the
-      # head the pass fetched, so a commit made there meanwhile refuses
-      # the push.
+      # anything — the workflow changes withheld under the App (dev#1181),
+      # the carried ones among them — the branch pushed back under the
+      # same PR against the head the pass fetched, so a commit made there
+      # meanwhile refuses the push; then the PR's body refreshed (the
+      # stamp and fork-point marker on the base the branch now sits on, a
+      # pointer at the patch when one waits) and its `workflows-patch`
+      # label set or lifted by the patch.
       #
+      # @param detail [GithubPullRequests::Detail] the PR, as read before the rebase
+      # @param comment [Issues::Comment] the pass's comment, where the patch will sit
       # @return [Result]
       sig do
         params(
-          job: NodeJob, node: Node, pull_request: PullRequest, worktree: NodeWorktree, run: Dev::Agent::RunResult, rebased: NodeMarks::Rebased,
+          job: NodeJob, node: Node, marks: NodeMarks, detail: GithubPullRequests::Detail, worktree: NodeWorktree, run: Dev::Agent::RunResult,
+          stamp: BuildStamp, comment: Issues::Comment, rebased: NodeMarks::Rebased,
         ).returns(Result)
       end
-      def push_rework(job, node, pull_request, worktree, run, rebased)
-        @ui.spin("Pushing #{node.branch} back under #{pull_request.url}") do
-          worktree.commit("#{format(REWORK_COMMIT_SUBJECT, title: node.title)}\n\nRequested by @#{job.requester}") if worktree.stage_changes
+      def push_rework(job, node, marks, detail, worktree, run, stamp, comment, rebased)
+        worktree.stage_changes
+        patch = withhold_workflows(job, worktree)
+        @ui.spin("Pushing #{node.branch} back under #{detail.html_url}") do
+          worktree.commit("#{format(REWORK_COMMIT_SUBJECT, title: node.title)}\n\nRequested by @#{job.requester}") if worktree.staged?
           worktree.push(lease: worktree.base.sha)
+          @pull_requests.update_body(node.repo, detail.number, body: marks.pull_request_body(stamp, patch_comment_url: patch && comment.url))
         end
-        Result.new(
-          pull_request_url: pull_request.url, model: run.model,
-          line: "{{v}} reworked #{pull_request.url} — #{rebased.line}; model #{model_label(run)}, #{run.usage_label}",
-        )
+        label_patch(node, detail, patch, refreshed: true)
+        line = "{{v}} reworked #{detail.html_url} — #{rebased.line}; model #{model_label(run)}, #{run.usage_label}"
+        line = "#{line}; 🧩 workflow patch awaits `dev plan apply-workflows #{detail.html_url}`" if patch
+        Result.new(pull_request_url: detail.html_url, model: run.model, line: line, workflows_patch: patch)
       end
 
       # The ⏳ comment edited into the outcome's mark — ✅ Built with the

@@ -124,8 +124,11 @@ class Dev::Plan::BriefTest < Minitest::Test
   end
 
   # @return [Dev::Plan::Brief::Rework] the node's PR branch, rebased onto main
-  def rework(conflicts: [], stopped: false)
-    Dev::Plan::Brief::Rework.new(pull_request_url: "https://github.com/d3mlabs/dev/pull/9", branch: "ai/1075-build-node", base: "main", conflicts: conflicts, stopped: stopped)
+  def rework(conflicts: [], stopped: false, carried_workflows: [])
+    Dev::Plan::Brief::Rework.new(
+      pull_request_url: "https://github.com/d3mlabs/dev/pull/9", branch: "ai/1075-build-node", base: "main", conflicts: conflicts, stopped: stopped,
+      carried_workflows: carried_workflows,
+    )
   end
 
   EVERYONE = [["a", "d3mlabs/dev"], ["b", "d3mlabs/dev"], ["parent-author", "d3mlabs/dev"], ["root-author", "d3mlabs/plans"]].freeze
@@ -238,6 +241,35 @@ class Dev::Plan::BriefTest < Minitest::Test
     "applied cleanly"              | []                          | false   | "rebased onto main cleanly."
     "stopped on two conflicts"     | ["lib/a.rb", "test/a.rb"]   | true    | "being rebased onto main: git stopped on 2 conflicts; these paths carry conflict markers:\n- lib/a.rb\n- test/a.rb"
     "continued after a resolution" | ["lib/a.rb"]                | false   | "rebased onto main — 1 conflict resolved in the turn before this one (lib/a.rb); the rebase is continued."
+  end
+
+  # dev#1339: a dispatched rework leaves the workflow changes the branch
+  # carried uncommitted in the tree; the brief names them so the agent
+  # neither reverts nor mistakes them for its own leftovers.
+  test "a rework's REWORK section names the workflow files the pass left uncommitted in the tree, after the rebase's line, and says to leave them be — #{label}" do
+    When
+    text, = assemble(store, trusted: EVERYONE, bases: [], rework: rework(conflicts: conflicts, carried_workflows: [".github/workflows/ci.yml", ".github/workflows/release.yml"]))
+
+    Then
+    text.include?("#{section}\n\nThe PR's changes under `.github/workflows/` stand uncommitted in the tree — the surrounding tooling took them out of " \
+      "the rebased commit and carries them to the PR as a patch, since the identity pushing this pass cannot push workflows. They are the PR's own: " \
+      "leave them as they are unless the fix needs them changed, and do not revert them.\n- .github/workflows/ci.yml\n- .github/workflows/release.yml\n\n")
+
+    Where
+    label                          | conflicts    | section
+    "after a clean rebase"         | []           | "rebased onto main cleanly."
+    "after a resolved one"         | ["lib/a.rb"] | "rebased onto main — 1 conflict resolved in the turn before this one (lib/a.rb); the rebase is continued."
+  end
+
+  test "a rework carrying no workflow change says nothing of workflows in its REWORK section, stopped or not" do
+    When
+    clean, = assemble(store, trusted: EVERYONE, bases: [], rework: rework)
+    stopped, = assemble(store, trusted: EVERYONE, bases: [], rework: rework(conflicts: ["lib/a.rb"], stopped: true))
+
+    Then
+    !clean.include?("stand uncommitted in the tree")
+    !stopped.include?("stand uncommitted in the tree")
+    clean.include?("rebased onto main cleanly.\n\n#{Dev::Plan::Provenance::FENCE_RULE}")
   end
 
   test "a rework's fix-loop instructions name every check and the work rules, and end on the one end: the tree pushed back under the PR, no PR opened, no `Complete:` line" do
