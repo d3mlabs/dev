@@ -251,6 +251,7 @@ every open plan of the org plans repo and takes no ref.
 | `held` | ⏸️ | the `held` label on the node, or on its plan's root (*held by its plan*) — set by `new`/`link` at creation and by `hold`, lifted by `resume` or by `build` on its own ref |
 | `failed` | ❌ | the `failed` label on the node — set by its pass beside the ❌ comment, lifted by `resume` or by `build` on its own ref, taken off by the next pass at its ⏳; under the label, a latest run that failed without exiting — killed, or gone with its driver — or a failed run on GitHub, which says nothing of how its pass ended: the executor's fact, for a pass that could not write the label. A local pass that exited is judged by its label alone, so a node `resume` lifted runs again whatever its last record says |
 | `busy` | 🔒 | its latest run exited 75 (`EX_TEMPFAIL`) — the executor's fact |
+| `unmarked` | ⌛ | a leaf whose latest run succeeded and whose mark — the PR or the completed closure its pass left — the store has yet to show; the row says so (*its pass succeeded — the PR or completed closure it left is not yet read*), and the driver does not start it again in the gap. The executor's fact, for a leaf alone: a sub-plan's run is its driver's, and its success says nothing of the nodes |
 | `blocked` | ⛔ | a blocker that is none of done, no_changes, built on a PR that can merge; each named with why |
 | `manual` | ✋ | the `manual` label (set by `split --apply` on a `manual` entry of the plan's `## Subtasks`, or by hand), nothing left to wait for |
 | `placeholder` | ⚠️ | open and unblocked, in a repo this machine has no checkout of — the executor's fact; `dev plan build` alone derives it |
@@ -280,7 +281,7 @@ run's own exit status (a pass works in a worktree of its own since
 dev#1143 and no longer takes that exit for a held checkout; the state
 stays in the stream's schema). Runs are
 the executor's facts: `dev plan build` reads them off its `Plan::Executor`
-and derives `running`, `queued`, `busy` and `placeholder` from them, and
+and derives `running`, `queued`, `busy`, `unmarked` and `placeholder` from them, and
 `failed` from a run whose pass left no label; `dev plan graph` asks no
 executor, shows no run, and never derives those states — `failed` it
 reads from the label alone.
@@ -878,9 +879,14 @@ A node whose pass failed carries the `failed` label and keeps that state
 until the label or the closure changes it — `dev plan resume <ref>`
 clears it, `dev plan build <ref>` on the node's own ref clears it before
 the first pass, a PR or a closure outranks it; the driver does not retry
-it. A node whose run exited busy keeps that state the same way. A node
-whose run succeeded is not started again while GitHub has yet to show
-its mark: the next read shows the PR or the closure.
+it. A node whose run exited busy keeps that state the same way. A leaf
+whose run succeeded reads `unmarked` while GitHub has yet to show its
+mark, and is not started again: the next read shows the PR or the
+closure. A sub-plan is never unmarked — its run is its driver's, and a
+driver that ended at a lull or its tally leaves the sub-plan derived
+from its nodes, ready again for a driver while a leaf under it is
+(dev#1280's stall, fixed by dev#1291). The driver starts what derives
+`ready`, and reads nothing of a run's outcome itself.
 
 **A conflicting or red PR.** A built node whose PR reads 💥
 `conflicting` (its head does not merge into its base) or ❌ `red` (a

@@ -163,6 +163,16 @@ module BoardStreamFixtures
     spawn("true").tap { |pid| Process.wait(pid) }
   end
 
+  # The parent driver's run of demo#10: the pass over, succeeded — the
+  # one `board_plan`'s PR 110 is the mark of. A plan whose demo#10 has no
+  # PR would read the record as a mark not yet shown (`unmarked`,
+  # dev#1291), so a test over such a plan names the parent's runs itself.
+  #
+  # @return [Dev::Plan::BuildRecord::RunRecord]
+  def demo_10_run
+    run_record("demo#10", id: "20261223T100000Z-0010", status: Dev::Plan::Run::Status::Completed, outcome: Dev::Plan::Run::Outcome::Success)
+  end
+
   # Real record files under `dir`: the parent's record holding `parent`
   # and, as `child`, the sub-plan driver's under the dispatch id the
   # parent's stream names, its node's log written. Each record holds the
@@ -175,15 +185,16 @@ module BoardStreamFixtures
   # are `dir/.cursor/plans/`.
   #
   # @param reach [Boolean] whether the parent's build is a `--reach` one
+  # @param parent_runs [Array<Dev::Plan::BuildRecord::RunRecord>] the node runs the parent's record holds
   # @return [Array(Dev::Plan::BuildRecords, Dev::Plan::BuildRecord)] the records, and the parent's
-  def records_of(dir, parent: parent_stream, child: child_stream, pid: stand_in_driver, reach: true)
+  def records_of(dir, parent: parent_stream, child: child_stream, pid: stand_in_driver, reach: true, parent_runs: [demo_10_run])
     records = Dev::Plan::BuildRecords.new(root: Pathname(dir) / "builds")
     facts = Dev::Plan::BuildRecord::Driver.new(
       ref: ref("plans#1"), pid: pid, command: "dev plan build #{PLANS}#1 --local", started_at: Time.now, checkout: Pathname(dir), reach: reach, local: true,
     )
     record = records.create(id: PARENT_ID, driver: facts)
     parent.each { |event| record.stream_path.open("a") { |stream| stream.write("#{JSON.generate(event)}\n") } }
-    record.write_run(run_record("demo#10", id: "20261223T100000Z-0010", status: Dev::Plan::Run::Status::Completed, outcome: Dev::Plan::Run::Outcome::Success))
+    parent_runs.each { |run| record.write_run(run) }
     if child
       sub = records.create(id: CHILD_ID, driver: Dev::Plan::BuildRecord::Driver.new(
         ref: ref("plans#2"), pid: Process.pid, command: "dev plan build #{PLANS}#2 --local", started_at: Time.now, checkout: Pathname(dir), local: true,

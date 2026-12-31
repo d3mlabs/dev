@@ -20,6 +20,7 @@ module Dev
     # | held        | ⏸️    | the `held` label on the node or on its plan's root            |
     # | failed      | ❌    | its latest run concluded failure                              |
     # | busy        | 🔒    | its latest run ended in the node job's `busy` exit            |
+    # | unmarked    | ⌛    | a leaf whose latest run succeeded and whose mark — a PR, a completed closure — the store has yet to show (dev#1291) |
     # | blocked     | ⛔    | a blocker that is not done, not built and not closed as not planned |
     # | manual      | ✋    | the `manual` label, open, nothing left to wait for            |
     # | ready       | 🟢    | open, unblocked, nothing dispatched: what the driver dispatches next |
@@ -36,6 +37,7 @@ module Dev
         Held = new("held")
         Failed = new("failed")
         Busy = new("busy")
+        Unmarked = new("unmarked")
         Blocked = new("blocked")
         Manual = new("manual")
         Ready = new("ready")
@@ -49,7 +51,8 @@ module Dev
       #
       # @return [String] one emoji, a variation selector included where
       #   the glyph carries one (🛠️, ⏸️, ⚠️); done is ✅, the mark the
-      #   node's comment ends on, and built keeps 🛠️ — the two read apart
+      #   node's comment ends on, and built keeps 🛠️ — the two read apart;
+      #   unmarked is ⌛, the sand run through, beside running's ⏳
       sig { returns(String) }
       def glyph
         case self
@@ -61,6 +64,7 @@ module Dev
         when Held then "⏸️"
         when Failed then "❌"
         when Busy then "🔒"
+        when Unmarked then "⌛"
         when Blocked then "⛔"
         when Manual then "✋"
         when Ready then "🟢"

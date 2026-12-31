@@ -21,14 +21,20 @@ module Dev
     # built; a run in progress / queued → running / queued; the `held`
     # label on it or its plan's root → held; the `failed` label on it
     # (plans#133, *the failure is a mark on the node*) or a run that
-    # failed without exiting / exited busy → failed / busy; a blocker that is not done,
+    # failed without exiting / exited busy → failed / busy; a run that
+    # succeeded → unmarked, the pass's mark — a PR, a completed closure —
+    # not yet read, so the leaf is not started again in the gap
+    # (dev#1291); a blocker that is not done,
     # not built, not closed as not planned → blocked, naming each; the
     # `manual` label → manual; a repo the executor cannot run →
     # placeholder; else ready. A sub-plan derives from its nodes: done
     # when all are finished, else the hold, its own run, the label, its
     # blockers, then what its nodes are doing — running, queued, failed,
     # busy, built (every node built or finished), else ready for its
-    # driver.
+    # driver. A sub-plan's run is its driver's, and its success says the
+    # driver ended — at its tally or at a lull — nothing of its nodes:
+    # the sub-plan is never unmarked, and a leaf ready under it makes it
+    # ready for a driver again (dev#1280's stall).
     #
     # Whether a blocker lets its dependents proceed is this derivation's
     # rule too (`satisfies_dependents?`, dev#1180): a finished blocker
@@ -78,6 +84,9 @@ module Dev
         # workflow diff in the pass's comment never reached the tree
         # (dev#1181). The wall held; the work is not whole.
         PATCH_UNAPPLIED = "merged with its workflow patch unapplied"
+        # The leaf's pass succeeded and left its mark on GitHub, which
+        # the store has yet to show (dev#1291): the reason of `unmarked`.
+        UNSEEN_MARK = "its pass succeeded — the PR or completed closure it left is not yet read"
 
         sig { returns(State) }
         attr_reader :state
@@ -103,14 +112,15 @@ module Dev
         end
 
         # The reason in words: `held by its plan`, `blocked by a (held by
-        # its plan), b (ready)` — refs spelled from `from` when given — or
-        # the done node's caveat.
+        # its plan), b (ready)` — refs spelled from `from` when given —
+        # the unmarked leaf's unseen mark, or the done node's caveat.
         #
         # @param from [String, nil] "owner/repo" to shorten refs against
         # @return [String, nil] nil when the state needs no reason
         sig { params(from: T.nilable(String)).returns(T.nilable(String)) }
         def reason(from: nil)
           return hold if hold
+          return UNSEEN_MARK if state == State::Unmarked
           return caveat if waits_on.empty?
 
           "blocked by " + waits_on.map { |wait| "#{from ? wait.ref.relative_to(from) : wait.ref} (#{wait.why})" }.join(", ")
@@ -188,6 +198,7 @@ module Dev
         return Derived.new(state: State::Held, hold: hold) if hold
         return Derived.new(state: State::Failed) if failed?(node, run)
         return Derived.new(state: State::Busy) if run&.outcome == Run::Outcome::Busy
+        return Derived.new(state: State::Unmarked) if run&.outcome == Run::Outcome::Success
 
         waits = waits_of(node)
         return Derived.new(state: State::Blocked, waits_on: waits) unless waits.empty?
@@ -208,6 +219,8 @@ module Dev
         hold = hold_of(node)
         return Derived.new(state: State::Held, hold: hold) if hold
 
+        # The run is the sub-plan's driver: a success is the driver's end,
+        # never a mark left on the sub-plan, so it reads nothing here.
         run = @runs[node.ref]
         return Derived.new(state: State::Running) if run&.status == Run::Status::InProgress
         return Derived.new(state: State::Queued) if run&.status == Run::Status::Queued

@@ -1070,9 +1070,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
     When
     accessor.push(nil, org: false)
 
-    Then
+    Then "the node's pass succeeded with no mark read yet — unmarked, not a pass in flight"
     issues.get(REPO, 1).body.include?("**Recommendation: two.**")
-    ui.rows.include?([:note, "{{i}} demo#2 (ready) links #key-decisions, #decision-one-store — changed by this push", 1])
+    ui.rows.include?([:note, "{{i}} demo#2 (unmarked) links #key-decisions, #decision-one-store — changed by this push", 1])
     ui.rows.none? { |row| row[1].include?("previous body") }
 
     Cleanup
@@ -2225,6 +2225,33 @@ class Dev::Plan::AccessorTest < Minitest::Test
     JSON.parse(out.string)["nodes"].to_h { |node| [node["ref"], [node["state"], node["run"]]] }.slice("d3mlabs/ai-flow#253", "d3mlabs/ai-flow#252") == {
       "d3mlabs/ai-flow#253" => ["failed", "local:20261223T090100Z-ab00"],
       "d3mlabs/ai-flow#252" => ["running", "local:20261223T090100Z-ab00"],
+    }
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "graph shows a leaf whose local pass succeeded with no mark read yet as ⌛ unmarked, the unseen mark on its row (dev#1291)" do
+    Given "plans#95's driver ran ai-flow#231 to success; the store shows no PR on it yet"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    out = StringIO.new
+    other_build(
+      dir, id: "20261223T090000Z-0001", driver_ref: Dev::Plan::IssueRef.parse("plans#95", default_repo: REPO),
+      runs: [["ai-flow#231", Dev::Plan::Run::Outcome::Success]],
+    )
+
+    When
+    build_graph_env(dir, ui: ui).graph("plans#95")
+    build_graph_env(dir).graph("plans#95", json: true, out: out)
+
+    Then
+    ui.rows.select { |(kind, _, _)| kind == :note }.first(2) == [
+      [:note, "⌛ unmarked    ai-flow#231  Build node — local:20261223T090100Z-ab00", 1],
+      [:note, "                            ↳ its pass succeeded — the PR or completed closure it left is not yet read", 1],
+    ]
+    JSON.parse(out.string)["nodes"].find { |node| node["ref"] == "d3mlabs/ai-flow#231" }.slice("state", "glyph", "reason") == {
+      "state" => "unmarked", "glyph" => "⌛", "reason" => "its pass succeeded — the PR or completed closure it left is not yet read"
     }
 
     Cleanup

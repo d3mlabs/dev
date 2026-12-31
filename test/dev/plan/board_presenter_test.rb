@@ -86,8 +86,8 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
   #
   # @param runs [Array<Dev::Plan::BuildRecord::RunRecord>] runs the parent's record holds beyond the fixture's
   def presenter_over(dir, plan: board_plan, parent: parent_stream, child: child_stream, pid: stand_in_driver, issues: FakeLabelStore.new,
-    size: [12, 120], reach: true, runs: [])
-    records, record = records_of(dir, parent: parent, child: child, pid: pid, reach: reach)
+    size: [12, 120], reach: true, runs: [], parent_runs: [demo_10_run])
+    records, record = records_of(dir, parent: parent, child: child, pid: pid, reach: reach, parent_runs: parent_runs)
     runs.each { |run| record.write_run(run) }
     pull_files(dir, plan) if plan
     view = FakeBoardView.new(size: size)
@@ -261,10 +261,10 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
   end
 
   test "r on a held root takes `held` off the plan through the store and says so; the root and the leaf it held read as the readback derives them in the same frame (dev#1281)" do
-    Given
+    Given "a held plan over a leaf no pass has run yet"
     dir = Dir.mktmpdir("dev-plan-board-")
     issues = FakeLabelStore.new.seed(ref("plans#1"), "held")
-    presenter, view, record = presenter_over(dir, plan: leaf_plan(plan_labels: ["held"]), parent: [], child: nil, issues: issues)
+    presenter, view, record = presenter_over(dir, plan: leaf_plan(plan_labels: ["held"]), parent: [], child: nil, issues: issues, parent_runs: [])
 
     When
     presenter.on_key(Key::Resume)
@@ -709,10 +709,10 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
   # The board's acts (dev#1226): the store's writes and the record's
   # flag, each applied to the model in the same call (dev#1281).
   test "h puts `held` on the focused node through the store, the row reads held in the same frame and the footer says so until the next key; the driver is woken" do
-    Given
+    Given "a leaf no pass has run yet"
     dir = Dir.mktmpdir("dev-plan-board-")
     issues = FakeLabelStore.new
-    presenter, view, record = presenter_over(dir, plan: leaf_plan, parent: [], child: nil, issues: issues)
+    presenter, view, record = presenter_over(dir, plan: leaf_plan, parent: [], child: nil, issues: issues, parent_runs: [])
     TO_LEAF.each { |key| presenter.on_key(key) }
     before = [record.woken_at, view.last_frame.rows.fetch(1).mark, view.last_frame.keys]
 
@@ -740,12 +740,12 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
   # What the store answers is what the row derives from (dev#1281): the
   # readback's labels onto the node, every row derived again.
   test "#{label}: the key's frame shows the row as the readback derives it, the footer the act's word; the driver is woken on a write alone" do
-    Given "the leaf's file and the store both carrying the marks; under `blocked`, a sibling the leaf waits on"
+    Given "the leaf's file and the store both carrying the marks, no pass run yet; under `blocked`, a sibling the leaf waits on"
     dir = Dir.mktmpdir("dev-plan-board-")
     issues = FakeLabelStore.new.seed(ref("demo#10"), *carried)
     plan = leaf_plan(labels: carried, blocked_by: blocked ? ["demo#11"] : [])
     plan.add("demo#11", title: "Blocker", parent: "plans#1") if blocked
-    presenter, view, record = presenter_over(dir, plan: plan, parent: [], child: nil, issues: issues)
+    presenter, view, record = presenter_over(dir, plan: plan, parent: [], child: nil, issues: issues, parent_runs: [])
     TO_LEAF.each { |earlier| presenter.on_key(earlier) }
     before = view.last_frame.rows.fetch(1)
 
