@@ -4413,7 +4413,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     !screen.open?
     screen.frames.fetch(0).fetch(0) == "running · #{record.id} · 3 findings (0 failures)"
     # The focused row is the plan's root (dev#1282), nothing holding it: `h`, not `r` (dev#1226); `f` while the driver runs (dev#1281).
-    screen.last_frame.fetch(-1) == "↑↓ move · ⏎ fold · ← → fold · h hold · p pause · f refresh · o open link · q detach"
+    screen.last_frame.fetch(-1) == "↑↓ move · ⏎ fold · ← → fold · h hold · a assign · u release · p pause · f refresh · o open link · q detach"
     screen.last_frame.any? { |line| line.include?("demo#10  Base") }
     notes(ui) == [DETACHED_LINE]
 

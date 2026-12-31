@@ -26,6 +26,8 @@ class Dev::Plan::BoardActsTest < Minitest::Test
   FAILED = Dev::Plan::ResumableMark::FAILED
   REPO = "d3mlabs/demo"
   PLANS = "d3mlabs/plans"
+  # The org's build user, whom `a` hands a row to (dev#1299).
+  BUILD_USER = Dev::Plan::DriverIdentity::BUILD_USER_LOGIN
 
   def ref(text)
     Dev::Plan::IssueRef.parse(text, default_repo: REPO, default_org: "d3mlabs")
@@ -90,11 +92,12 @@ class Dev::Plan::BoardActsTest < Minitest::Test
   end
 
   # plans#1's reach: the plan in the plan labels and assignees given,
-  # demo#10 its base in the labels given, demo#11 waiting on it.
-  def reach_of(labels: [], plan_labels: [], assignees: [])
+  # demo#10 its base in the labels and own assignees given, demo#11
+  # waiting on it.
+  def reach_of(labels: [], plan_labels: [], assignees: [], node_assignees: [])
     store = FakePlanStore.new
       .add("plans#1", title: "The plan", labels: plan_labels, assignees: assignees)
-      .add("demo#10", title: "Base", parent: "plans#1", labels: labels)
+      .add("demo#10", title: "Base", parent: "plans#1", labels: labels, assignees: node_assignees)
       .add("demo#11", title: "Dependent", parent: "plans#1", blocked_by: ["demo#10"])
     Dev::Plan::GraphReader.new(store: store).reach(ref("plans#1"))
   end
@@ -122,6 +125,7 @@ class Dev::Plan::BoardActsTest < Minitest::Test
         Acts::Acted.new(act: Acts::Act::Resume, ref: ref("demo#10"), written: true, lifted: [HELD]),
         Acts::Acted.new(act: Acts::Act::Hold, ref: ref("demo#11"), written: true),
         Acts::Acted.new(act: Acts::Act::Hold, ref: ref("demo#10"), written: true, claimed: identity),
+        Acts::Acted.new(act: Acts::Act::Hold, ref: ref("demo#10"), written: true, released: identity),
       ],
     )
     assert_value_semantics(
@@ -441,6 +445,183 @@ class Dev::Plan::BoardActsTest < Minitest::Test
     issues.labels(ref("plans#1")) == []
     refused == Acts::Refused.new(act: Acts::Act::Drive, ref: ref("plans#1"), reason: "still carries `held` after the write")
     stuck.assignees(ref("plans#1")) == ["jp"]
+  end
+
+  # plans#139, *the driver is the assignee* (dev#1299): the board's `a` is
+  # the hand-off — the build user onto the row's assignees, read back, the
+  # model re-derived — and lifts no hold; `r` is the other event.
+  test "assign hands a held plan to the build user — assigned beside its owner, read back onto the model as its driver — the hold untouched, the driver woken" do
+    Given "alice's plan, held; its driver's record"
+    dir = Dir.mktmpdir("dev-plan-acts-")
+    record = record_in(dir)
+    issues = FakeLabelStore.new.seed(ref("plans#1"), "held")
+    issues.seed_assignee(ref("plans#1"), "alice")
+    acts = Acts.new(issues: issues, store: FakePlanStore.new)
+    reach = reach_of(plan_labels: ["held"], assignees: ["alice"])
+    model = Dev::Plan::BoardModel.derive(reach: reach, runs: {}, upstream: false)
+
+    When
+    result = acts.assign(ref("plans#1"), reach: reach, model: model, record: record)
+
+    Then "one write, of the assignee; `held` is still on the issue and on the rows; the build user drives the tree"
+    result == Acts::Acted.new(act: Acts::Act::Assign, ref: ref("plans#1"), written: true)
+    result.line(from: PLANS) == "handed plans#1 to `#{BUILD_USER}`"
+    issues.writes == [[:assign, "#{PLANS}#1", BUILD_USER]]
+    issues.assignees(ref("plans#1")) == ["alice", BUILD_USER]
+    issues.labels(ref("plans#1")) == ["held"]
+    derived(model) == [["demo#10", State::Held, "held by its plan"], ["demo#11", State::Held, "held by its plan"]]
+    model.reach.driver_of(ref("plans#1")) == identity(BUILD_USER)
+    model.reach.driver_of(ref("demo#10")) == identity(BUILD_USER)
+    record.woken_at.is_a?(Time)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "assign on a node hands that node alone: its own assignees carry the build user, its siblings still inherit the plan's driver" do
+    Given
+    issues = FakeLabelStore.new
+    acts = Acts.new(issues: issues, store: FakePlanStore.new)
+    reach = reach_of(assignees: ["jp"])
+    model = Dev::Plan::BoardModel.derive(reach: reach, runs: {}, upstream: false)
+
+    When
+    result = acts.assign(ref("demo#10"), reach: reach, model: model)
+
+    Then
+    result == Acts::Acted.new(act: Acts::Act::Assign, ref: ref("demo#10"), written: true)
+    result.line == "handed #{REPO}#10 to `#{BUILD_USER}`"
+    issues.writes == [[:assign, "#{REPO}#10", BUILD_USER]]
+    model.reach.driver_of(ref("demo#10")) == identity(BUILD_USER)
+    model.reach.driver_of(ref("demo#11")) == identity
+    model.reach.driver_of(ref("plans#1")) == identity
+  end
+
+  test "assign on a row already handed to the build user writes nothing and says so" do
+    Given
+    issues = FakeLabelStore.new
+    acts = Acts.new(issues: issues, store: FakePlanStore.new)
+
+    When
+    result = acts.assign(ref("plans#1"), reach: reach_of(assignees: ["jp", BUILD_USER]))
+
+    Then
+    result == Acts::Acted.new(act: Acts::Act::Assign, ref: ref("plans#1"), written: false)
+    result.line(from: PLANS) == "plans#1 is already handed to `#{BUILD_USER}`"
+    issues.writes == []
+  end
+
+  test "an assign the store refuses, or whose readback lacks the build user, is a Refused with the port's words: #{label}" do
+    Given
+    issues = FakeLabelStore.new
+    posture.call(issues)
+    acts = Acts.new(issues: issues, store: FakePlanStore.new)
+    model = Dev::Plan::BoardModel.derive(reach: reach_of, runs: {}, upstream: false)
+
+    When
+    result = acts.assign(ref("plans#1"), reach: reach_of, model: model)
+
+    Then
+    result.is_a?(Acts::Refused)
+    result.act == Acts::Act::Assign
+    result.line(from: PLANS) == "plans#1 could not be handed to `#{BUILD_USER}` — #{words}"
+    model.reach.driver_of(ref("plans#1")).nil?
+
+    Where
+    label                    | posture                                  | words
+    "the readback lacks it"  | ->(store) { store.stick_assignees! }     | "#{BUILD_USER} could not be assigned to #{PLANS}#1: not among its assignees after the write"
+    "the store refuses"      | ->(store) { store.refuse_assign! }       | "gh api repos/#{PLANS}/issues/1/assignees failed: HTTP 403"
+  end
+
+  # The board's `u` is the undoing: the driving identity among the row's
+  # own assignees off, so a node inherits and a root becomes nobody's.
+  test "release on a node takes #{label} off its assignees, read back onto the model: the node derives its driver from its plan again — or from the owner left beside it" do
+    Given "jp's plan; demo#10 handed to #{label}, its own driver"
+    dir = Dir.mktmpdir("dev-plan-acts-")
+    record = record_in(dir)
+    issues = FakeLabelStore.new
+    assignees.each { |login| issues.seed_assignee(ref("demo#10"), login) }
+    acts = Acts.new(issues: issues, store: FakePlanStore.new)
+    reach = reach_of(assignees: ["jp"], node_assignees: assignees)
+    model = Dev::Plan::BoardModel.derive(reach: reach, runs: {}, upstream: false)
+    before = model.reach.driver_of(ref("demo#10"))
+
+    When
+    result = acts.release(ref("demo#10"), reach: reach, model: model, record: record)
+
+    Then
+    before == identity(released)
+    result == Acts::Acted.new(act: Acts::Act::Release, ref: ref("demo#10"), written: true, released: identity(released))
+    result.line == "released #{REPO}#10 from `#{released}`"
+    issues.writes == [[:unassign, "#{REPO}#10", released]]
+    issues.assignees(ref("demo#10")) == left
+    model.reach.driver_of(ref("demo#10")) == identity(after)
+    record.woken_at.is_a?(Time)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                              | assignees                | released    | left       | after
+    "the build user"                   | [BUILD_USER]             | BUILD_USER  | []         | "jp"
+    "the build user beside its owner"  | ["alice", BUILD_USER]    | BUILD_USER  | ["alice"]  | "alice"
+    "a developer"                      | ["alice"]                | "alice"     | []         | "jp"
+  end
+
+  test "release on a root takes its driver off: the root, and every node inheriting from it, derives as nobody's" do
+    Given
+    issues = FakeLabelStore.new
+    issues.seed_assignee(ref("plans#1"), "jp")
+    acts = Acts.new(issues: issues, store: FakePlanStore.new)
+    reach = reach_of(assignees: ["jp"])
+    model = Dev::Plan::BoardModel.derive(reach: reach, runs: {}, upstream: false)
+
+    When
+    result = acts.release(ref("plans#1"), reach: reach, model: model)
+
+    Then
+    result == Acts::Acted.new(act: Acts::Act::Release, ref: ref("plans#1"), written: true, released: identity)
+    result.line(from: PLANS) == "released plans#1 from `jp`"
+    issues.assignees(ref("plans#1")) == []
+    model.reach.driver_of(ref("plans#1")).nil?
+    model.reach.driver_of(ref("demo#10")).nil?
+  end
+
+  test "release on a row with no driver of its own — a node inheriting its plan's — writes nothing and says so" do
+    Given
+    issues = FakeLabelStore.new
+    acts = Acts.new(issues: issues, store: FakePlanStore.new)
+
+    When
+    result = acts.release(ref("demo#10"), reach: reach_of(assignees: ["jp"]))
+
+    Then
+    result == Acts::Acted.new(act: Acts::Act::Release, ref: ref("demo#10"), written: false)
+    result.line == "#{REPO}#10 has no driver of its own to release"
+    issues.writes == []
+  end
+
+  test "a release the store refuses, or whose readback still lists the login, is a Refused with the port's words: #{label}" do
+    Given
+    issues = FakeLabelStore.new
+    issues.seed_assignee(ref("plans#1"), "jp")
+    posture.call(issues)
+    acts = Acts.new(issues: issues, store: FakePlanStore.new)
+    model = Dev::Plan::BoardModel.derive(reach: reach_of(assignees: ["jp"]), runs: {}, upstream: false)
+
+    When
+    result = acts.release(ref("plans#1"), reach: reach_of(assignees: ["jp"]), model: model)
+
+    Then
+    result.is_a?(Acts::Refused)
+    result.act == Acts::Act::Release
+    result.line(from: PLANS) == "plans#1 could not be released — #{words}"
+    model.reach.driver_of(ref("plans#1")) == identity
+
+    Where
+    label                       | posture                                  | words
+    "the readback still has it" | ->(store) { store.stick_assignees! }     | "jp could not be unassigned from #{PLANS}#1: still among its assignees after the write"
+    "the store refuses"         | ->(store) { store.refuse_assign! }       | "gh api repos/#{PLANS}/issues/1/assignees failed: HTTP 403"
   end
 
   test "a pause the system refuses — the record's directory gone — is a Refused with the system's words" do

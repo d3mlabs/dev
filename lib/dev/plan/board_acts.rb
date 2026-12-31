@@ -16,7 +16,7 @@ require_relative "store"
 module Dev
   module Plan
     # The one application service behind `dev plan hold`/`resume` and the
-    # board's `h`, `r`, `p` and `b` (plans#135, *one application service
+    # board's `h`, `r`, `p`, `b`, `a` and `u` (plans#135, *one application service
     # behind the verbs and the keys*): each act is a write to the store
     # or to the driver's record, a readback, and the verdict the readback
     # gives — `Acted`, saying what was written and what the store answers
@@ -56,10 +56,21 @@ module Dev
     # refused, naming the login, when another identity does; the ref's
     # marks lifted; a driver's `paused` flag lifted. `open` claims
     # nothing: a plan opens as it is, for `b` to claim.
+    #
+    # Handing is assigning (plans#139, *the driver is the assignee*;
+    # dev#1299): `assign` is the board's `a` — the org's build user onto
+    # a row's assignees, so the org's relays drive the row's plan or
+    # node, no hold lifted (`r` does that, and each is an event a relay
+    # ticks on) — and `release` its `u`: the driving identity among the
+    # row's own assignees taken off, so a node inherits its plan's
+    # driver again and a root becomes nobody's. Each is judged by the
+    # assignees read back, applied to the model, and wakes the driver —
+    # whose next pass puts the row's `state` event, the login on it, on
+    # the stream.
     class BoardActs
       extend T::Sig
 
-      # The five acts, each one write and its readback.
+      # The seven acts, each one write and its readback.
       class Act < T::Enum
         enums do
           # `held` onto an issue: `dev plan hold`, the board's `h`.
@@ -73,6 +84,10 @@ module Dev
           Drive = new("drive")
           # A rework request into the driver's record: `dev plan rework`.
           Rework = new("rework")
+          # The org's build user onto an issue's assignees: the board's `a`.
+          Assign = new("assign")
+          # The driving identity off an issue's own assignees: the board's `u`.
+          Release = new("release")
         end
       end
 
@@ -87,6 +102,7 @@ module Dev
           Act::Hold => "could not be held", Act::Resume => "could not be resumed",
           Act::Pause => "could not be paused", Act::Drive => "could not be driven from",
           Act::Rework => "could not be asked to rework",
+          Act::Assign => "could not be handed to `#{DriverIdentity::BUILD_USER_LOGIN}`", Act::Release => "could not be released",
         }.freeze,
         T::Hash[Act, String],
       )
@@ -109,6 +125,9 @@ module Dev
         # The identity a drive claimed the ref for (plans#139, *driving
         # is claiming*); nil when the identity already drove it.
         const :claimed, T.nilable(DriverIdentity), default: nil
+        # The identity a release took off the ref's assignees (dev#1299);
+        # nil when the ref had no driver of its own to release.
+        const :released, T.nilable(DriverIdentity), default: nil
 
         # What a resume says of the count it reset.
         COUNT_RESET = "reset the rework count"
@@ -121,7 +140,10 @@ module Dev
         # claimed for `jp` and lifted held`, `driving plans#1`, `plans#1
         # is already driven, and carries no mark`, `rework asked for
         # demo#10 — the row follows at the driver's next pass`, `a
-        # rework of demo#10 is already asked`.
+        # rework of demo#10 is already asked`, `handed demo#10 to
+        # `d3mlabs-buildhost``, `demo#10 is already handed to
+        # `d3mlabs-buildhost``, `released demo#10 from `jp``, `demo#10
+        # has no driver of its own to release`.
         #
         # @param from [String, nil] "owner/repo" the ref is shortened against; nil spells it whole
         # @return [String]
@@ -135,13 +157,15 @@ module Dev
           when Act::Pause then "paused #{subject}"
           when Act::Drive then written ? "driving #{subject}#{driven_words}" : "#{subject} is already driven, and carries no mark"
           when Act::Rework then written ? "rework asked for #{subject} — the row follows at the driver's next pass" : "a rework of #{subject} is already asked"
+          when Act::Assign then written ? "handed #{subject} to `#{DriverIdentity::BUILD_USER_LOGIN}`" : "#{subject} is already handed to `#{DriverIdentity::BUILD_USER_LOGIN}`"
+          when Act::Release then released_words(subject)
           else T.absurd(kind)
           end
         end
 
         sig { override.returns(T::Array[T.anything]) }
         def equality_members
-          [act, ref, written, lifted, count_reset, claimed]
+          [act, ref, written, lifted, count_reset, claimed, released]
         end
 
         private
@@ -159,6 +183,14 @@ module Dev
           identity = claimed
           words = (identity ? ["claimed for `#{identity.login}`"] : []) + lifted.map(&:resumed)
           words.empty? ? "" : " — #{words.join(" and ")}"
+        end
+
+        # @param subject [String] the issue, as the line names it
+        # @return [String] what a release did: whom it took off, or that the issue had no driver of its own
+        sig { params(subject: String).returns(String) }
+        def released_words(subject)
+          identity = released
+          identity ? "released #{subject} from `#{identity.login}`" : "#{subject} has no driver of its own to release"
         end
       end
 
@@ -373,6 +405,61 @@ module Dev
         Refused.new(act: Act::Rework, ref: ref, reason: not_done(Act::Rework, e))
       end
 
+      # A plan or node handed to the org's build user (plans#139, *the
+      # driver is the assignee*; dev#1299): `BUILD_USER_LOGIN` onto the
+      # ref's assignees beside whoever is there — the build user among
+      # them is the driver, whoever else is — judged by the assignees
+      # read back; the port refuses a readback without it. No hold is
+      # lifted: the hand-off and the resume are two events, and `r` is
+      # the other. Nothing written when the ref's own assignees already
+      # carry the build user. The login is a constant, not a setting: a
+      # deployment that drives as another identity still hands work to
+      # the org's agent.
+      #
+      # @param ref [IssueRef] the plan, sub-plan or leaf handed
+      # @param reach [Reach] the ref's reach, as the store last read it — where the ref's own assignees are read
+      # @param model [BoardModel, nil] the board's model the readback is applied to; none from a verb
+      # @param record [BuildRecord, nil] the driver's record whose wake the write touches; none from a verb
+      # @return [Acted, Refused]
+      # @raise [KeyError] a ref the reach never loaded
+      sig { params(ref: IssueRef, reach: Reach, model: T.nilable(BoardModel), record: T.nilable(BuildRecord)).returns(Result) }
+      def assign(ref, reach:, model: nil, record: nil)
+        login = DriverIdentity::BUILD_USER_LOGIN
+        return Acted.new(act: Act::Assign, ref: ref, written: false) if reach.node(ref).assignees.include?(login)
+
+        after = @issues.assign(ref, login)
+        apply_assignees(ref, after, model, record)
+        Acted.new(act: Act::Assign, ref: ref, written: true)
+      rescue Issues::Error, SystemCallError => e
+        Refused.new(act: Act::Assign, ref: ref, reason: not_done(Act::Assign, e))
+      end
+
+      # A plan or node released from its driver (dev#1299): the driving
+      # identity among the ref's own assignees — `DriverIdentity.among`,
+      # the build user when it is there, else the one assignee listed —
+      # taken off, judged by the assignees read back; the port refuses a
+      # readback that still lists it. A node then inherits its plan's
+      # driver again; a root becomes nobody's. Nothing written for a ref
+      # with no driver of its own — one whose driver is inherited.
+      #
+      # @param ref [IssueRef] the plan, sub-plan or leaf released
+      # @param reach [Reach] the ref's reach, as the store last read it — where the ref's own assignees are read
+      # @param model [BoardModel, nil] the board's model the readback is applied to; none from a verb
+      # @param record [BuildRecord, nil] the driver's record whose wake the write touches; none from a verb
+      # @return [Acted, Refused]
+      # @raise [KeyError] a ref the reach never loaded
+      sig { params(ref: IssueRef, reach: Reach, model: T.nilable(BoardModel), record: T.nilable(BuildRecord)).returns(Result) }
+      def release(ref, reach:, model: nil, record: nil)
+        driver = DriverIdentity.among(reach.node(ref).assignees)
+        return Acted.new(act: Act::Release, ref: ref, written: false) if driver.nil?
+
+        after = @issues.unassign(ref, driver.login)
+        apply_assignees(ref, after, model, record)
+        Acted.new(act: Act::Release, ref: ref, written: true, released: driver)
+      rescue Issues::Error, SystemCallError => e
+        Refused.new(act: Act::Release, ref: ref, reason: not_done(Act::Release, e))
+      end
+
       private
 
       # The claim: the identity assigned to the ref, judged by the driver
@@ -392,7 +479,8 @@ module Dev
         other = DriverIdentity.among(after)
         return Refused.new(act: Act::Drive, ref: ref, reason: "is driven by `#{other}` after the write", driver: other) unless other == identity
 
-        model&.apply_assignees(ref, after)
+        # The drive wakes the driver itself, once its flag is lifted.
+        apply_assignees(ref, after, model, nil)
         identity
       end
 
@@ -446,6 +534,23 @@ module Dev
       sig { params(ref: IssueRef, labels: T::Array[String], model: T.nilable(BoardModel), record: T.nilable(BuildRecord)).void }
       def apply_labels(ref, labels, model, record)
         model&.apply_labels(ref, labels)
+        record&.wake
+      end
+
+      # A written assignee act landed on the board (plans#139; dev#1299):
+      # the store's readback onto the model — every row derived again, so
+      # the driver column reads the hand-off as the driver's next pass
+      # will — and the driver woken, so that pass, and the row's `state`
+      # event with the login, follow within a tick.
+      #
+      # @param ref [IssueRef] the node written
+      # @param assignees [Array<String>] the assignees the store answered after the write
+      # @param model [BoardModel, nil] the board's model; none from a verb
+      # @param record [BuildRecord, nil] the driver's record; none from a verb, and none from a drive, which wakes it itself
+      # @return [void]
+      sig { params(ref: IssueRef, assignees: T::Array[String], model: T.nilable(BoardModel), record: T.nilable(BuildRecord)).void }
+      def apply_assignees(ref, assignees, model, record)
+        model&.apply_assignees(ref, assignees)
         record&.wake
       end
 
