@@ -148,6 +148,20 @@ module Dev
         ref.owner_repo
       end
 
+      # The same node carrying another body — what the split stages over
+      # the one the store read, before the issue is written.
+      #
+      # @param text [String] the body to carry instead
+      # @return [Node]
+      sig { params(text: String).returns(Node) }
+      def with_body(text)
+        self.class.new(
+          ref: ref, title: title, body: Body.parse(text, owner_repo: ref.owner_repo), closure: closure, labels: labels,
+          assignees: assignees, blocked_by: blocked_by, pull_request: pull_request, parent: parent,
+          sub_issue_count: sub_issue_count, author: author, updated_at: updated_at,
+        )
+      end
+
       sig { returns(T::Boolean) }
       def open?
         closure.nil?

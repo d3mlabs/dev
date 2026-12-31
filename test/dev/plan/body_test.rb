@@ -121,6 +121,17 @@ class Dev::Plan::BodyTest < Minitest::Test
     !body.rollout_names_human_step?
   end
 
+  test "with_target_repos rewrites the line as the repos given, dropping its comment; a body without the line is unchanged" do
+    Given
+    grown = parse(TEMPLATED).with_target_repos(["d3mlabs/dev", "d3mlabs/ai-flow", "d3mlabs/fleet"])
+
+    Expect
+    grown.target_repos == ["d3mlabs/dev", "d3mlabs/ai-flow", "d3mlabs/fleet"]
+    grown.text.include?("# Graph verb\n\nTarget repos: d3mlabs/dev, d3mlabs/ai-flow, d3mlabs/fleet\n\n## Problem / Opportunity")
+    grown.in_text == parse(TEMPLATED).in_text
+    parse("# T\n\nBody.\n").with_target_repos(["d3mlabs/dev"]).text == "# T\n\nBody.\n"
+  end
+
   test "headings inside fenced code are not sections" do
     Given
     body = parse("# T\n\n```md\n#### In\n#### Out\n#### Provides\n#### Consumes\n```\n")

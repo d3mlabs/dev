@@ -98,12 +98,21 @@ module Dev
       sig { returns(T::Array[Amendment]) }
       attr_reader :amends
 
+      # @return [Array<String>] the repos the nodes reach, owner/repo, as
+      #   the proposal computed the adopter set the plan's Rollout says is
+      #   found at split time; empty when the proposal names none, and the
+      #   nodes route within the plan's `Target repos:` as it stands
+      sig { returns(T::Array[String]) }
+      attr_reader :target_repos
+
       # @param entries [Array<Entry>]
       # @param amends [Array<Amendment>]
-      sig { params(entries: T::Array[Entry], amends: T::Array[Amendment]).void }
-      def initialize(entries:, amends:)
+      # @param target_repos [Array<String>]
+      sig { params(entries: T::Array[Entry], amends: T::Array[Amendment], target_repos: T::Array[String]).void }
+      def initialize(entries:, amends:, target_repos: [])
         @entries = entries
         @amends = amends
+        @target_repos = target_repos
       end
 
       class << self
@@ -127,7 +136,10 @@ module Dev
           duplicate = slugs.find { |slug| slugs.count(slug) > 1 }
           raise MalformedError, "two nodes share the slug #{duplicate.inspect} — slugs are the reconciliation key" if duplicate
 
-          new(entries: entries, amends: amendments(data["amends"], default_repo, default_org))
+          new(
+            entries: entries, amends: amendments(data["amends"], default_repo, default_org),
+            target_repos: target_repos(data["target_repos"]),
+          )
         end
 
         private
@@ -295,6 +307,19 @@ module Dev
           IssueRef.parse(value, default_repo: default_repo, default_org: default_org)
         rescue IssueRef::MalformedError => e
           raise MalformedError, "#{where}: #{e.message}"
+        end
+
+        # @raise [MalformedError]
+        sig { params(value: T.untyped).returns(T::Array[String]) }
+        def target_repos(value)
+          return [] if value.nil?
+          raise MalformedError, "\"target_repos\" must be a list of owner/repo" unless value.is_a?(Array)
+
+          value.map do |item|
+            raise MalformedError, "\"target_repos\" names #{item.inspect}, not owner/repo" unless item.is_a?(String) && item.match?(OWNER_REPO)
+
+            item
+          end
         end
 
         sig { params(value: T.untyped, default_repo: String, default_org: T.nilable(String)).returns(T::Array[Amendment]) }

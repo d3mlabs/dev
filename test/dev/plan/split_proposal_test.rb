@@ -18,9 +18,10 @@ class Dev::Plan::SplitProposalTest < Minitest::Test
       }.merge(overrides)
     end
 
-    def json(nodes, amends: nil)
+    def json(nodes, amends: nil, target_repos: nil)
       data = { "nodes" => nodes }
       data["amends"] = amends if amends
+      data["target_repos"] = target_repos if target_repos
       JSON.generate(data)
     end
   end
@@ -36,7 +37,7 @@ class Dev::Plan::SplitProposalTest < Minitest::Test
           "consumes" => [{ "name" => "thing", "from" => 0 }, { "name" => "verb", "from" => "plans#104" }],
           "design" => "A line.",
         ),
-      ], amends: [{ "plan" => "plans#104", "anchor" => "scope", "change" => "name the verb" }])}
+      ], amends: [{ "plan" => "plans#104", "anchor" => "scope", "change" => "name the verb" }], target_repos: ["d3mlabs/demo", "d3mlabs/fleet"])}
       Done.
     TEXT
 
@@ -53,6 +54,12 @@ class Dev::Plan::SplitProposalTest < Minitest::Test
     dependent.consumes.map(&:from) == [0, Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 104)]
     base.provides.map { |contract| [contract.name, contract.text] } == [["thing", "the thing"]]
     proposal.amends.map(&:to_s) == ["d3mlabs/plans#104 § scope — name the verb"]
+    proposal.target_repos == ["d3mlabs/demo", "d3mlabs/fleet"]
+  end
+
+  test "a proposal without target_repos reaches no repo beyond its nodes'" do
+    Expect
+    Dev::Plan::SplitProposal.parse(self.class.json([self.class.node]), default_repo: REPO).target_repos == []
   end
 
   test "parse refuses #{label} with the malformed error naming it" do
@@ -89,6 +96,8 @@ class Dev::Plan::SplitProposalTest < Minitest::Test
     "two nodes with one slug"               | json([node, node("title" => "Other", "slug" => "base")])                       | "share the slug \"base\" — slugs are the reconciliation key"
     "a slug that is not one"                | json([node("slug" => "Base Two")])                                             | "slug must be lowercase letters, digits and hyphens, not \"Base Two\""
     "amends not a list"                     | json([node], amends: { "plan" => "x" })                                        | "\"amends\" must be a list"
+    "target_repos not a list"               | json([node], target_repos: "d3mlabs/fleet")                                    | "\"target_repos\" must be a list of owner/repo"
+    "a target repo not owner/repo"          | json([node], target_repos: ["fleet"])                                          | "\"target_repos\" names \"fleet\", not owner/repo"
     "an amends entry without anchor"        | json([node], amends: [{ "plan" => "#1", "change" => "x" }])                    | "lacks a non-empty \"anchor\""
   end
 end

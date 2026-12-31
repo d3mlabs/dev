@@ -330,6 +330,21 @@ module Dev
         T.must(match[:repos]).gsub(/<!--.*?-->/, "").split(",").map(&:strip).reject(&:empty?)
       end
 
+      # The body with its `Target repos:` line naming the repos given — as
+      # the split writes the line from the adopter set the proposal
+      # computed (the rollout-partition rule: the set is computed, never
+      # remembered). A body without the line has no routing restriction
+      # and gains none.
+      #
+      # @param repos [Array<String>] owner/repo, in order
+      # @return [Body]
+      sig { params(repos: T::Array[String]).returns(Body) }
+      def with_target_repos(repos)
+        return self unless TARGET_REPOS_LINE.match?(@text)
+
+        self.class.parse(@text.sub(TARGET_REPOS_LINE, "Target repos: #{repos.join(", ")}"), owner_repo: @owner_repo)
+      end
+
       # @return [String, nil] the `Model:` line's id; nil when the line is
       #   absent or blank (the node rides the launch's or the verb's model)
       sig { returns(T.nilable(String)) }

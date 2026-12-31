@@ -31,4 +31,18 @@ class Dev::Plan::NodeTest < Minitest::Test
     node(1, "T").author == ""
     node(1, "T").updated_at.nil?
   end
+
+  test "with_body is the same node carrying the text given, parsed in its repo" do
+    Given
+    original = node(1, "T")
+
+    When
+    rewritten = original.with_body("# T\n\n## Problem / Opportunity\n\nWhy.\n")
+
+    Then
+    rewritten.body.goal == "Why."
+    rewritten.ref == original.ref
+    rewritten.title == original.title
+    original.body.goal == ""
+  end
 end

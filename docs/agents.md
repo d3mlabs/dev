@@ -460,6 +460,16 @@ author makes the edit through `dev plan pull`/`push` first. A proposed
 node whose title or In reads as amending or rewriting an issue is refused
 outright.
 
+One line of the plan the split does write: `Target repos:`. A node
+routes within it, and when the plan's Rollout says the adopter set is
+computed at split time — every repo of the org carrying some shape — the
+proposal runs that query, routes a node to each repo it finds, and names
+every repo the nodes reach under `target_repos`; the stage grows the
+line to them, says what it added, and the section and the grown line
+are pushed together. The line follows the query, never a list the plan
+remembers. A plan without the line has no routing restriction and gains
+none.
+
 The prompt names the shipped `dev-plan` skill as the source of its
 rules, as the pass prompt does, and two of them are enforced on the
 way in. A sibling is named only through `near` or `consumes`, which dev

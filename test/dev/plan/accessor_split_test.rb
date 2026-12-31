@@ -211,10 +211,10 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
   STAGED_MARKER = "<!-- dev-plan:subtasks staged -->"
   APPLIED_MARKER = "<!-- dev-plan:subtasks applied -->"
 
-  def root_body(champion: "Champion: @jp", amends: "")
+  def root_body(champion: "Champion: @jp", amends: "", target_repos: nil)
     <<~MARKDOWN
       # Plan
-
+      #{target_repos && "\nTarget repos: #{target_repos}\n"}
       ## Problem / Opportunity
 
       Nothing splits.
@@ -261,7 +261,7 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
   end
 
   # Base, then Dependent (manual) on it, Base naming Dependent as near.
-  def two_node_proposal(amends: nil, second: {})
+  def two_node_proposal(amends: nil, second: {}, target_repos: nil)
     data = { "nodes" => [
       { "title" => "Base", "goal" => "Why.", "success_criteria" => ["works"], "in" => "Base.", "out" => "Rest.", "near" => [1],
         "provides" => [{ "name" => "thing", "text" => "the thing" }] },
@@ -270,6 +270,7 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
         "consumes" => [{ "name" => "thing", "from" => 0 }] }.merge(second),
     ] }
     data["amends"] = amends if amends
+    data["target_repos"] = target_repos if target_repos
     JSON.generate(data)
   end
 
@@ -886,6 +887,44 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
 
     Then
     plans_dir.children.map { |path| path.basename.to_s }.grep(/\Asplit-/).size == 2
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a proposal whose target_repos reach beyond the plan's `Target repos:` grows the line, says so, and routes a node there" do
+    Given "a plan routing to its own repo; the proposal computed a second adopter and put the manual node in it"
+    dir = Dir.mktmpdir("split-acc-")
+    ui = RecordingUi.new
+    proposal = two_node_proposal(second: { "repo" => "d3mlabs/other" }, target_repos: ["d3mlabs/demo", "d3mlabs/other"])
+    accessor, issues, plans_dir = build_env(dir, SplitScriptedAgent.new(proposal), ui: ui, body: root_body(target_repos: "d3mlabs/demo"))
+
+    When
+    accessor.split("1", err: StringIO.new)
+
+    Then "the line on GitHub and in the file names both; the node's repo is within it; the note names what was added"
+    Dev::Plan::Body.parse(issues.body_of(PLAN), owner_repo: REPO).target_repos == ["d3mlabs/demo", "d3mlabs/other"]
+    (plans_dir / "gh-1-plan.plan.md").read.include?("\nTarget repos: d3mlabs/demo, d3mlabs/other\n")
+    subtasks_of(issues).include?("- dependent: Dependent — repo d3mlabs/other — manual — consumes base")
+    notes(ui).include?("`Target repos:` gains d3mlabs/other — the split's nodes reach it")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a proposal whose target_repos are within the plan's `Target repos:` leaves the line as it stands and says nothing of it" do
+    Given
+    dir = Dir.mktmpdir("split-acc-")
+    ui = RecordingUi.new
+    proposal = two_node_proposal(target_repos: ["d3mlabs/demo"])
+    accessor, issues, _plans_dir = build_env(dir, SplitScriptedAgent.new(proposal), ui: ui, body: root_body(target_repos: "d3mlabs/demo <!-- scope -->"))
+
+    When
+    accessor.split("1", err: StringIO.new)
+
+    Then
+    issues.body_of(PLAN).include?("\nTarget repos: d3mlabs/demo <!-- scope -->\n")
+    notes(ui).none? { |note| note.include?("Target repos") }
 
     Cleanup
     FileUtils.rm_rf(dir)
