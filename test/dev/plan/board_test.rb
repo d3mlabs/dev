@@ -289,7 +289,9 @@ class Dev::Plan::BoardTest < Minitest::Test
     "p"     | Key::Pause
     "b"     | Key::Build
     "l"     | Key::Log
-    "x"     | nil
+    "f"     | Key::Refresh
+    "x"     | Key::Rework
+    "z"     | nil
     "\e[Z"  | nil
   end
 

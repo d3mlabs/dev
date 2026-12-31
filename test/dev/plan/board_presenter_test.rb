@@ -41,6 +41,12 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
   PAUSED_LEAF_KEYS = "↑↓ move · ⏎ details · ← → fold · h hold · b build · f refresh · o open link · q detach"
   PAUSED_PLAN_KEYS = "↑↓ move · ⏎ fold · ← → fold · h hold · b build · f refresh · o open link · q detach"
   HELD_PLAN_KEYS = "↑↓ move · ⏎ fold · ← → fold · r resume · p pause · f refresh · o open link · q detach"
+  PULL_REQUEST_KEYS = "↑↓ move · ⏎ open · ← → fold · p pause · f refresh · o open link · q detach"
+  # The keys on a built node whose PR is 💥 or ❌, and on that PR row: `x` asks its rework (dev#1335).
+  REWORK_LEAF_KEYS = "↑↓ move · ⏎ details · ← → fold · h hold · x rework · p pause · f refresh · o open link · q detach"
+  REWORK_PULL_REQUEST_KEYS = "↑↓ move · ⏎ open · ← → fold · x rework · p pause · f refresh · o open link · q detach"
+  REWORK_ASKED = "rework asked for demo#10 — the row follows at the driver's next pass"
+  NOT_REWORKABLE = "demo#10 has a PR whose standing is mergeable, not conflicting or red — nothing to rework"
   DETAILS_KEYS = "l log · o open issue · O open PR · esc back · q detach"
   PAUSED = "paused — nothing dispatched until b"
   # The rows of the board over `board_plan`, as the first frame lists them: each ref, its depth and its fold —
@@ -74,7 +80,9 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
   # parent's stream and the sub-plan driver's handed over as the host
   # tails them, then what the host does on its first tick: the files
   # found, the model derived; the tick's frame. The keys act (dev#1278)
-  # over the label store given — an empty one by default.
+  # over the label store given — an empty one by default — and `x`
+  # reads the node's PR through the store the files were pulled from,
+  # as on GitHub the files and the act read one store (dev#1335).
   #
   # @param runs [Array<Dev::Plan::BuildRecord::RunRecord>] runs the parent's record holds beyond the fixture's
   def presenter_over(dir, plan: board_plan, parent: parent_stream, child: child_stream, pid: stand_in_driver, issues: FakeLabelStore.new,
@@ -83,7 +91,8 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     runs.each { |run| record.write_run(run) }
     pull_files(dir, plan) if plan
     view = FakeBoardView.new(size: size)
-    presenter = Dev::Plan::BoardPresenter.new(view: view, record: record, acts: Dev::Plan::BoardActs.new(issues: issues, store: FakePlanStore.new), records: records)
+    acts = Dev::Plan::BoardActs.new(issues: issues, store: plan || FakePlanStore.new)
+    presenter = Dev::Plan::BoardPresenter.new(view: view, record: record, acts: acts, records: records)
     feed(presenter, record)
     feed(presenter, records.record(CHILD_ID)) if child
     presenter.on_snapshot if plan
@@ -104,6 +113,11 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
   # @return [Array] a board frame's rows as ref, mark and caption
   def listed(frame)
     frame.rows.map { |row| [row.ref, row.mark, row.caption] }
+  end
+
+  # @return [Array] a board frame's rows as drawn — ref, mark, caption, sublines, focus — for two frames to be compared by
+  def drawn(frame)
+    frame.rows.map { |row| [row.ref, row.mark, row.caption, row.sublines, row.focused] }
   end
 
   # @return [Array] a row's every field, for two rows to be compared by
@@ -155,6 +169,8 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     "b lifts the pause"                          | [Key::Pause]                        | Key::Build            | Screen::Board   | "demo#10"  | "driving" | []                                            | nil
     "f wakes the driver, nothing else"           | []                                  | Key::Refresh          | Screen::Board   | "demo#10"  | "driving" | []                                            | nil
     "f in the details is nothing"                | [Key::Enter]                        | Key::Refresh          | Screen::Details | nil        | ""        | []                                            | nil
+    "x on a node whose PR is a base is refused"  | []                                  | Key::Rework           | Screen::Board   | "demo#10"  | NOT_REWORKABLE | []                                       | nil
+    "x in the details is nothing"                | [Key::Enter]                        | Key::Rework           | Screen::Details | nil        | ""        | []                                            | nil
     "q with a pass in flight detaches"           | []                                  | Key::Quit             | Screen::Board   | "demo#10"  | "driving" | []                                            | Outcome::Detached
     "esc in the details goes back to the board"  | [Key::Enter]                        | Key::Escape           | Screen::Board   | "demo#10"  | "driving" | []                                            | nil
     "l in the details opens the log"             | [Key::Enter]                        | Key::Log              | Screen::Log     | nil        | ""        | []                                            | nil
@@ -197,6 +213,7 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     "o opens the plan's issue"       | Key::Open            | BOARD_ROWS.map(&:first)                                              | "driving" | ["https://github.com/d3mlabs/plans/issues/1"]  | []
     "O is nothing"                   | Key::OpenPullRequest | BOARD_ROWS.map(&:first)                                              | "driving" | []                                             | []
     "h holds the plan"               | Key::Hold            | BOARD_ROWS.map(&:first)                                              | "held plans#1" | []                                        | [[:add, "d3mlabs/plans#1", ["held"]]]
+    "x on a plan is refused: no PR"  | Key::Rework          | BOARD_ROWS.map(&:first)                                              | "plans#1 has no open PR to rework" | []                    | []
     "r on a plan neither held nor failed" | Key::Resume     | BOARD_ROWS.map(&:first)                                              | "plans#1 is neither held nor failed" | []                  | []
   end
 
@@ -427,6 +444,140 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     "demo#10, not asked"                      | TO_LEAF + [Key::Enter]                                                  | false        | true        | "none"
     "demo#22, asked of the sub-plan's driver" | TO_SUB_PLAN + [Key::Right, Key::Down, Key::Down, Key::Down, Key::Enter] | false        | true        | "requested — the driver's next pass reworks the PR"
     "demo#22, not asked"                      | TO_SUB_PLAN + [Key::Right, Key::Down, Key::Down, Key::Down, Key::Enter] | true         | false       | "none"
+  end
+
+  # dev#1335: `x` asks the driver for a rework through `BoardActs#rework`
+  # — the footer says what the act came to, and no row changes from the
+  # key: the row follows at the driver's next pass.
+
+  # A plan of one leaf, demo#10, built on PR 110 in the standing named — 💥 conflicting, ❌ red, ✋ mergeable — or with no PR for nil.
+  def plan_with_pull_request(standing)
+    pull_request = case standing
+    when nil then nil
+    when :conflicting then demo_pull_request(110, title: "Base: the PR", mergeable: Dev::Plan::PullRequest::Mergeability::Conflicting)
+    when :red then demo_pull_request(110, title: "Base: the PR", checks: Dev::Plan::PullRequest::Checks::Failure)
+    when :mergeable then demo_pull_request(110, title: "Base: the PR")
+    else raise ArgumentError, standing.inspect
+    end
+    leaf_plan(pull_request: pull_request)
+  end
+
+  test "x on #{label} calls the act for the node: the footer its word until the next key, the rows as they were, the request in the record and the driver woken only when the act wrote (dev#1335)" do
+    Given "the board over the plan, the cursor on the row named; the keys line offers x where the act applies"
+    dir = Dir.mktmpdir("dev-plan-board-")
+    presenter, view, record = presenter_over(dir, plan: plan_with_pull_request(standing), parent: [], child: nil)
+    keys.each { |key| presenter.on_key(key) }
+    before = view.last_frame
+
+    When
+    presenter.on_key(Key::Rework)
+    frame = view.last_frame
+    presenter.on_key(Key::Down)
+
+    Then
+    before.keys == offered
+    frame.screen == Screen::Board
+    frame.footer == footer
+    drawn(frame) == drawn(before)
+    record.rework_requested?(ref("demo#10")) == requested
+    record.woken_at.is_a?(Time) == requested
+    view.last_frame.footer != footer
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                              | standing     | keys                  | offered                  | footer                            | requested
+    "a built node's row, its PR 💥"     | :conflicting | TO_LEAF               | REWORK_LEAF_KEYS         | REWORK_ASKED                      | true
+    "a built node's row, its PR ❌"     | :red         | TO_LEAF               | REWORK_LEAF_KEYS         | REWORK_ASKED                      | true
+    "the PR row of a 💥 PR"             | :conflicting | TO_LEAF + [Key::Down] | REWORK_PULL_REQUEST_KEYS | REWORK_ASKED                      | true
+    "the PR row of a ❌ PR"             | :red         | TO_LEAF + [Key::Down] | REWORK_PULL_REQUEST_KEYS | REWORK_ASKED                      | true
+    "a node whose PR is ✋, a base"     | :mergeable   | TO_LEAF               | LEAF_KEYS                | NOT_REWORKABLE                     | false
+    "the PR row of a ✋ PR"             | :mergeable   | TO_LEAF + [Key::Down] | PULL_REQUEST_KEYS        | NOT_REWORKABLE                     | false
+    "a node with no PR"                | nil          | TO_LEAF               | LEAF_KEYS                | "demo#10 has no open PR to rework" | false
+    "the plan's root"                  | :conflicting | []                    | PLAN_KEYS                | "plans#1 has no open PR to rework" | false
+  end
+
+  test "x asked twice is one request: the second says it is already asked and writes nothing more" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    presenter, view, record = presenter_over(dir, plan: plan_with_pull_request(:red), parent: [], child: nil)
+    presenter.on_key(Key::Down)
+
+    When
+    presenter.on_key(Key::Rework)
+    presenter.on_key(Key::Rework)
+
+    Then
+    view.last_frame.footer == "a rework of demo#10 is already asked"
+    record.rework_requested?(ref("demo#10"))
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "x whose act the store refuses is the refusal's footer line: nothing written, the rows as they were, the driver not woken" do
+    Given "a store that will not answer the node's read"
+    dir = Dir.mktmpdir("dev-plan-board-")
+    plan = plan_with_pull_request(:red)
+    presenter, view, record = presenter_over(dir, plan: plan, parent: [], child: nil)
+    presenter.on_key(Key::Down)
+    before = view.last_frame
+    plan.refuse_next(Dev::Plan::Store::UnreadableError.new("#{DEMO}#10 cannot be read: HTTP 403"))
+
+    When
+    presenter.on_key(Key::Rework)
+
+    Then
+    view.last_frame.footer == "demo#10 could not be asked to rework — #{DEMO}#10 cannot be read: HTTP 403"
+    drawn(view.last_frame) == drawn(before)
+    !record.rework_requested?(ref("demo#10"))
+    record.woken_at.nil?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "x on a sub-plan's node asks the sub-plan's driver: the request lands in its record, not the board's own" do
+    Given "plans#2's demo#21 built on a conflicting PR, its driver's record followed"
+    dir = Dir.mktmpdir("dev-plan-board-")
+    conflicting = demo_pull_request(121, title: "First: the PR", mergeable: Dev::Plan::PullRequest::Mergeability::Conflicting)
+    plan = board_plan.add("demo#21", title: "First of sub", parent: "plans#2", pull_request: conflicting)
+    presenter, view, record = presenter_over(dir, plan: plan)
+    child = Dev::Plan::BuildRecord.open(record.dir.parent / CHILD_ID)
+
+    When
+    (TO_SUB_PLAN + [Key::Right, Key::Down, Key::Rework]).each { |key| presenter.on_key(key) }
+
+    Then
+    focused(view.last_frame) == "demo#21"
+    view.last_frame.footer == "rework asked for demo#21 — the row follows at the driver's next pass"
+    child.rework_requested?(ref("demo#21"))
+    child.woken_at.is_a?(Time)
+    !record.rework_requested?(ref("demo#21"))
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "x over a driver that ended writes nothing — its record has no next pass — and the footer names what starts one; the keys line does not offer it" do
+    Given "the driver's stream closed by its tally, demo#10 built on a red PR"
+    dir = Dir.mktmpdir("dev-plan-board-")
+    presenter, view, record = presenter_over(dir, plan: plan_with_pull_request(:red), parent: [tally(built: ["demo#10"])], child: nil)
+    presenter.on_key(Key::Down)
+    before = view.last_frame
+
+    When
+    presenter.on_key(Key::Rework)
+
+    Then
+    before.keys == "↑↓ move · ⏎ details · ← → fold · h hold · o open link · q detach"
+    view.last_frame.footer == "no driver of plans#1 is running — build #{PARENT_ID} is finished; `dev plan open plans#1 --local` starts one"
+    !record.rework_requested?(ref("demo#10"))
+    record.woken_at.nil?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 
   test "on_snapshot replaces the model whole from the files as they now stand: a node built since draws built; a node the refresh dropped gives its details back to the board" do
