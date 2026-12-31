@@ -7,6 +7,7 @@ require_relative "dispatch"
 require_relative "dispatch_workflow"
 require_relative "driver_identity"
 require_relative "issue_ref"
+require_relative "requester"
 
 module Dev
   module Plan
@@ -31,7 +32,10 @@ module Dev
       # The base refs the checkout stands on; nil leaves the pass to derive
       # them from the blockers' open PRs (a `--local` pass).
       const :bases, T.nilable(T::Array[String])
-      const :requester, String
+      # Who the pass is for (dev#1298): the dispatch's `requester` input as
+      # the driver derived it — the PR's `Requested by` line and, the
+      # machine users among them left out, its reviewers.
+      const :requester, Requester
       # The identity the driver drove as when it started this pass
       # (plans#139) — the dispatch's `driver` input, or the operator's own
       # for a `--local` pass; recorded in the mark beside the requester.
@@ -79,7 +83,7 @@ module Dev
             plan: plan,
             node: node,
             bases: env.fetch(DispatchWorkflow::BASES_ENV, "").to_s.split(Dispatch::BASES_SEPARATOR).map(&:strip).reject(&:empty?),
-            requester: required(env, DispatchWorkflow::REQUESTER_ENV),
+            requester: Requester.parse(required(env, DispatchWorkflow::REQUESTER_ENV)),
             driver: DriverIdentity.new(login: required(env, DispatchWorkflow::DISPATCH_DRIVER_ENV)),
             dispatch_id: required(env, DispatchWorkflow::DISPATCH_ID_ENV),
             model: model || presence(env[DispatchWorkflow::MODEL_ENV]),
@@ -96,7 +100,7 @@ module Dev
         #
         # @param plan [IssueRef]
         # @param node [IssueRef]
-        # @param requester [String] the operator's login
+        # @param requester [Requester] the operator, by the token's login
         # @param driver [DriverIdentity] the identity this machine drives as
         # @param driver_ref [String] the ref as typed
         # @param model [String, nil] `--model`
@@ -105,7 +109,7 @@ module Dev
         # @return [NodeJob]
         sig do
           params(
-            plan: IssueRef, node: IssueRef, requester: String, driver: DriverIdentity, driver_ref: String, model: T.nilable(String),
+            plan: IssueRef, node: IssueRef, requester: Requester, driver: DriverIdentity, driver_ref: String, model: T.nilable(String),
             rework: T::Boolean, dispatch_id: String,
           ).returns(NodeJob)
         end

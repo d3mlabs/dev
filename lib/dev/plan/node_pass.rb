@@ -22,6 +22,7 @@ require_relative "provenance"
 require_relative "pull_request"
 require_relative "reach"
 require_relative "rebase"
+require_relative "requester"
 require_relative "state"
 require_relative "store"
 require_relative "workflows_patch"
@@ -420,7 +421,7 @@ module Dev
         worktree.stage_changes
         patch = withhold_workflows(job, worktree)
         @ui.spin("Pushing #{node.branch} back under #{detail.html_url}") do
-          worktree.commit("#{format(REWORK_COMMIT_SUBJECT, title: node.title)}\n\n#{HeadCommit.trailer(job.requester)}") if worktree.staged?
+          worktree.commit("#{format(REWORK_COMMIT_SUBJECT, title: node.title)}\n\n#{trailer(job)}") if worktree.staged?
           worktree.push(lease: worktree.base.sha)
           @pull_requests.update_body(node.repo, detail.number, body: marks.pull_request_body(stamp, patch_comment_url: patch && comment.url))
         end
@@ -617,7 +618,7 @@ module Dev
       def publish(job, node, marks, worktree, stamp, comment, patch)
         # A pass whose every change was withheld still commits, empty: the
         # PR is what carries the label and the patch's claim on the node.
-        worktree.commit("#{format(COMMIT_SUBJECT, title: node.title)}\n\n#{HeadCommit.trailer(job.requester)}", allow_empty: !patch.nil?)
+        worktree.commit("#{format(COMMIT_SUBJECT, title: node.title)}\n\n#{trailer(job)}", allow_empty: !patch.nil?)
         worktree.push
         body = marks.pull_request_body(stamp, patch_comment_url: patch && comment.url)
         existing = @pull_requests.find_open(node.repo, head: node.branch)
@@ -695,15 +696,41 @@ module Dev
         raise LabelError, "#{node.ref} does not carry `#{label}` after the write" unless after.include?(label)
       end
 
-      # A review request GitHub refuses (the requester is the PR's author,
-      # or cannot review here) is noted, not fatal: the PR is the mark.
+      # The trailers the pass's commit carries: who asked for it and who
+      # drove it (dev#1298) — the latter what the rework rule reads the
+      # branch's head by.
+      #
+      # @param job [NodeJob]
+      # @return [String]
+      sig { params(job: NodeJob).returns(String) }
+      def trailer(job)
+        HeadCommit.trailer(requester: job.requester, driver: job.driver)
+      end
+
+      # The requester's review, asked of its humans: a machine user — the
+      # build user a requester fell back to, a `[bot]` — is never asked
+      # (dev#1298), and a requester of machines alone asks nobody, said.
+      # A request GitHub refuses (a requester is the PR's author, or
+      # cannot review here) is noted, not fatal: the PR is the mark.
       #
       # @return [void]
-      sig { params(node: Node, detail: GithubPullRequests::Detail, requester: String).void }
+      sig { params(node: Node, detail: GithubPullRequests::Detail, requester: Requester).void }
       def request_review(node, detail, requester)
-        @pull_requests.request_reviewers(node.repo, detail.number, logins: [requester])
+        reviewers = requester.reviewers
+        if reviewers.empty?
+          @ui.note("{{i}} no review asked on #{detail.html_url}: the requester #{requester.mention} is a machine user")
+        else
+          ask_review(node, detail, reviewers)
+        end
+      end
+
+      # @param reviewers [Array<String>] the humans among the requester
+      # @return [void]
+      sig { params(node: Node, detail: GithubPullRequests::Detail, reviewers: T::Array[String]).void }
+      def ask_review(node, detail, reviewers)
+        @pull_requests.request_reviewers(node.repo, detail.number, logins: reviewers)
       rescue GithubPullRequests::Error => e
-        @ui.note("{{x}} could not request @#{requester}'s review on #{detail.html_url}: #{e.message}")
+        @ui.note("{{x}} could not request a review from #{reviewers.map { |login| "@#{login}" }.join(", ")} on #{detail.html_url}: #{e.message}")
       end
 
       # @return [String, nil] the parent body's `synced_at` the pass read

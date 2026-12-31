@@ -152,6 +152,50 @@ class Dev::Plan::GraphReaderTest < Minitest::Test
     raises KeyError
   end
 
+  # plans#139, *three roles on a dispatch* (dev#1298): a node's requester
+  # is its human assignees — the driver and any machine login set aside
+  # — else its plan's up the loaded ancestors, else the ticking event's
+  # sender, else the driver; nobody when none of those names a login.
+  test "requester_of reads the node's human assignees, else its ancestors', else the sender, else the driver, else none" do
+    Given "the root the build user's beside its owner; plans#104 a developer's; ai-flow#231 two humans', the first driving; plans#7 nobody's"
+    build_user = Dev::Plan::DriverIdentity::BUILD_USER_LOGIN
+    store = org_store
+      .add("plans#106", title: "Plan the driver", assignees: ["jpduchesne", build_user])
+      .add("plans#104", title: "The model", parent: "plans#106", assignees: ["alice"])
+      .add("ai-flow#231", title: "Build node", parent: "plans#95", assignees: ["bob", "carol"])
+    reach = Dev::Plan::GraphReader.new(store: store).reach(ref("plans#106"), deep: true)
+    leaf_reach = Dev::Plan::GraphReader.new(store: store).reach(ref("ai-flow#253"))
+    nobodys = Dev::Plan::GraphReader.new(store: store).reach(ref("plans#7"))
+
+    Expect "the node's humans less its driver; the plan's humans less the build user; a sub-plan's own driver set aside for the plan's human; " \
+      "a leaf's reach stops at the plan it loaded: the sender, else nobody"
+    reach.requester_of(ref("ai-flow#231")) == requester("carol")
+    reach.requester_of(ref("plans#106")) == requester("jpduchesne")
+    reach.requester_of(ref("ai-flow#253")) == requester("jpduchesne")
+    reach.requester_of(ref("plans#104")) == requester("jpduchesne")
+    reach.requester_of(ref("ai-flow#253"), sender: "sam") == requester("jpduchesne")
+    leaf_reach.requester_of(ref("ai-flow#253"), sender: "sam") == requester("sam")
+    leaf_reach.requester_of(ref("ai-flow#253")).nil?
+    leaf_reach.requester_of(ref("ai-flow#231")) == requester("carol")
+    nobodys.requester_of(ref("plans#8"), sender: "sam") == requester("sam")
+    nobodys.requester_of(ref("plans#8")).nil?
+  end
+
+  test "requester_of falls back to the driver when the lineage names no human and no event sent the pass" do
+    Given
+    build_user = Dev::Plan::DriverIdentity::BUILD_USER_LOGIN
+    store = org_store.add("plans#106", title: "Plan the driver", assignees: [build_user])
+    reach = Dev::Plan::GraphReader.new(store: store).reach(ref("plans#106"), deep: true)
+
+    Expect
+    reach.requester_of(ref("ai-flow#253")) == requester(build_user)
+    reach.requester_of(ref("ai-flow#253"), sender: "sam") == requester("sam")
+  end
+
+  def requester(*logins)
+    Dev::Plan::Requester.new(logins: logins)
+  end
+
   test "without subtree, the sub-plan's reach shows the external blocker after its own nodes" do
     Expect
     Dev::Plan::GraphReader.new(store: org_store).reach(ref("plans#95")).shown ==

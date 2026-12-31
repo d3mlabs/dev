@@ -61,7 +61,7 @@ class Dev::Plan::SnapshotTest < Minitest::Test
     mid = rows.find { |row| row["ref"] == "d3mlabs/dev#2" }
 
     Expect
-    top.keys == %w[ref title repo plan state glyph reason depth manual templated sub_plan external blocked_by pr run assignees driver]
+    top.keys == %w[ref title repo plan state glyph reason depth manual templated sub_plan external blocked_by pr run assignees driver requester]
     top["title"] == "Top"
     top["glyph"] == "⛔"
     elsewhere["glyph"] == "⏸️"
@@ -79,6 +79,10 @@ class Dev::Plan::SnapshotTest < Minitest::Test
     mid["driver"] == "me"
     top["driver"] == Dev::Plan::DriverIdentity::BUILD_USER_LOGIN
     elsewhere["driver"].nil?
+    # dev#1298: the requester beside the driver — a node's own driver, its plan naming no human, falls back to itself
+    mid["requester"] == ["me"]
+    top["requester"] == [Dev::Plan::DriverIdentity::BUILD_USER_LOGIN]
+    elsewhere["requester"].nil?
     mid["templated"] == false
     rows.find { |row| row["ref"] == "d3mlabs/dev#1" }["pr"] == PR.url
     rows.all? { |row| row["run"].nil? }

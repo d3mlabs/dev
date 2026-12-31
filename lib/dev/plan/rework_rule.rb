@@ -9,7 +9,8 @@ module Dev
     # What governs the `rework` derivation (dev#1338; plans#128's phase
     # 1): the passes the driver may spend on one PR before it stops — the
     # checkout's `plan: rework:`, three unsaid — and the driver's own
-    # identity, the login its passes name as their requester. A built
+    # identity, the login its passes name as their driver (dev#1298; a
+    # pass from before that trailer named it as their requester). A built
     # node's 💥 or ❌ PR is the driver's to rework while the last commit
     # on its branch is a pass of that identity's and the count is under
     # the cap; a commit by anyone else — a hand's, the requester's own

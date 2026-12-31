@@ -13,6 +13,7 @@ require_relative "node"
 require_relative "pacing"
 require_relative "reach"
 require_relative "read_meter"
+require_relative "requester"
 require_relative "rework_ledger"
 require_relative "rework_rule"
 require_relative "run"
@@ -252,7 +253,6 @@ module Dev
       # @param graph_reader [GraphReader] where the reach is read
       # @param executor [Executor] what runs the nodes
       # @param listener [Proc] told every event
-      # @param requester [String] the login the dispatches carry
       # @param driver [DriverIdentity] the identity this driver drives as,
       #   carried on every dispatch beside the requester (plans#139)
       # @param runner [String] the runner label a node's dispatch carries
@@ -297,12 +297,16 @@ module Dev
       # @param tick_lock [Proc] how a pass holds its plan (plans#139) — a
       #   local driver's runs it under the machine's lock on the plan;
       #   a driver whose relay serializes its ticks itself holds nothing
+      # @param sender [String, nil] the login that sent the event ticking
+      #   this driver (plans#121's ticks) — one fallback of a dispatch's
+      #   requester (dev#1298), after the node's and its plan's human
+      #   assignees and before the driver; nil for the long driver, which
+      #   no event ticks
       sig do
         params(
           graph_reader: GraphReader,
           executor: Executor,
           listener: Listener,
-          requester: String,
           driver: DriverIdentity,
           runner: String,
           watch_tick: Integer,
@@ -322,16 +326,17 @@ module Dev
           rework_rule: T.nilable(ReworkRule),
           rework_ledger: T.nilable(ReworkLedger),
           tick_lock: TickLock,
+          sender: T.nilable(String),
         ).void
       end
-      def initialize(graph_reader:, executor:, listener:, requester:, driver:, runner:, watch_tick:, reach: false, model: nil, dry: false,
+      def initialize(graph_reader:, executor:, listener:, driver:, runner:, watch_tick:, reach: false, model: nil, dry: false,
         driver_run: nil, clock: DEFAULT_CLOCK, sleeper: DEFAULT_SLEEPER, paused: DEFAULT_PAUSED, attended: false,
         meter: ReadMeter.new, refresh: DEFAULT_REFRESH, wake: nil, rework_requested: DEFAULT_REWORK_REQUESTED,
-        clear_rework: DEFAULT_CLEAR_REWORK, rework_rule: nil, rework_ledger: nil, tick_lock: DEFAULT_TICK_LOCK)
+        clear_rework: DEFAULT_CLEAR_REWORK, rework_rule: nil, rework_ledger: nil, tick_lock: DEFAULT_TICK_LOCK, sender: nil)
         @graph_reader = graph_reader
         @executor = executor
         @listener = listener
-        @requester = requester
+        @sender = sender
         @driver = driver
         @runner = runner
         @watch_tick = watch_tick
@@ -987,13 +992,28 @@ module Dev
       # @param rework [Boolean] whether the pass reworks the node's PR
       # @return [Dispatch] the node's pass, on its blockers' open PRs, for
       #   the plan it is a node of — a leaf standing alone for itself —
-      #   carrying the identity this driver drives as
+      #   carrying the identity this driver drives as and the requester
+      #   the reach derives for the node (dev#1298)
       sig { params(reach: Reach, node: Node, rework: T::Boolean).returns(Dispatch) }
       def dispatch_of(reach, node, rework:)
         Dispatch.new(
-          plan: node.parent || node.ref, node: node.ref, bases: bases_of(reach, node), requester: @requester, driver: @driver,
+          plan: node.parent || node.ref, node: node.ref, bases: bases_of(reach, node), requester: requester_of(reach, node), driver: @driver,
           id: Dispatch.mint_id, model: @model, driver_run: @driver_run, runner: @runner, title: node.title, rework: rework,
         )
+      end
+
+      # Who the node's pass is for, by the reach's one rule with this
+      # driver's sender as the rule's third fallback. A leaf this driver
+      # schedules is one it drives (`scheduled`), so the rule's last
+      # fallback — the driver — always names someone; the identity is
+      # spelled here once more so the answer is total by type.
+      #
+      # @param reach [Reach]
+      # @param node [Node]
+      # @return [Requester]
+      sig { params(reach: Reach, node: Node).returns(Requester) }
+      def requester_of(reach, node)
+        reach.requester_of(node.ref, sender: @sender) || Requester.new(logins: [@driver.login])
       end
 
       # The blockers' open PR heads, in edge order — what the pass stacks on.

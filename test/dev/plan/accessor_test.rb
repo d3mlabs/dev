@@ -2427,26 +2427,35 @@ class Dev::Plan::AccessorTest < Minitest::Test
     true  | nil
   end
 
-  test "graph names each node's driver: the row reads the inherited assignee or `no driver`, --json carries it as `driver` (dev#1295)" do
-    Given "plans#106's subtree under the build user, and this repo's leaf nobody is assigned to"
+  test "graph names each node's driver: the row reads the inherited assignee or `no driver`, --json carries it as `driver` (dev#1295) beside `requester` (dev#1298)" do
+    Given "plans#106's subtree under the build user beside its owner, one leaf handed to another human, and this repo's leaf nobody is assigned to"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     plan_out = StringIO.new
     leaf_out = StringIO.new
-    store = graph_store.add("#{REPO}#1", title: "This repo's leaf")
+    store = graph_store
+      .add("plans#106", title: "Plan the driver", assignees: [BUILD_USER, "JPDuchesne"])
+      .add("ai-flow#231", title: "Build node", parent: "plans#95", assignees: [BUILD_USER, "pat"])
+      .add("#{REPO}#1", title: "This repo's leaf")
 
     When
     build_graph_env(dir, ui: ui, store: store).graph("1")
     build_graph_env(dir, store: store).graph("plans#106", deep: true, json: true, out: plan_out)
     build_graph_env(dir, store: store).graph("1", json: true, out: leaf_out)
 
-    Then "the leaf's row says nobody drives it; the JSON names the root's driver on every node under it, and none on the leaf"
+    Then "the leaf's row says nobody drives it; the JSON names the root's driver on every node under it, and none on the leaf; " \
+      "the requester rides beside the driver: the leaf's own human, else the plan's, and nobody on a leaf with neither"
     ui.rows.include?([:note, "🟢 ready       demo#1  This repo's leaf — no driver", 1])
     JSON.parse(plan_out.string)["nodes"].to_h { |node| [node["ref"], node["driver"]] } == {
       "d3mlabs/ai-flow#231" => BUILD_USER, "d3mlabs/plans#95" => BUILD_USER, "d3mlabs/ai-flow#252" => BUILD_USER,
       "d3mlabs/plans#104" => BUILD_USER, "d3mlabs/ai-flow#253" => BUILD_USER, "d3mlabs/plans#105" => BUILD_USER,
     }
     JSON.parse(leaf_out.string)["nodes"].map { |node| node.values_at("ref", "driver") } == [["#{REPO}#1", nil]]
+    JSON.parse(plan_out.string)["nodes"].to_h { |node| [node["ref"], node["requester"]] } == {
+      "d3mlabs/ai-flow#231" => ["pat"], "d3mlabs/plans#95" => ["JPDuchesne"], "d3mlabs/ai-flow#252" => ["JPDuchesne"],
+      "d3mlabs/plans#104" => ["JPDuchesne"], "d3mlabs/ai-flow#253" => ["JPDuchesne"], "d3mlabs/plans#105" => ["JPDuchesne"],
+    }
+    JSON.parse(leaf_out.string)["nodes"].map { |node| node.values_at("ref", "requester") } == [["#{REPO}#1", nil]]
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -2591,7 +2600,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     job = node_pass.jobs.fetch(0)
     job.plan == Dev::Plan::IssueRef.new(owner_repo: REPO, number: 10)
     job.node == Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 12)
-    job.requester == "JPDuchesne"
+    job.requester == Dev::Plan::Requester.new(logins: ["JPDuchesne"])
     job.driver == Dev::Plan::DriverIdentity.new(login: "d3mlabs-buildhost")
     job.bases == ["ai/11-first"]
     job.model == "acme-mini"
@@ -2619,7 +2628,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Then
     job = node_pass.jobs.fetch(0)
     job.local?
-    job.requester == "operator"
+    job.requester == Dev::Plan::Requester.new(logins: ["operator"])
     job.driver == Dev::Plan::DriverIdentity.new(login: "operator")
     reads == 1
     ui.rows.fetch(0) == [:frame, "Building d3mlabs/demo#12 of d3mlabs/demo#10", 0]
@@ -2644,7 +2653,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor.build_node("10", "demo#12", local: true, environment: {})
 
     Then
-    node_pass.jobs.fetch(0).requester == "operator"
+    node_pass.jobs.fetch(0).requester == Dev::Plan::Requester.new(logins: ["operator"])
     node_pass.jobs.fetch(0).driver == Dev::Plan::DriverIdentity.new(login: "d3mlabs-buildhost")
 
     Cleanup
@@ -2837,9 +2846,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
     When
     accessor.drive("1", record: "20261223T100000Z-ab12", dispatched: true, watch: true, environment: {})
 
-    Then "both nodes ran on the agent pool, the second on the first's head, each carrying the token's login as requester and driver; the frame holds each pass's rows and the tally"
-    executor.dispatches.map { |dispatch| [dispatch.node, dispatch.bases, dispatch.requester, dispatch.driver.login, dispatch.runner, dispatch.driver_run] } ==
-      [[demo_ref(10), [], "operator", "operator", "ai-build", nil], [demo_ref(11), ["ai/10-base"], "operator", "operator", "ai-build", nil]]
+    Then "both nodes ran on the agent pool, the second on the first's head, each carrying the token's login as driver and — the plan naming no other human — as requester (dev#1298); the frame holds each pass's rows and the tally"
+    executor.dispatches.map { |dispatch| [dispatch.node, dispatch.bases, dispatch.requester.logins, dispatch.driver.login, dispatch.runner, dispatch.driver_run] } ==
+      [[demo_ref(10), [], ["operator"], "operator", "ai-build", nil], [demo_ref(11), ["ai/10-base"], ["operator"], "operator", "ai-build", nil]]
     ui.rows.fetch(1) == [:frame, "Building #{REPO}#1 (the subtree)", 0]
     ui.rows.none? { |_kind, text, _depth| text.include?("beyond its subtree") }
     notes(ui).none? { |text| text.include?("implies --watch") }
@@ -2848,7 +2857,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     notes(ui).include?("                        ↳ blocked by demo#10 (ready)")
     notes(ui).include?("{{v}} dispatched demo#11 of demo#1 on ai/10-base — #{executor.dispatches.fetch(1).id}")
     notes(ui).last == "tally — built: demo#10, demo#11"
-    # The token's login is read once — it is the identity and the requester — before the record is written (dev#1338), so before the frame opens.
+    # The token's login is read once — it is the identity — before the record is written (dev#1338), so before the frame opens.
     ui.rows.fetch(0) == [:spin, "Reading who you are on GitHub", 0]
     ui.rows.count { |_kind, text, _depth| text == "Reading who you are on GitHub" } == 1
     ui.rows.include?([:spin, "Reading #{REPO}#1's reach off GitHub", 1])
@@ -2858,10 +2867,10 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "a laptop driver drives as `plan.driver` when the machine declares one: every dispatch carries it beside the token's login as requester" do
-    Given
+  test "a laptop driver drives as `plan.driver` when the machine declares one: every dispatch carries it, and the requester is the plan's human beside it, never the token's login (dev#1298)" do
+    Given "the plan handed to the build user beside its owner"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
-    store = linear_plan_store(driver: BUILD_USER)
+    store = linear_plan_store(driver: BUILD_USER).add("#{REPO}#1", title: "Plan", assignees: [BUILD_USER, "pat"])
     accessor, _issues, executor = build_plan_env(dir, store, settings: FakePlanSettings.new(plan_driver: BUILD_USER))
     executor
       .finish(demo_ref(10)) { store.add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", closure: Dev::Plan::Closure::Completed) }
@@ -2872,7 +2881,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Then
     executor.dispatches.map { |dispatch| [dispatch.requester, dispatch.driver] } ==
-      [["operator", Dev::Plan::DriverIdentity.new(login: "d3mlabs-buildhost")]] * 2
+      [[Dev::Plan::Requester.new(logins: ["pat"]), Dev::Plan::DriverIdentity.new(login: "d3mlabs-buildhost")]] * 2
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -3430,7 +3439,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     :open  | 0
   end
 
-  test "a hosted driver takes the requester and its run from the job and drives as the host's `plan.driver`, asks GitHub nothing about itself and refuses no running driver" do
+  test "a hosted driver takes the event's sender and its run from the job — the sender the requester of a node with no human assigned (dev#1298) — drives as the host's `plan.driver`, asks GitHub nothing about itself and refuses no running driver" do
     Given "a driver of the plan already in flight, as the job's own listing would show its concurrency-group predecessor; a host whose token is the App's"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
@@ -3446,8 +3455,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor.build("1", environment: driver_job_env)
 
     Then
-    executor.dispatches.map { |dispatch| [dispatch.node, dispatch.requester, dispatch.driver.login, dispatch.runner, dispatch.driver_run] } ==
-      [[demo_ref(10), "JPDuchesne", BUILD_USER, "ai-build", "https://github.com/#{REPO}/actions/runs/777"]]
+    executor.dispatches.map { |dispatch| [dispatch.node, dispatch.requester.logins, dispatch.driver.login, dispatch.runner, dispatch.driver_run] } ==
+      [[demo_ref(10), ["JPDuchesne"], BUILD_USER, "ai-build", "https://github.com/#{REPO}/actions/runs/777"]]
     ui.rows.none? { |_kind, text, _depth| text == "Reading who you are on GitHub" || text.include?("a driver of") }
 
     Cleanup
@@ -3931,7 +3940,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     record.status == Dev::Plan::BuildRecord::Status::Finished
     record.log_path(10).read == "Building node 10\nbundle install in the worktree\n"
     record.log_path(11).read == "Building node 11\nbundle install in the worktree\n"
-    # The local driver keeps its rework rule in the record (dev#1338): the checkout's cap, the requester its identity.
+    # The local driver keeps its rework rule in the record (dev#1338): the checkout's cap, the driver's login its identity (dev#1298).
     record.driver.rework == Dev::Plan::ReworkRule.new(cap: 3, identity: "operator")
     ui.rows.fetch(0) == [:spin, "Reading who you are on GitHub", 0]
     ui.rows.fetch(1) == [:frame, "Building #{REPO}#1 (the subtree)", 0]
