@@ -482,7 +482,7 @@ module Dev
             @issues.create(owner_repo, title: title, body: Dev::Plan.to_issue_body(body))
           end
           path = write_linked_plan(owner_repo, issue, body)
-          placed = place(owner_repo, issue, placement, hold: true)
+          placed = place(owner_repo, issue, placement)
           @ui.note("{{v}} created #{owner_repo}##{issue.number} (#{issue.html_url})#{placed}")
           @ui.note("plan file: #{path}")
         end
@@ -618,7 +618,7 @@ module Dev
             owner_repo, issue, plan.body,
             path: target, frontmatter: plan.frontmatter, session_comment: plan.session_comment
           )
-          placed = place(owner_repo, issue, placement, hold: true)
+          placed = place(owner_repo, issue, placement)
           @ui.note("{{v}} created #{owner_repo}##{issue.number} from #{path} (#{issue.html_url})#{placed}")
           @ui.note("plan file: #{target}")
         end
@@ -2725,15 +2725,15 @@ module Dev
         check_applied(plan_ref)
       end
 
-      # The gate the re-run's nodes sit behind (plans#137, *`--apply`
-      # holds the plan it adds nodes to*): a plan's first split lands its
-      # nodes behind the `held` a new plan carries, and a re-run has no
-      # such gate — a driver ticking on the plan would dispatch a node the
-      # moment it exists, a spec nobody has read. So a plan whose root
-      # lacks `held` is held before the first node is created, and the
-      # apply says so; `build <ref>` lifts it, as it lifts the first hold.
-      # A held plan is left as it stands, and nothing is said of it. The
-      # nodes carry no hold of their own.
+      # The gate the apply's nodes sit behind (plans#137, *`--apply`
+      # holds the plan it adds nodes to*; plans#139, *`held` stays the
+      # split's gate*): a plan is born unheld (`place`), so no split —
+      # first or re-run — finds a gate already there, and a driver ticking
+      # on an assigned plan would dispatch a node the moment it exists, a
+      # spec nobody has read. So a plan whose root lacks `held` is held
+      # before the first node is created, and the apply says so; `build
+      # <ref>` lifts it. A held plan is left as it stands, and nothing is
+      # said of it. The nodes carry no hold of their own.
       #
       # @param plan_ref [IssueRef]
       # @return [void]
@@ -3031,19 +3031,20 @@ module Dev
 
       # Apply a placement to an issue that exists and is linked: one write per
       # fact, each spun. Returns the suffix the confirmation line carries
-      # (" — sub-issue of X — blocked by Y, Z — held"), empty when nothing
-      # was placed. `hold` puts the `held` label on a plan as it is born
-      # (plans#104, *readiness and holds are one flag*): nothing builds it
-      # until `dev plan build` on it lifts the hold, or `dev plan resume`.
+      # (" — sub-issue of X — blocked by Y, Z"), empty when nothing was
+      # placed. No label is written: a plan is born unheld (plans#139, *no
+      # hold at creation*; dev#1297) — an unassigned plan is not driven,
+      # so a hold at creation protected against nothing and cost every
+      # new plan a `resume`. `held` stays the owner's pause (`dev plan
+      # hold`) and the split's review gate (`hold_for_split`).
       #
       # @param owner_repo [String] the issue's "owner/repo"
       # @param issue [Dev::Plan::Issues::Issue]
       # @param placement [Placement]
-      # @param hold [Boolean] label the issue `held`
       # @return [String]
       # @raise [PlacementError] when a write is refused, naming the issue and the write
-      sig { params(owner_repo: String, issue: Issues::Issue, placement: Placement, hold: T::Boolean).returns(String) }
-      def place(owner_repo, issue, placement, hold: false)
+      sig { params(owner_repo: String, issue: Issues::Issue, placement: Placement).returns(String) }
+      def place(owner_repo, issue, placement)
         ref = IssueRef.new(owner_repo: owner_repo, number: issue.number)
         suffix = +""
         if (parent = placement.parent)
@@ -3054,10 +3055,6 @@ module Dev
           @ui.spin("Blocking it on #{blocker}") { @issues.add_blocked_by(ref, blocker) }
         end
         suffix << " — blocked by #{placement.blocked_by.join(", ")}" unless placement.blocked_by.empty?
-        if hold
-          @ui.spin("Holding it (`#{Node::HELD_LABEL}`)") { @issues.add_labels(ref, [Node::HELD_LABEL]) }
-          suffix << " — held"
-        end
         suffix
       rescue Issues::Error => e
         raise PlacementError, "#{ref} is created and linked, but placing it failed: #{e.message}"
