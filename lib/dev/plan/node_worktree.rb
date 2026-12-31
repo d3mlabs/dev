@@ -3,15 +3,17 @@
 
 require "pathname"
 require_relative "../lifecycle/git"
+require_relative "rebase"
 
 module Dev
   module Plan
     # The tree one node's pass works in: a git worktree of the node repo
     # that `NodeCheckout#prepare` added for it, stood on the node's bases
-    # with the node's branch cut there. The pass's cwd for the agent, the
-    # sweep, the commit and the push — its own tree, never the driver's or
-    # the operator's (dev#1143). Every call goes through Lifecycle::Git
-    # over the worktree.
+    # with the node's branch cut there — or that `prepare_rework` added on
+    # the node's existing branch (dev#1333). The pass's cwd for the agent,
+    # the sweep, the rebase, the commit and the push — its own tree, never
+    # the driver's or the operator's (dev#1143). Every call goes through
+    # Lifecycle::Git over the worktree.
     class NodeWorktree
       extend T::Sig
 
@@ -134,12 +136,22 @@ module Dev
       end
 
       # Push the branch, replacing a previous pass's head but never one
-      # that moved since this pass fetched it.
+      # that moved since this pass fetched it. A rework (dev#1333) names
+      # the head it fetched as the lease: a commit pushed there meanwhile
+      # — a hand taking the branch — refuses the push, the rework's work
+      # left in the worktree.
       #
+      # @param lease [String, nil] the remote head the push replaces, when the
+      #   pass knows it; nil leases against the remote as fetched now
       # @return [void]
       # @raise [Dev::Lifecycle::Git::CommandFailedError] a refused push
-      sig { void }
-      def push
+      sig { params(lease: T.nilable(String)).void }
+      def push(lease: nil)
+        if lease
+          @git.capture(["push", "--force-with-lease=#{branch}:#{lease}", REMOTE, branch])
+          return
+        end
+
         if on_origin?(branch)
           @git.capture(["fetch", "-q", REMOTE, "+refs/heads/#{branch}:refs/remotes/#{REMOTE}/#{branch}"])
         end
@@ -155,6 +167,21 @@ module Dev
       sig { returns(String) }
       def pull_request_base
         base.branch == base.default_branch || on_origin?(base.branch) ? base.branch : base.default_branch
+      end
+
+      # Rebase the branch onto another branch of the remote, as a rework
+      # pass does first (dev#1333): fetched, squashed to one commit when
+      # it holds several, replayed — applied, or stopped on conflicts for
+      # the pass to hand the agent and `continue!` after.
+      #
+      # @param onto [String] the PR's base branch
+      # @return [Rebase] the rebase, started: applied or in progress
+      # @raise [Rebase::FailedError] stopped for any reason but conflicts; the branch as it was
+      sig { params(onto: String).returns(Rebase) }
+      def rebase(onto:)
+        rebase = Rebase.new(git: @git, base: onto)
+        rebase.start!
+        rebase
       end
 
       # Push the branch onto another branch of the remote, fast-forward

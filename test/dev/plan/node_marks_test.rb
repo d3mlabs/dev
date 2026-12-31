@@ -91,6 +91,51 @@ class Dev::Plan::NodeMarksTest < Minitest::Test
     marks.failed_comment("") == "> ❌ Failed – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a"
   end
 
+  # dev#1333: a rework's marks. The start says Reworking; the built mark
+  # keeps its shape with what the rebase came to under the PR's line.
+  test "a rework job's start comment says ⏳ Reworking, the driver line naming --rework" do
+    Given
+    rework = Dev::Plan::NodeJob.local(plan: PLAN, node: NODE, requester: "JPDuchesne", driver_ref: "dev#1075", dispatch_id: "20261219T091502Z-7f3a", rework: true)
+
+    Expect
+    Dev::Plan::NodeMarks.new(job: rework, node: node).start_comment == <<~TEXT.strip
+      > ⏳ Reworking – on JPDuchesne's machine · dispatch 20261219T091502Z-7f3a
+      > 🎮 Driven by `dev plan build dev#1075 --local --rework` on JPDuchesne's machine
+      > 🗣️ Requested by `@JPDuchesne`
+    TEXT
+  end
+
+  test "Rebased#line reads `rebased onto <base> cleanly` for no conflicts, and counts the conflicts resolved with their paths otherwise — #{conflicts.size} of them" do
+    Expect
+    Dev::Plan::NodeMarks::Rebased.new(base: "main", conflicts: conflicts).line == line
+
+    Where
+    conflicts                         | line
+    []                                | "rebased onto main cleanly"
+    ["lib/a.rb"]                      | "rebased onto main — 1 conflict resolved (lib/a.rb)"
+    ["lib/a.rb", "test/a_test.rb"]    | "rebased onto main — 2 conflicts resolved (lib/a.rb, test/a_test.rb)"
+  end
+
+  test "a built mark with what the rebase came to carries its line under the PR's; with a workflow patch too, the patch's line and section follow it" do
+    Given
+    marks = Dev::Plan::NodeMarks.new(job: job, node: node)
+    rebased = Dev::Plan::NodeMarks::Rebased.new(base: "main", conflicts: ["lib/a.rb"])
+    patch = Dev::Plan::WorkflowsPatch.new(diff: "diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\n+on: push\n")
+
+    Expect
+    marks.built_comment("https://github.com/d3mlabs/dev/pull/1117", rebased: rebased) == <<~TEXT.strip
+      > ✅ Built – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a
+      > https://github.com/d3mlabs/dev/pull/1117
+      > rebased onto main — 1 conflict resolved (lib/a.rb)
+    TEXT
+    marks.built_comment("https://github.com/d3mlabs/dev/pull/1117", patch: patch, rebased: rebased).lines.map(&:chomp).take(4) == [
+      "> ✅ Built – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a",
+      "> https://github.com/d3mlabs/dev/pull/1117",
+      "> rebased onto main — 1 conflict resolved (lib/a.rb)",
+      "> 🧩 Workflow patch – the changes under `.github/workflows/` await an operator: `dev plan apply-workflows https://github.com/d3mlabs/dev/pull/1117`",
+    ]
+  end
+
   test "the completion comment carries the agent's `Complete:` reason under the ➖ mark" do
     Given
     marks = Dev::Plan::NodeMarks.new(job: job, node: node)

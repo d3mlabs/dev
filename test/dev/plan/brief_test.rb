@@ -20,7 +20,7 @@ class FakePullRequestReads
   def fetch(url)
     @read << [:fetch, url]
     summary = @details.fetch(url).fetch(:summary)
-    Dev::Plan::GithubPullRequests::Detail.new(number: 1, html_url: url, head: "ai/x", title: "PR", body: summary, merged: false)
+    Dev::Plan::GithubPullRequests::Detail.new(number: 1, html_url: url, head: "ai/x", base: "main", title: "PR", body: summary, merged: false)
   end
 
   def diff(url)
@@ -112,15 +112,20 @@ class Dev::Plan::BriefTest < Minitest::Test
       .add("dev#1076", title: "Stub", parent: "dev#1105")
   end
 
-  def assemble(store, trusted:, bases: ["ai/1071-template"])
+  def assemble(store, trusted:, bases: ["ai/1071-template"], rework: nil)
     reach = Dev::Plan::GraphReader.new(store: store).reach(ref("dev#1105"))
     reads = FakePullRequestReads.new(
       PR_A => { summary: "Adds the template.", diff: "diff --git a/t b/t\n+template\n" },
       PR_B => { summary: "Adds graph.", diff: "diff --git a/g b/g\n+graph\n" },
     )
     brief = Dev::Plan::BriefAssembler.new(store: store, pull_requests: reads, provenance: Dev::Plan::Provenance.new(issues: WriteHolders.new(trusted)))
-      .assemble(reach, reach.node(ref("dev#1075")), bases: bases)
+      .assemble(reach, reach.node(ref("dev#1075")), bases: bases, rework: rework)
     [brief.render, reads]
+  end
+
+  # @return [Dev::Plan::Brief::Rework] the node's PR branch, rebased onto main
+  def rework(conflicts: [], stopped: false)
+    Dev::Plan::Brief::Rework.new(pull_request_url: "https://github.com/d3mlabs/dev/pull/9", branch: "ai/1075-build-node", base: "main", conflicts: conflicts, stopped: stopped)
   end
 
   EVERYONE = [["a", "d3mlabs/dev"], ["b", "d3mlabs/dev"], ["parent-author", "d3mlabs/dev"], ["root-author", "d3mlabs/plans"]].freeze
@@ -208,6 +213,60 @@ class Dev::Plan::BriefTest < Minitest::Test
     text.include?("BACKGROUND — none: this node is a plan of its own.")
     text.include?("implement only this node:\n(none)")
     text.include?("BASES — the checkout is the repository's default branch.")
+  end
+
+  # dev#1333: a rework's brief. The REWORK section stands where the bases
+  # would, saying what the rebase came to; the instructions are the fix
+  # loop's, ending on the push back under the PR — or, while the rebase
+  # waits on conflicts, the resolution turn's alone.
+  test "a rework's brief opens on the existing branch, carries the REWORK section in the bases' place with the rebase #{label}, and keeps the node, dependencies, background and siblings" do
+    When
+    text, = assemble(store, trusted: EVERYONE, bases: [], rework: rework(conflicts: conflicts, stopped: stopped))
+
+    Then
+    text.start_with?("You are dev, reworking one node of a plan on its existing branch in this repository checkout.")
+    text.include?("REWORK — the checkout is ai/1075-build-node, the branch of PR https://github.com/d3mlabs/dev/pull/9, #{section}")
+    !text.include?("BASES —")
+    text.include?("NODE d3mlabs/dev#1075: Build node")
+    text.include?("<<<DEPENDENCY d3mlabs/dev#1071: Template>>>")
+    text.include?("<<<PLAN d3mlabs/dev#1105: The head>>>")
+    text.include?("implement only this node:\n- Template\n")
+    text.include?(Dev::Plan::Provenance::FENCE_RULE)
+
+    Where
+    label                          | conflicts                   | stopped | section
+    "applied cleanly"              | []                          | false   | "rebased onto main cleanly."
+    "stopped on two conflicts"     | ["lib/a.rb", "test/a.rb"]   | true    | "being rebased onto main: git stopped on 2 conflicts; these paths carry conflict markers:\n- lib/a.rb\n- test/a.rb"
+    "continued after a resolution" | ["lib/a.rb"]                | false   | "rebased onto main — 1 conflict resolved in the turn before this one (lib/a.rb); the rebase is continued."
+  end
+
+  test "a rework's fix-loop instructions name every check and the work rules, and end on the one end: the tree pushed back under the PR, no PR opened, no `Complete:` line" do
+    When
+    text, = assemble(store, trusted: EVERYONE, bases: [], rework: rework)
+
+    Then
+    text.include?("The PR is red or was conflicting: run every check the repository configures")
+    text.include?("`typecheck`, `style` and `coverage`")
+    text.include?(Dev::Plan::Brief::WORK_RULE)
+    text.end_with?("#{Dev::Plan::Brief::REWORK_ENDS_RULE}\n")
+    text.include?("Do not open a PR and do not write a `Complete:` line: a rework never closes the node.")
+    !text.include?(Dev::Plan::Brief::ENDS_RULE)
+    !text.include?(Dev::Plan::Brief::RESOLUTION_RULE)
+  end
+
+  test "a stopped rebase's brief carries the resolution rules alone: resolve in place, never merge the base in, no `--continue`, no `dev` verb while a marker is in the tree; neither the fix loop nor an end" do
+    When
+    text, = assemble(store, trusted: EVERYONE, bases: [], rework: rework(conflicts: ["lib/a.rb"], stopped: true))
+
+    Then
+    text.end_with?("#{Dev::Plan::Brief::RESOLUTION_RULE}\n")
+    text.include?("Never merge the base into the branch.")
+    text.include?("Do not run `git rebase --continue`, `--abort` or `--skip`")
+    text.include?("Run no `dev` verb and none of the repository's checks while a marker is in the tree")
+    text.include?("a marker left fails the pass with the branch as it was")
+    !text.include?("run every check the repository configures")
+    !text.include?(Dev::Plan::Brief::REWORK_ENDS_RULE)
+    !text.include?(Dev::Plan::Brief::ENDS_RULE)
   end
 
   test "a diff past the budget is cut, with the PR's URL left for the rest" do

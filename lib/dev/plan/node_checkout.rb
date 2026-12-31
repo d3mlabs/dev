@@ -11,8 +11,9 @@ module Dev
     # common dir and its `origin` remote, never worked in (dev#1143). A
     # pass runs in a worktree of its own under `<common>/dev/worktrees/<n>`
     # — added here, stood on the bases (the dependencies' PR heads, fan-in
-    # merged), the node's branch cut there — and removed here once the
-    # pass's mark is on GitHub. The driver's tree and the operator's are
+    # merged), the node's branch cut there, or for a rework on the node's
+    # existing branch (dev#1333) — and removed here once the pass's mark
+    # is on GitHub. The driver's tree and the operator's are
     # never inspected and never moved. Every call goes through
     # Lifecycle::Git: the checkout's, and the one made over each worktree
     # once it is added.
@@ -21,6 +22,9 @@ module Dev
 
       # The checkout has no origin remote to push to.
       class NoOriginError < RuntimeError; end
+
+      # A rework's branch is no longer on origin: nothing to rework.
+      class BranchGoneError < RuntimeError; end
 
       REMOTE = NodeWorktree::REMOTE
       # Where a node's worktree lives under the git common dir: inside the
@@ -93,6 +97,36 @@ module Dev
         worktree.capture(["checkout", "-B", branch])
         sha = worktree.capture(%w[rev-parse HEAD]).strip
         base = NodeWorktree::Base.new(branch: present.last || default_branch, sha: sha, stacked: present, gone: gone, default_branch: default_branch)
+        NodeWorktree.new(git: worktree, branch: branch, base: base)
+      end
+
+      # Add the node's worktree on the node's existing branch, for a rework
+      # pass (dev#1333): detached on the branch's head as origin has it,
+      # the branch checked out there — the same branch the pass pushes
+      # back to under the same PR. A worktree a previous pass left at the
+      # path is removed first, as for `prepare`. The remote no longer
+      # having the branch — deleted with a closed PR, renamed by hand — is
+      # a refusal naming it: there is nothing to rework.
+      #
+      # @param number [Integer] the node's issue number
+      # @param branch [String] the node's branch, the PR's head
+      # @param default_branch [String] the repo's default branch
+      # @return [NodeWorktree] the worktree on the branch's head, the base
+      #   the default branch — a rework's base is the PR's, read off GitHub
+      # @raise [BranchGoneError] origin has no such branch
+      # @raise [Dev::Lifecycle::Git::CommandFailedError] a fetch or add that failed
+      sig { params(number: Integer, branch: String, default_branch: String).returns(NodeWorktree) }
+      def prepare_rework(number:, branch:, default_branch:)
+        raise BranchGoneError, "#{REMOTE} no longer has #{branch} — nothing to rework" unless remote_has?(branch)
+
+        path = worktree_path(number)
+        @git.capture(["worktree", "remove", "--force", path.to_s]) if path.exist?
+        fetch(branch)
+        @git.capture(["worktree", "add", "--force", "--detach", path.to_s, "#{REMOTE}/#{branch}"])
+        worktree = @gits.call(path)
+        worktree.capture(["checkout", "-B", branch])
+        sha = worktree.capture(%w[rev-parse HEAD]).strip
+        base = NodeWorktree::Base.new(branch: default_branch, sha: sha, stacked: [], gone: [], default_branch: default_branch)
         NodeWorktree.new(git: worktree, branch: branch, base: base)
       end
 

@@ -24,13 +24,15 @@ module Dev
       PULL_URL = %r{\Ahttps://github\.com/(?<owner_repo>[^/]+/[^/]+)/pull/(?<number>\d+)\z}
       DIFF_ACCEPT = "Accept: application/vnd.github.diff"
 
-      # A pull request as the pass sees it: its number and page, its head,
+      # A pull request as the pass sees it: its number and page, its head
+      # and the base it targets — what a rework rebases onto (dev#1333) —
       # the title and body a dependency's summary is read from, and
       # whether it merged — what `apply-workflows` refuses on (dev#1181).
       class Detail < T::Struct
         const :number, Integer
         const :html_url, String
         const :head, String
+        const :base, String
         const :title, String
         const :body, String
         const :merged, T::Boolean
@@ -152,6 +154,7 @@ module Dev
           number: Integer(data.fetch("number")),
           html_url: data.fetch("html_url").to_s,
           head: data.fetch("head").fetch("ref").to_s,
+          base: data.fetch("base").fetch("ref").to_s,
           title: data.fetch("title").to_s,
           body: data["body"].to_s,
           # `merged_at` is on the list objects too, where `merged` is not.

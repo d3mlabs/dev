@@ -24,10 +24,10 @@ transform!(RSpock::AST::Transformation)
 class Dev::Plan::GithubPullRequestsTest < Minitest::Test
   URL = "https://github.com/d3mlabs/demo/pull/12"
 
-  def pr_json(number: 12, head: "ai/5-thing", body: "Implements it.", merged_at: nil)
+  def pr_json(number: 12, head: "ai/5-thing", base: "main", body: "Implements it.", merged_at: nil)
     JSON.generate(
-      number: number, html_url: "https://github.com/d3mlabs/demo/pull/#{number}", head: { ref: head }, title: "Thing", body: body,
-      merged_at: merged_at,
+      number: number, html_url: "https://github.com/d3mlabs/demo/pull/#{number}", head: { ref: head }, base: { ref: base }, title: "Thing",
+      body: body, merged_at: merged_at,
     )
   end
 
@@ -81,15 +81,16 @@ class Dev::Plan::GithubPullRequestsTest < Minitest::Test
 
   test "fetch reads a PR by its page URL and diff asks for the diff media type" do
     Given
-    executor = RecordingPlanExecutor.new([[pr_json(body: "Summary here."), "", true], ["diff --git a/x b/x\n", "", true]])
+    executor = RecordingPlanExecutor.new([[pr_json(body: "Summary here.", base: "ai/4-base"), "", true], ["diff --git a/x b/x\n", "", true]])
     pull_requests = Dev::Plan::GithubPullRequests.new(executor: executor)
 
     When
     detail = pull_requests.fetch(URL)
     diff = pull_requests.diff(URL)
 
-    Then
+    Then "the base the PR targets is read too — what a rework rebases onto (dev#1333)"
     detail.body == "Summary here."
+    detail.base == "ai/4-base"
     !detail.merged
     diff == "diff --git a/x b/x\n"
     executor.calls.fetch(0)[:argv] == ["gh", "api", "repos/d3mlabs/demo/pulls/12"]

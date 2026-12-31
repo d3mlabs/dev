@@ -44,6 +44,10 @@ module Dev
       # `plans#104`, `1078`) — what the start comment's driver line names;
       # nil for a dispatched job, whose line is rendered from the plan.
       const :driver_ref, T.nilable(String), default: nil
+      # Whether the pass reworks the node's existing PR — its branch
+      # rebased onto the base, then the fix loop, then a push to the same
+      # branch (dev#1333) — instead of building it afresh.
+      const :rework, T::Boolean, default: false
 
       class << self
         extend T::Sig
@@ -54,11 +58,16 @@ module Dev
         # @param plan [IssueRef]
         # @param node [IssueRef]
         # @param model [String, nil] `--model` on the verb; over the input
+        # @param rework [Boolean] `--rework` on the verb
         # @param env [Hash{String => String, nil}]
         # @return [NodeJob]
         # @raise [IncompleteDispatchError] a requester or dispatch id the stub never set
-        sig { params(plan: IssueRef, node: IssueRef, model: T.nilable(String), env: T::Hash[String, T.nilable(String)]).returns(NodeJob) }
-        def from_environment(plan:, node:, model: nil, env: ENV.to_h)
+        sig do
+          params(
+            plan: IssueRef, node: IssueRef, model: T.nilable(String), rework: T::Boolean, env: T::Hash[String, T.nilable(String)],
+          ).returns(NodeJob)
+        end
+        def from_environment(plan:, node:, model: nil, rework: false, env: ENV.to_h)
           new(
             plan: plan,
             node: node,
@@ -69,6 +78,7 @@ module Dev
             driver_run: presence(env[DispatchWorkflow::DRIVER_RUN_ENV]),
             run_url: Dev::ActionsJobContext.run_url(env.compact),
             summary_path: presence(env[STEP_SUMMARY_ENV])&.then { |path| Pathname(path) },
+            rework: rework,
           )
         end
 
@@ -81,17 +91,19 @@ module Dev
         # @param requester [String] the operator's login
         # @param driver_ref [String] the ref as typed
         # @param model [String, nil] `--model`
+        # @param rework [Boolean] `--rework`
         # @param dispatch_id [String] (injectable for tests)
         # @return [NodeJob]
         sig do
           params(
-            plan: IssueRef, node: IssueRef, requester: String, driver_ref: String, model: T.nilable(String), dispatch_id: String,
+            plan: IssueRef, node: IssueRef, requester: String, driver_ref: String, model: T.nilable(String), rework: T::Boolean,
+            dispatch_id: String,
           ).returns(NodeJob)
         end
-        def local(plan:, node:, requester:, driver_ref:, model: nil, dispatch_id: Dispatch.mint_id)
+        def local(plan:, node:, requester:, driver_ref:, model: nil, rework: false, dispatch_id: Dispatch.mint_id)
           new(
             plan: plan, node: node, bases: nil, requester: requester, dispatch_id: dispatch_id, model: model,
-            driver_run: nil, run_url: nil, summary_path: nil, driver_ref: driver_ref,
+            driver_run: nil, run_url: nil, summary_path: nil, driver_ref: driver_ref, rework: rework,
           )
         end
 
@@ -138,9 +150,9 @@ module Dev
       # ref as the operator typed it with `--local` for a local job, the
       # plan's number reconstructed from the inputs for a dispatched one.
       # The model rides as `--model`, since a driver that took one passed
-      # it down.
+      # it down; a rework names `--rework`.
       #
-      # @return [String] `dev plan build <ref> [--local] [--model <id>]`
+      # @return [String] `dev plan build <ref> [--local] [--model <id>] [--rework]`
       sig { returns(String) }
       def driver_command
         typed = driver_ref
@@ -148,6 +160,7 @@ module Dev
           "dev plan build #{typed || plan.number}",
           ("--local" if typed),
           ("--model #{model}" if model),
+          ("--rework" if rework),
         ].compact.join(" ")
       end
     end
