@@ -7,6 +7,7 @@ require_relative "issue_ref"
 require_relative "node"
 require_relative "plan"
 require_relative "provenance"
+require_relative "split_proposal"
 
 module Dev
   module Plan
@@ -99,10 +100,10 @@ module Dev
           The `dev-plan` skill that applies to this proposal is #{Brief::SKILL_PATH} — the one shipped with the dev running it; its template, link format and naming rules govern every field you write.
 
           RULES
-          - Every node is one PR's worth of work in one repo, named by a title an engineer could start from and a "slug" — a short lowercase name (letters, digits, hyphens; a letter first), unique in the plan, that the plan's `## Subtasks` lists it under and a re-run reconciles by. Fill every field: a goal (the Problem / Opportunity), success criteria that are observable, In (what it changes), Out (what it leaves to others), Provides and Consumes.
+          - Every node is one PR's worth of work in one repo, named by a title an engineer could start from and a "slug" — a short lowercase name (letters, digits, hyphens; a letter first), unique in the plan, that the plan's `## Subtasks` lists it under and a re-run reconciles by. A title is at most #{SplitProposal::TITLE_LIMIT} characters — GitHub's limit; one clause, the detail in the goal. Fill every field: a goal (the Problem / Opportunity), success criteria that are observable, In (what it changes), Out (what it leaves to others), Provides and Consumes.
           - Provides names what a consumer pins, calls, runs or reads: a type, a signature, a CLI verb or flag, a target, a file schema, a config key, an event, a behaviour. Write each as a short backticked name with a line of text. Every Provides entry of the plan's root is realized by some node carrying the same name, and every node that nothing consumes realizes at least one root entry.
           - A dependency is a Consumes entry: a name another node Provides, with "from" the index of that node in your list, or the ref of an issue outside this plan (owner/repo#n). There is no other way to order nodes. No cycles.
-          - "near" lists the indices of siblings that touch nearby — they are written into the node's Out as refs once the issues exist. Prose never names a sibling by its index ("node 3") or its title: a sibling belongs in "near" or "consumes", and dev writes the ref.
+          - "near" lists the indices of siblings that touch nearby — they are written into the node's Out as refs once the issues exist; "near" never lists the node itself. Prose never names a sibling by its index ("node 3") or its title: a sibling belongs in "near" or "consumes", and dev writes the ref.
           - "manual": true marks a step a human does, assigned to #{champion}. A manual node names the command to run or the end state to observe in its success criteria.
           - A node never edits a plan body. A decomposition that needs another plan to say something different lists it under "amends" — the plan, the section anchor, the change — and the split refuses until the plan's author has made the edit and marked it (done) under `### Amends`. Do not propose a node titled or scoped as amending or rewriting an issue.
           - "model" is optional: an agent model id the node's pass should run under, only when the plan says so.

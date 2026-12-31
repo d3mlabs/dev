@@ -27,6 +27,8 @@ class Dev::Plan::SplitPromptTest < Minitest::Test
     text.include?("EXISTING NODES — a re-run reconciles by slug: propose a node again under its slug to keep it")
     text.include?("NODE d3mlabs/demo#10: Base (closed, has a PR) — slug base")
     text.include?("a \"slug\" — a short lowercase name")
+    text.include?("A title is at most #{Dev::Plan::SplitProposal::TITLE_LIMIT} characters")
+    text.include?("\"near\" never lists the node itself")
     text.include?("{\"nodes\": [{\"slug\": \"short-name\", \"title\":")
     text.include?("REPOS — a node's \"repo\" is one of: d3mlabs/demo, d3mlabs/other. The first is the default.")
     text.include?("assigned to @jp, the plan's champion")
