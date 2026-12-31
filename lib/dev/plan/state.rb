@@ -25,6 +25,7 @@ module Dev
     # | blocked     | ⛔    | a blocker that is not done, not built and not closed as not planned |
     # | manual      | ✋    | the `manual` label, open, nothing left to wait for            |
     # | ready       | 🟢    | open, unblocked, nothing dispatched: what the driver dispatches next |
+    # | driven-by   | 🪪    | would be ready, but another identity drives it — the driving assignee on it or its nearest ancestor — or nobody does (plans#139, dev#1295) |
     # | placeholder | ⚠️    | the node's repo cannot run it (no stub, no runner) — the executor's verdict |
     class State < T::Enum
       extend T::Sig
@@ -43,6 +44,7 @@ module Dev
         Blocked = new("blocked")
         Manual = new("manual")
         Ready = new("ready")
+        DrivenBy = new("driven-by")
         Placeholder = new("placeholder")
       end
 
@@ -54,7 +56,8 @@ module Dev
       # @return [String] one emoji, a variation selector included where
       #   the glyph carries one (🛠️, ⏸️, ⚠️); done is ✅, the mark the
       #   node's comment ends on, and built keeps 🛠️ — the two read apart;
-      #   unmarked is ⌛, the sand run through, beside running's ⏳
+      #   unmarked is ⌛, the sand run through, beside running's ⏳;
+      #   driven-by is 🪪, whose the node is — the mark's `Driver` line
       sig { returns(String) }
       def glyph
         case self
@@ -71,6 +74,7 @@ module Dev
         when Blocked then "⛔"
         when Manual then "✋"
         when Ready then "🟢"
+        when DrivenBy then "🪪"
         when Placeholder then "⚠️"
         else T.absurd(self)
         end

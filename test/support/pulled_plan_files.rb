@@ -19,6 +19,9 @@ module PulledPlanFiles
   DEMO = "d3mlabs/demo"
   # What the fake store stamps every issue with: the sync point the files record.
   UPDATED_AT = "2026-12-19T09:00:00Z"
+  # The login the board's driver drives as, and each plan root's assignee:
+  # the nodes inherit it, so the driver starts them (plans#139, dev#1295).
+  DRIVER_LOGIN = "operator"
 
   # A node's PR in the demo repo, numbered after its issues, a base unless told.
   #
@@ -44,12 +47,12 @@ module PulledPlanFiles
   # @return [FakePlanStore]
   def board_plan
     FakePlanStore.new
-      .add("plans#1", title: "The plan")
+      .add("plans#1", title: "The plan", assignees: [DRIVER_LOGIN])
       .add("demo#10", title: "Base", parent: "plans#1", blocked_by: ["demo#30"], pull_request: demo_pull_request(110, title: "Base: the PR"))
       .add("plans#2", title: "Sub-plan", parent: "plans#1")
       .add("demo#21", title: "First of sub", parent: "plans#2", pull_request: demo_pull_request(121, title: "First: the PR"))
       .add("demo#22", title: "Second of sub", parent: "plans#2")
-      .add("plans#3", title: "Other plan")
+      .add("plans#3", title: "Other plan", assignees: [DRIVER_LOGIN])
       .add("demo#30", title: "Prereq elsewhere", parent: "plans#3", pull_request: demo_pull_request(130, title: "Prereq: the PR"))
   end
 
@@ -62,7 +65,7 @@ module PulledPlanFiles
   # @return [FakePlanStore]
   def leaf_plan(labels: [], blocked_by: [], pull_request: nil, plan_labels: [])
     FakePlanStore.new
-      .add("plans#1", title: "The plan", labels: plan_labels)
+      .add("plans#1", title: "The plan", labels: plan_labels, assignees: [DRIVER_LOGIN])
       .add("demo#10", title: "Base", parent: "plans#1", labels: labels, blocked_by: blocked_by, pull_request: pull_request)
   end
 

@@ -38,10 +38,15 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     Run.new(status: status, outcome: outcome, url: "https://github.com/d3mlabs/dev/actions/runs/1")
   end
 
+  # The identity every driver here drives as, and — as each root's
+  # assignee — the driver every node inherits (plans#139, dev#1295).
+  DRIVER = Dev::Plan::DriverIdentity.new(login: "d3mlabs-buildhost")
+  DRIVEN = [DRIVER.login].freeze
+
   # A plan of two nodes in one repo, the second waiting on the first.
   def linear_store
     FakePlanStore.new
-      .add("plans#1", title: "Plan")
+      .add("plans#1", title: "Plan", assignees: DRIVEN)
       .add("dev#10", title: "Base", parent: "plans#1")
       .add("dev#11", title: "Dependent", parent: "plans#1", blocked_by: ["dev#10"])
   end
@@ -50,18 +55,22 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
   # with nothing in flight — a lull (dev#1232).
   def held_base_store
     FakePlanStore.new
-      .add("plans#1", title: "Plan")
+      .add("plans#1", title: "Plan", assignees: DRIVEN)
       .add("dev#10", title: "Base", parent: "plans#1", labels: ["held"])
       .add("dev#11", title: "Dependent", parent: "plans#1", blocked_by: ["dev#10"])
   end
 
   # Two sub-plans under one: 95's node 253 waits on its sibling 231 and on
-  # 252, a node of 105 — the cross-plan edge.
-  def org_store
+  # 252, a node of 105 — the cross-plan edge. The driver is plans#106's
+  # assignee, inherited by every node under it; a build of a leaf loads
+  # the leaf's own plan and not the plan above it (as the hold is read),
+  # so a leaf-rooted test assigns the sub-plans too (dev#1295).
+  def org_store(sub_plans_assigned: false)
+    sub_plan_assignees = sub_plans_assigned ? DRIVEN : []
     FakePlanStore.new
-      .add("plans#106", title: "Plan the driver")
-      .add("plans#95", title: "Carve ai-flow", parent: "plans#106")
-      .add("plans#105", title: "The executor", parent: "plans#106")
+      .add("plans#106", title: "Plan the driver", assignees: DRIVEN)
+      .add("plans#95", title: "Carve ai-flow", parent: "plans#106", assignees: sub_plan_assignees)
+      .add("plans#105", title: "The executor", parent: "plans#106", assignees: sub_plan_assignees)
       .add("ai-flow#231", title: "Build node", parent: "plans#95")
       .add("ai-flow#253", title: "Drive", parent: "plans#95", blocked_by: ["ai-flow#231", "ai-flow#252"])
       .add("ai-flow#252", title: "Executor port", parent: "plans#105")
@@ -70,7 +79,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
   # 105's node 252 waits on a whole sub-plan, 104, with a node of its own.
   def sub_plan_blocker_store(held: false)
     FakePlanStore.new
-      .add("plans#106", title: "Plan the driver")
+      .add("plans#106", title: "Plan the driver", assignees: DRIVEN)
       .add("plans#104", title: "The model", parent: "plans#106", labels: held ? ["held"] : [])
       .add("plans#105", title: "The executor", parent: "plans#106")
       .add("dev#40", title: "Model A", parent: "plans#104")
@@ -79,7 +88,6 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
 
   # The tick a test that is not about the tick watches by.
   TICK = 30
-  DRIVER = Dev::Plan::DriverIdentity.new(login: "d3mlabs-buildhost")
 
   # The orchestrator over the store and executor, every event kept.
   # Returns [orchestrator, events].
@@ -127,6 +135,63 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     dispatch_event.fields.fetch("id") == executor.dispatches.fetch(0).id
     dispatch_event.fields.fetch("run") == "fake:#{executor.dispatches.fetch(0).id}"
     dispatch_event.line(from: "d3mlabs/dev") == "{{v}} dispatched dev#10 of plans#1 — #{executor.dispatches.fetch(0).id}"
+  end
+
+  # plans#139, *the driver is the assignee* (dev#1295): a relay starts
+  # the leaves whose driver is its identity and no other. The driver is
+  # read from the assignees, inherited down the tree, so a leaf under the
+  # root alone is the root's driver's; a leaf a developer took, or a
+  # whole sub-plan handed to one, is theirs — a `driven-by` row naming
+  # them, never a dispatch; a leaf under a plan nobody was handed is
+  # nobody's — its row says so.
+  test "a pass starts the leaves this identity drives alone: one assigned to another login, a subtree assigned to one, and a plan with no driver are rows, never dispatches" do
+    Given "the root the driver's; dev#12 a developer's own; the sub-plan plans#2 another developer's with dev#21 under it; plans#3 nobody's with dev#30 under it"
+    store = FakePlanStore.new
+      .add("plans#1", title: "Plan", assignees: DRIVEN)
+      .add("dev#10", title: "Inherits the root's", parent: "plans#1")
+      .add("dev#12", title: "A developer's own", parent: "plans#1", assignees: ["jpduchesne"])
+      .add("plans#2", title: "Another developer's sub-plan", parent: "plans#1", assignees: ["alice"])
+      .add("dev#21", title: "Under the sub-plan", parent: "plans#2")
+      .add("plans#3", title: "Nobody's plan")
+      .add("dev#30", title: "Under nobody's plan", parent: "plans#3")
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(store, executor)
+
+    When
+    pass = orchestrator.reconcile(ref("plans#1"))
+    nobodys = orchestrator.reconcile(ref("plans#3"))
+
+    Then "the inheriting leaf alone is dispatched; the others read driven-by with their driver, the sub-plan the sum of its leaf"
+    dispatched_refs(executor) == refs("dev#10")
+    states_of(events).slice("d3mlabs/dev#10", "d3mlabs/dev#12", "d3mlabs/dev#21", "d3mlabs/plans#2", "d3mlabs/dev#30") == {
+      "d3mlabs/dev#10" => "running", "d3mlabs/dev#12" => "driven-by", "d3mlabs/dev#21" => "driven-by", "d3mlabs/plans#2" => "driven-by",
+      "d3mlabs/dev#30" => "driven-by"
+    }
+    events.select { |event| event.kind == "state" }.to_h { |event| [event.fields.fetch("ref"), event.fields.fetch("driver")] } == {
+      "d3mlabs/dev#10" => "d3mlabs-buildhost", "d3mlabs/dev#12" => "jpduchesne", "d3mlabs/dev#21" => "alice", "d3mlabs/plans#2" => "alice",
+      "d3mlabs/dev#30" => nil
+    }
+    events.select { |event| event.kind == "state" }.to_h { |event| [event.fields.fetch("ref"), event.fields.fetch("reason")] }.values_at(
+      "d3mlabs/dev#12", "d3mlabs/plans#2", "d3mlabs/dev#30"
+    ) == ["driven by `jpduchesne`", "driven by `alice`", "no driver — not driven until one is assigned"]
+    pass.states.values_at(ref("dev#12"), ref("dev#21")) == [State::DrivenBy, State::DrivenBy]
+    nobodys.states == { ref("dev#30") => State::DrivenBy }
+  end
+
+  test "the tally counts the nodes left to other drivers as `driven by`, beside the held" do
+    Given
+    store = FakePlanStore.new
+      .add("plans#1", title: "Plan", assignees: DRIVEN)
+      .add("dev#10", title: "Held", parent: "plans#1", labels: ["held"])
+      .add("dev#12", title: "Another's", parent: "plans#1", assignees: ["jpduchesne"])
+    orchestrator, _events = build(store, FakePlanExecutor.new)
+
+    When
+    tally = orchestrator.run(ref("plans#1"), watch: false)
+
+    Then
+    tally.line(from: "d3mlabs/dev") == "tally — held: dev#10 · driven by: dev#12"
+    tally.fields.values_at("held", "driven_by") == [["d3mlabs/dev#10"], ["d3mlabs/dev#12"]]
   end
 
   test "every pass runs under the tick lock the driver is built with: handed the plan's ref around the whole pass — its read and its dispatches inside — and its answer is the pass's (plans#139)" do
@@ -179,7 +244,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     tally.refs(State::Built) == refs("dev#10", "dev#11")
     tally.fields == {
       "plan" => "d3mlabs/plans#1", "built" => ["d3mlabs/dev#10", "d3mlabs/dev#11"], "failed" => [], "busy" => [],
-      "held" => [], "not_planned" => [], "manual" => [], "stopped" => [], "continuing" => [], "worktrees" => {}, "logs" => {}
+      "held" => [], "driven_by" => [], "not_planned" => [], "manual" => [], "stopped" => [], "continuing" => [], "worktrees" => {}, "logs" => {}
     }
     events.last.equal?(tally)
     tally.line(from: "d3mlabs/dev") == "tally — built: dev#10, dev#11"
@@ -187,7 +252,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
 
   test "under watch the loop waits at most one tick and derives again whether or not a pass ended: a PR merged by hand reads done at the tick, the pass still in flight (dev#1178)" do
     Given "a plan of one node; by the first tick its PR was merged by hand, the pass still running; the pass ends at the second wait"
-    store = FakePlanStore.new.add("plans#1", title: "Plan").add("dev#10", title: "Base", parent: "plans#1")
+    store = FakePlanStore.new.add("plans#1", title: "Plan", assignees: DRIVEN).add("dev#10", title: "Base", parent: "plans#1")
     executor = FakePlanExecutor.new
       .tick { store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base", merged: true)) }
       .finish(ref("dev#10"))
@@ -264,7 +329,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
   test "a node labelled failed is not dispatched, nor one whose stale run record failed without the label; the resumed node is, at the next pass" do
     Given "one node carrying the label and no record, one carrying a failure record and no label"
     store = FakePlanStore.new
-      .add("plans#1", title: "Plan")
+      .add("plans#1", title: "Plan", assignees: DRIVEN)
       .add("dev#10", title: "Labelled", parent: "plans#1", labels: ["failed"])
       .add("dev#11", title: "Recorded", parent: "plans#1")
     executor = FakePlanExecutor.new.seed(ref("dev#11"), run_of(Run::Status::Completed, Run::Outcome::Failure))
@@ -308,7 +373,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     states_of(events) == { "d3mlabs/dev#10" => "running", "d3mlabs/dev#11" => "blocked" }
     events.last.equal?(tally)
     early_executor.stopped == []
-    early_tally.line(from: PLANS) == "tally: nothing built, failed, busy, held, not planned or manual"
+    early_tally.line(from: PLANS) == "tally: nothing built, failed, busy, held, driven by, not planned or manual"
     early_events == [early_tally]
   end
 
@@ -353,7 +418,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     Given "one node in flight; the second pass is refused until 90 s from now; the pass ends during the hold and GitHub then shows its PR"
     clock = FakeClock.new(T0)
     sleeps = []
-    store = FakePlanStore.new.add("plans#1", title: "Plan").add("dev#10", title: "Base", parent: "plans#1")
+    store = FakePlanStore.new.add("plans#1", title: "Plan", assignees: DRIVEN).add("dev#10", title: "Base", parent: "plans#1")
     executor = FakePlanExecutor.new
       .tick { store.refuse_next(Dev::Plan::Store::RateLimitedError.new("gh: API rate limit exceeded", resets_at: T0 + 90)) }
       .finish(ref("dev#10")) do
@@ -380,7 +445,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     Given "the only pass ends at the first wait; the pass after is refused for 60 s; and a second driver whose first read is refused"
     clock = FakeClock.new(T0)
     sleeps = []
-    store = FakePlanStore.new.add("plans#1", title: "Plan").add("dev#10", title: "Base", parent: "plans#1")
+    store = FakePlanStore.new.add("plans#1", title: "Plan", assignees: DRIVEN).add("dev#10", title: "Base", parent: "plans#1")
     executor = FakePlanExecutor.new.finish(ref("dev#10")) do
       store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base"))
       store.refuse_next(Dev::Plan::Store::RateLimitedError.new("gh: API rate limit exceeded", resets_at: T0 + 60))
@@ -390,7 +455,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
       clock.advance(seconds)
     end
     orchestrator, events = build(store, executor, clock: clock.to_proc, sleeper: sleeper)
-    refused = FakePlanStore.new.add("plans#1", title: "Plan")
+    refused = FakePlanStore.new.add("plans#1", title: "Plan", assignees: DRIVEN)
     refused.refuse_next(Dev::Plan::Store::RateLimitedError.new("gh: API rate limit exceeded", resets_at: T0 + 60))
     early, early_events = build(refused, FakePlanExecutor.new, clock: clock.to_proc, sleeper: ->(seconds) { sleeps << seconds })
 
@@ -423,7 +488,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     tally.kind == "tally"
     tally.fields.fetch("error") == "gh api graphql failed: 502"
     tally.fields.fetch("built") == []
-    tally.line(from: PLANS) == "tally: nothing built, failed, busy, held, not planned or manual — error: gh api graphql failed: 502"
+    tally.line(from: PLANS) == "tally: nothing built, failed, busy, held, driven by, not planned or manual — error: gh api graphql failed: 502"
     Dev::Plan::BuildEvent::Tally.from_h(JSON.parse(tally.json)).line(from: PLANS) == tally.line(from: PLANS)
     executor.stopped == []
     assert_raises(RuntimeError) { early.run(ref("plans#1"), watch: true) }.message == "gh api graphql failed: 502"
@@ -654,7 +719,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     clock = FakeClock.new(T0)
     woken_at = nil
     sleeps = []
-    store = FakePlanStore.new.add("plans#1", title: "Plan").add("dev#10", title: "Base", parent: "plans#1")
+    store = FakePlanStore.new.add("plans#1", title: "Plan", assignees: DRIVEN).add("dev#10", title: "Base", parent: "plans#1")
     executor = FakePlanExecutor.new.finish(ref("dev#10")) do
       store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base"))
       store.refuse_next(Dev::Plan::Store::RateLimitedError.new("gh: API rate limit exceeded", resets_at: T0 + 60))
@@ -665,7 +730,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
       clock.advance(seconds)
     end
     orchestrator, = build(store, executor, clock: clock.to_proc, sleeper: sleeper, wake: -> { woken_at })
-    unwoken_store = FakePlanStore.new.add("plans#1", title: "Plan").add("dev#10", title: "Base", parent: "plans#1")
+    unwoken_store = FakePlanStore.new.add("plans#1", title: "Plan", assignees: DRIVEN).add("dev#10", title: "Base", parent: "plans#1")
     unwoken_executor = FakePlanExecutor.new.finish(ref("dev#10")) do
       unwoken_store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base"))
     end
@@ -775,7 +840,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
        "a leaf whose own run succeeded with no mark yet is not started (dev#1280, plans#139)" do
     Given "dev#1283 merged, so its dependent dev#1280 under the sub-plan is ready; dev#1279's pass succeeded and its PR is not yet read"
     store = FakePlanStore.new
-      .add("plans#106", title: "Program")
+      .add("plans#106", title: "Program", assignees: DRIVEN)
       .add("plans#135", title: "The board", parent: "plans#106")
       .add("dev#1283", title: "Presenter", parent: "plans#135", pull_request: pr("ai/1283-presenter", merged: true))
       .add("dev#1280", title: "Model", parent: "plans#135", blocked_by: ["dev#1283"])
@@ -802,7 +867,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
   test "the executor sees no sub-plan dispatch over a two-level tree: every leaf at every depth is started by the one driver, and no run is ever recorded against a sub-plan (plans#139)" do
     Given "a plan of a leaf and a sub-plan of two leaves, the deeper one waiting on its sibling; each pass ends with a PR"
     store = FakePlanStore.new
-      .add("plans#1", title: "Root")
+      .add("plans#1", title: "Root", assignees: DRIVEN)
       .add("dev#10", title: "Base", parent: "plans#1")
       .add("plans#2", title: "Sub-plan", parent: "plans#1")
       .add("dev#21", title: "First of sub", parent: "plans#2")
@@ -847,7 +912,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
   test "a node ending #{label} lands in the tally under `#{key}`" do
     Given
     store = FakePlanStore.new
-      .add("plans#1", title: "Plan")
+      .add("plans#1", title: "Plan", assignees: DRIVEN)
       .add("dev#10", title: "Node", parent: "plans#1", labels: labels, closure: closure, pull_request: pull_request)
     executor = FakePlanExecutor.new
     executor.seed(ref("dev#10"), run_of(Run::Status::Completed, outcome)) if outcome
@@ -877,7 +942,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
   test "a node whose last pass failed and exited, with no `failed` label, is dispatched: the record does not fail it again (dev#1240)" do
     Given "a resumed node: the label gone, the record of its failed pass still on the machine, and a killed sibling whose record has no exit status"
     store = FakePlanStore.new
-      .add("plans#1", title: "Plan")
+      .add("plans#1", title: "Plan", assignees: DRIVEN)
       .add("dev#10", title: "Resumed", parent: "plans#1")
       .add("dev#11", title: "Killed", parent: "plans#1")
     executor = FakePlanExecutor.new
@@ -896,7 +961,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
   test "a failed node whose run kept its worktree is tallied with it and the log its pass wrote; a failed run that kept none is not" do
     Given
     store = FakePlanStore.new
-      .add("plans#1", title: "Plan")
+      .add("plans#1", title: "Plan", assignees: DRIVEN)
       .add("dev#10", title: "Node", parent: "plans#1")
       .add("dev#11", title: "Other", parent: "plans#1")
     executor = FakePlanExecutor.new
@@ -919,12 +984,12 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
   test "a plan whose nodes are all done tallies nothing" do
     Given
     store = FakePlanStore.new
-      .add("plans#1", title: "Plan")
+      .add("plans#1", title: "Plan", assignees: DRIVEN)
       .add("dev#10", title: "Node", parent: "plans#1", closure: Dev::Plan::Closure::Completed)
     orchestrator, _events = build(store, FakePlanExecutor.new)
 
     Expect
-    orchestrator.run(ref("plans#1"), watch: true).line(from: PLANS) == "tally: nothing built, failed, busy, held, not planned or manual"
+    orchestrator.run(ref("plans#1"), watch: true).line(from: PLANS) == "tally: nothing built, failed, busy, held, driven by, not planned or manual"
   end
 
   test "--reach follows a cross-plan edge: the other plan's blocker runs as a node of its plan, reported external with it (dev#1163)" do
@@ -967,7 +1032,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
 
   test "a bare build of a leaf a blocker without a PR holds back is refused, naming the blocker and --reach (dev#1163)" do
     Given
-    orchestrator, _events = build(org_store, FakePlanExecutor.new)
+    orchestrator, _events = build(org_store(sub_plans_assigned: true), FakePlanExecutor.new)
 
     When
     error = assert_raises(Dev::Plan::Orchestrator::BlockedLeafError) { orchestrator.reconcile(ref("ai-flow#253")) }
@@ -979,7 +1044,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
 
   test "a bare build of a leaf whose blockers have open PRs stacks it on their heads, in edge order (dev#1163)" do
     Given
-    store = org_store
+    store = org_store(sub_plans_assigned: true)
       .add("ai-flow#231", title: "Build node", parent: "plans#95", pull_request: pr("ai/231-build-node"))
       .add("ai-flow#252", title: "Executor port", parent: "plans#105", pull_request: pr("ai/252-port"))
     executor = FakePlanExecutor.new
@@ -1080,7 +1145,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
   test "--reach on a leaf runs its blockers first, each as a node of its own plan" do
     Given
     executor = FakePlanExecutor.new
-    orchestrator, _events = build(org_store, executor, reach: true)
+    orchestrator, _events = build(org_store(sub_plans_assigned: true), executor, reach: true)
 
     When
     pass = orchestrator.reconcile(ref("ai-flow#253"))
@@ -1248,9 +1313,9 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     parsed.map { |object| object.fetch("event") } == ["state", "state", "dispatch", "state", "tally"]
     parsed.fetch(0).keys == [
       "schema", "event", "ref", "plan", "title", "state", "glyph", "reason", "pr", "pull_request", "run", "external", "sub_plan", "nodes",
-      "rework_requested", "rework",
+      "rework_requested", "rework", "driver",
     ]
-    parsed.fetch(0).values_at("state", "glyph") == ["ready", "🟢"]
+    parsed.fetch(0).values_at("state", "glyph", "driver") == ["ready", "🟢", DRIVER.login]
     parsed.fetch(3).values_at("ref", "state", "glyph") == ["d3mlabs/dev#10", "running", "⏳"]
   end
 
@@ -1291,7 +1356,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     Given "a plan whose walk reads three plans a pass, over a metered store; two passes"
     meter = Dev::Plan::ReadMeter.new
     store = MeteredPlanStore.new(meter, remaining: 5000)
-      .add("plans#106", title: "Plan the driver")
+      .add("plans#106", title: "Plan the driver", assignees: DRIVEN)
       .add("plans#104", title: "The model", parent: "plans#106")
       .add("plans#105", title: "The executor", parent: "plans#106")
       .add("dev#40", title: "Model A", parent: "plans#104")
@@ -1318,7 +1383,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
   test "under watch the budget is said every pass, before the tally; a store that meters nothing says none" do
     Given "a metered one-node plan whose pass ends at the first wait, a minute before the reset so its remainder affords the tick, and the plain fake store"
     meter = Dev::Plan::ReadMeter.new
-    store = MeteredPlanStore.new(meter, remaining: 5000).add("plans#1", title: "Plan").add("dev#10", title: "Base", parent: "plans#1")
+    store = MeteredPlanStore.new(meter, remaining: 5000).add("plans#1", title: "Plan", assignees: DRIVEN).add("dev#10", title: "Base", parent: "plans#1")
     executor = FakePlanExecutor.new.finish(ref("dev#10")) { store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base")) }
     metered, metered_events = build(store, executor, meter: meter, clock: -> { MeteredPlanStore::RESETS_AT - 60 })
     unmetered, unmetered_events = build(linear_store, FakePlanExecutor.new)
@@ -1369,7 +1434,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     Given "an hour with 300 points and ten minutes left over a one-node plan at 44 a pass; five idle ticks, the hour turning at the fifth; the pass ends at the sixth"
     clock = FakeClock.new(T0)
     meter = Dev::Plan::ReadMeter.new
-    store = MeteredPlanStore.new(meter, remaining: 300, resets_at: T0 + 600).add("plans#1", title: "Plan").add("dev#10", title: "Base", parent: "plans#1")
+    store = MeteredPlanStore.new(meter, remaining: 300, resets_at: T0 + 600).add("plans#1", title: "Plan", assignees: DRIVEN).add("dev#10", title: "Base", parent: "plans#1")
     executor = FakePlanExecutor.new
       .tick.tick.tick.tick
       .tick { store.renew }
@@ -1405,7 +1470,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     clock = FakeClock.new(T0)
     meter = Dev::Plan::ReadMeter.new
     paced_store = MeteredPlanStore.new(meter, remaining: 300, resets_at: T0 + 3600)
-      .add("plans#1", title: "Plan")
+      .add("plans#1", title: "Plan", assignees: DRIVEN)
       .add("dev#10", title: "Base", parent: "plans#1")
       .add("dev#11", title: "Dependent", parent: "plans#1", blocked_by: ["dev#10"])
     plain_store = linear_store
@@ -1826,7 +1891,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     Given
     issues = FakePlanIssues.new
     store = FakePlanStore.new
-      .add("plans#1", title: "Plan")
+      .add("plans#1", title: "Plan", assignees: DRIVEN)
       .add("plans#2", title: "Sub-plan", parent: "plans#1")
       .add("dev#10", title: "Base", parent: "plans#2", pull_request: red_pr)
     executor = FakePlanExecutor.new

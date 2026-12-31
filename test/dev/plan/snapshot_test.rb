@@ -16,10 +16,12 @@ class Dev::Plan::SnapshotTest < Minitest::Test
   end
 
   # plans#1: dev#1 (built) ← dev#2 (ready, manual) ← dev#3 (blocked); dev#3
-  # also waits on ai-flow#4, a node of plans#9 held by its label.
+  # also waits on ai-flow#4, a node of plans#9 held by its label. plans#1
+  # is the build user's, so its nodes inherit it as their driver — dev#2
+  # excepted, whose own assignee drives it; plans#9 is nobody's (dev#1295).
   def store
     FakePlanStore.new
-      .add("plans#1", title: "Plan")
+      .add("plans#1", title: "Plan", assignees: [Dev::Plan::DriverIdentity::BUILD_USER_LOGIN])
       .add("dev#1", title: "Base", parent: "plans#1", pull_request: PR)
       .add("dev#2", title: "Mid", parent: "plans#1", blocked_by: ["dev#1"], labels: ["manual"], assignees: ["me"],
         body: "# Mid\n\nRun `gh label add held`.\n")
@@ -59,7 +61,7 @@ class Dev::Plan::SnapshotTest < Minitest::Test
     mid = rows.find { |row| row["ref"] == "d3mlabs/dev#2" }
 
     Expect
-    top.keys == %w[ref title repo plan state glyph reason depth manual templated sub_plan external blocked_by pr run assignees]
+    top.keys == %w[ref title repo plan state glyph reason depth manual templated sub_plan external blocked_by pr run assignees driver]
     top["title"] == "Top"
     top["glyph"] == "⛔"
     elsewhere["glyph"] == "⏸️"
@@ -74,6 +76,9 @@ class Dev::Plan::SnapshotTest < Minitest::Test
     elsewhere["reason"] == "held by its plan"
     mid["manual"] == true
     mid["assignees"] == ["me"]
+    mid["driver"] == "me"
+    top["driver"] == Dev::Plan::DriverIdentity::BUILD_USER_LOGIN
+    elsewhere["driver"].nil?
     mid["templated"] == false
     rows.find { |row| row["ref"] == "d3mlabs/dev#1" }["pr"] == PR.url
     rows.all? { |row| row["run"].nil? }
@@ -89,16 +94,16 @@ class Dev::Plan::SnapshotTest < Minitest::Test
     snapshot("plans#9").ready == []
   end
 
-  test "the terminal lines spell refs from the scope's owner, externals labelled with their plan" do
+  test "the terminal lines spell refs from the scope's owner, externals labelled with their plan, each node's driver named before its link (dev#1295)" do
     Given
     lines = Dev::Plan::GraphRenderer.new.lines(snapshot("plans#1", check: true))
 
     Expect
-    lines[0] == "🛠️ built       dev#1      Base — https://github.com/d3mlabs/dev/pull/9"
-    lines[1] == "⏸️ held        ai-flow#4  Elsewhere (plans#9)"
+    lines[0] == "🛠️ built       dev#1      Base — driver d3mlabs-buildhost — https://github.com/d3mlabs/dev/pull/9"
+    lines[1] == "⏸️ held        ai-flow#4  Elsewhere (plans#9) — no driver"
     lines[2] == "                          ↳ held by its plan"
-    lines[3] == "✋ manual      dev#2      Mid"
-    lines[4] == "⛔ blocked     dev#3      Top"
+    lines[3] == "✋ manual      dev#2      Mid — driver me"
+    lines[4] == "⛔ blocked     dev#3      Top — driver d3mlabs-buildhost"
     lines[5] == "                          ↳ blocked by dev#2 (manual), ai-flow#4 (held by its plan)"
     lines[6] == "ready: nothing"
     lines[7..].all? { |line| line.start_with?("{{i}} notice: ") }
@@ -130,12 +135,12 @@ class Dev::Plan::SnapshotTest < Minitest::Test
 
     Then
     lines.first(8) == [
-      "🛠️ built       dev#1      Base —",
+      "🛠️ built       dev#1      Base — driver d3mlabs-buildhost —",
       "                          https://github.com/d3mlabs/dev/pull/9",
-      "⏸️ held        ai-flow#4  Elsewhere (plans#9)",
+      "⏸️ held        ai-flow#4  Elsewhere (plans#9) — no driver",
       "                          ↳ held by its plan",
-      "✋ manual      dev#2      Mid",
-      "⛔ blocked     dev#3      Top",
+      "✋ manual      dev#2      Mid — driver me",
+      "⛔ blocked     dev#3      Top — driver d3mlabs-buildhost",
       "                          ↳ blocked by dev#2 (manual),",
       "                            ai-flow#4 (held by its plan)",
     ]
@@ -158,7 +163,7 @@ class Dev::Plan::SnapshotTest < Minitest::Test
     lines = Dev::Plan::GraphRenderer.new.lines(snap)
 
     Then
-    lines.first(2) == ["⛔ blocked     dev#1  Leaf", "                      ↳ blocked by other/private#3 (cannot be read)"]
+    lines.first(2) == ["⛔ blocked     dev#1  Leaf — no driver", "                      ↳ blocked by other/private#3 (cannot be read)"]
     lines.include?("ready: nothing")
     lines.include?("{{x}} failure: other/private#3 cannot be read: other/private#3 cannot be read")
     snap.failed?
@@ -171,7 +176,7 @@ class Dev::Plan::SnapshotTest < Minitest::Test
     snap = Dev::Plan::Snapshot.new(reach: reach, derived: Dev::Plan::Derivation.new(reach: reach).call, checks: [])
 
     Expect
-    Dev::Plan::GraphRenderer.new.lines(snap) == ["🟢 ready       dev#1  Leaf", "ready: dev#1"]
+    Dev::Plan::GraphRenderer.new.lines(snap) == ["🟢 ready       dev#1  Leaf — no driver", "ready: dev#1"]
     snap.to_h["ready"] == ["d3mlabs/dev#1"]
     snap.to_h["critical_path"] == ["d3mlabs/dev#1"]
   end
@@ -187,6 +192,6 @@ class Dev::Plan::SnapshotTest < Minitest::Test
       ["d3mlabs/plans#9", "held", nil, true],
       ["d3mlabs/plans#1", "ready", nil, true],
     ]
-    Dev::Plan::GraphRenderer.new.lines(snap).first(2) == ["⏸️ held        plans#9  Other — sub-plan of 1", "                        ↳ held"]
+    Dev::Plan::GraphRenderer.new.lines(snap).first(2) == ["⏸️ held        plans#9  Other — sub-plan of 1 — no driver", "                        ↳ held"]
   end
 end

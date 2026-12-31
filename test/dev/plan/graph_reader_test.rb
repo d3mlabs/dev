@@ -119,6 +119,39 @@ class Dev::Plan::GraphReaderTest < Minitest::Test
     reach.plan_root_of(ref("ai-flow#252")).ref == ref("plans#105")
   end
 
+  # plans#139, *the driver is the assignee* (dev#1295): a node's driver is
+  # the driving identity among its assignees, else the nearest loaded
+  # ancestor's — the walk `plan_root_of` makes, as far as the reach
+  # loaded — else none.
+  test "driver_of reads the node's own driving assignee, else its nearest loaded ancestor's, else none — the build user preferred over the humans beside it" do
+    Given "the root the build user's beside its owner; plans#104 a developer's; plans#7 nobody's"
+    build_user = Dev::Plan::DriverIdentity::BUILD_USER_LOGIN
+    store = org_store
+      .add("plans#106", title: "Plan the driver", assignees: ["jpduchesne", build_user])
+      .add("plans#104", title: "The model", parent: "plans#106", assignees: ["alice"])
+      .add("ai-flow#231", title: "Build node", parent: "plans#95", assignees: ["bob", "carol"])
+    reach = Dev::Plan::GraphReader.new(store: store).reach(ref("plans#106"), deep: true)
+    leaf_reach = Dev::Plan::GraphReader.new(store: store).reach(ref("ai-flow#253"))
+
+    Expect "own first; the build user among several; inherited through a sub-plan; a leaf's reach stops at the plan it loaded"
+    reach.driver_of(ref("ai-flow#231")) == Dev::Plan::DriverIdentity.new(login: "bob")
+    reach.driver_of(ref("plans#106")) == Dev::Plan::DriverIdentity.new(login: build_user)
+    reach.driver_of(ref("plans#104")) == Dev::Plan::DriverIdentity.new(login: "alice")
+    reach.driver_of(ref("ai-flow#253")) == Dev::Plan::DriverIdentity.new(login: build_user)
+    reach.driver_of(ref("ai-flow#252")) == Dev::Plan::DriverIdentity.new(login: build_user)
+    leaf_reach.driver_of(ref("ai-flow#253")).nil?
+    leaf_reach.driver_of(ref("ai-flow#231")) == Dev::Plan::DriverIdentity.new(login: "bob")
+    Dev::Plan::GraphReader.new(store: store).reach(ref("plans#7")).driver_of(ref("plans#8")).nil?
+  end
+
+  test "driver_of on a ref the reach never loaded is the reach's refusal" do
+    When
+    Dev::Plan::GraphReader.new(store: org_store).reach(ref("plans#7")).driver_of(ref("plans#106"))
+
+    Then
+    raises KeyError
+  end
+
   test "without subtree, the sub-plan's reach shows the external blocker after its own nodes" do
     Expect
     Dev::Plan::GraphReader.new(store: org_store).reach(ref("plans#95")).shown ==

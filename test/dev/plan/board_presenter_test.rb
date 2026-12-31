@@ -584,11 +584,11 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     (TO_SUB_PLAN + [Key::Right, Key::Down, Key::Down, Key::Down, Key::Enter]).each { |key| presenter.on_key(key) }
     built = board_plan.add("demo#22", title: "Second of sub", parent: "plans#2", pull_request: demo_pull_request(122, title: "Second: the PR"))
     without = FakePlanStore.new
-      .add("plans#1", title: "The plan")
+      .add("plans#1", title: "The plan", assignees: [DRIVER_LOGIN])
       .add("demo#10", title: "Base", parent: "plans#1", blocked_by: ["demo#30"], pull_request: demo_pull_request(110, title: "Base: the PR"))
       .add("plans#2", title: "Sub-plan", parent: "plans#1")
       .add("demo#21", title: "First of sub", parent: "plans#2", pull_request: demo_pull_request(121, title: "First: the PR"))
-      .add("plans#3", title: "Other plan")
+      .add("plans#3", title: "Other plan", assignees: [DRIVER_LOGIN])
       .add("demo#30", title: "Prereq elsewhere", parent: "plans#3", pull_request: demo_pull_request(130, title: "Prereq: the PR"))
 
     When "the driver's pass refreshes the files twice over"
