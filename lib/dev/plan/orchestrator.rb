@@ -722,6 +722,7 @@ module Dev
       def emit_state(reach, ref, derived, run)
         emit(BuildEvent::NodeState.new(
           node: reach.node(ref), derived: derived, run: run, external: reach.external?(ref), rework_requested: @rework_requested.call(ref),
+          driver: reach.driver_of(ref),
         ))
       end
 
@@ -778,7 +779,7 @@ module Dev
       sig { params(reach: Reach, runs: T::Hash[IssueRef, Run]).returns(Derivation) }
       def derivation_of(reach, runs)
         placeholders = reach.nodes.values.select { |node| node.open? && !node.plan? && !@executor.runnable?(node.repo) }
-        Derivation.new(reach: reach, runs: runs, placeholders: placeholders.map(&:ref).to_set, rework: @rework_rule)
+        Derivation.new(reach: reach, runs: runs, placeholders: placeholders.map(&:ref).to_set, rework: @rework_rule, identity: @driver)
       end
 
       # @param reach [Reach]
@@ -790,17 +791,20 @@ module Dev
         reach.members(upstream: @reach)
       end
 
-      # What this driver starts (plans#139, *one driver per tree*): every
-      # leaf among the members — the leaf itself, or every leaf under the
+      # What this driver starts (plans#139, *one driver per tree*, *the
+      # driver is the assignee*): every leaf among the members whose
+      # driver is this identity — the leaf itself, or every leaf under the
       # plan at any depth, and under `reach` every upstream leaf the reach
-      # followed. A sub-plan is a member and a row, derived from its
-      # nodes, and never started.
+      # followed. A leaf another identity drives, or nobody does, is a row
+      # — `driven-by`, naming them — and never a dispatch (dev#1295). A
+      # sub-plan is a member and a row, derived from its nodes, and never
+      # started.
       #
       # @param reach [Reach]
       # @return [Array<IssueRef>]
       sig { params(reach: Reach).returns(T::Array[IssueRef]) }
       def scheduled(reach)
-        reach.leaves(members_of(reach))
+        reach.leaves(members_of(reach)).select { |ref| reach.driver_of(ref) == @driver }
       end
 
       # The upstream leaves this driver starts under `reach`: what the

@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "set"
+require_relative "driver_identity"
 require_relative "edge"
 require_relative "issue_ref"
 require_relative "node"
@@ -167,6 +168,27 @@ module Dev
       def plan_root_of(ref)
         parent = node(ref).parent
         parent && include?(parent) ? node(parent) : node(ref)
+      end
+
+      # The node's driver (plans#139, *the driver is the assignee*): the
+      # driving identity among its own assignees, else its nearest
+      # ancestor's — walking up as `plan_root_of` walks, one parent at a
+      # time while the reach loaded it — and none when no node on the way
+      # up has one: a root with no driver is not driven, and nothing
+      # under it is. Read from the store's facts alone, so every relay
+      # derives the same driver for a node.
+      #
+      # @param ref [IssueRef] a loaded node
+      # @return [DriverIdentity, nil] nil when nothing drives the node
+      # @raise [KeyError] for a ref the reach never loaded
+      sig { params(ref: IssueRef).returns(T.nilable(DriverIdentity)) }
+      def driver_of(ref)
+        node = node(ref)
+        own = DriverIdentity.among(node.assignees)
+        return own if own
+
+        parent = node.parent
+        parent && include?(parent) ? driver_of(parent) : nil
       end
 
       # The same reach with one node replaced by another reading of it

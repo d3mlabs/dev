@@ -161,6 +161,12 @@ class Dev::Plan::AccessorTest < Minitest::Test
   include SorbetHelper
 
   REPO = "d3mlabs/demo"
+  # The org's build user: the assignee a plan is handed to so a relay
+  # driving as it starts the plan's leaves (plans#139, dev#1295).
+  BUILD_USER = Dev::Plan::DriverIdentity::BUILD_USER_LOGIN
+  # The token's login a driver drives as when `plan.driver` is unset —
+  # what `build` over the fixture stores dispatches as.
+  OPERATOR = "operator"
   # A root whose split is staged and not applied: the one check failure a
   # body alone produces (plans#137).
   STAGED_PLAN_BODY = "# Plan\n\n## Subtasks\n<!-- dev-plan:subtasks staged -->\n- a: A — repo #{REPO}\n".freeze
@@ -2145,10 +2151,12 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
   # The issue's shape for `graph`: plans#106 splits into 95, 104 and 105;
   # ai-flow#253 (under 95) waits on its sibling ai-flow#231 and on
-  # ai-flow#252, a node of 105. dev#1 is this repo's own leaf.
+  # ai-flow#252, a node of 105. dev#1 is this repo's own leaf. The build
+  # user is plans#106's assignee, so every node under it inherits the
+  # driver its row names (dev#1295); dev#1 has none.
   def graph_store
     FakePlanStore.new
-      .add("plans#106", title: "Plan the driver")
+      .add("plans#106", title: "Plan the driver", assignees: [BUILD_USER])
       .add("plans#95", title: "Carve ai-flow", parent: "plans#106")
       .add("plans#104", title: "The model", parent: "plans#106")
       .add("plans#105", title: "The executor", parent: "plans#106", blocked_by: ["plans#104"])
@@ -2211,14 +2219,14 @@ class Dev::Plan::AccessorTest < Minitest::Test
     build_graph_env(dir, ui: ui).graph("plans#106", deep: true)
     build_graph_env(dir).graph("plans#106", deep: true, json: true, out: out)
 
-    Then "the sub-plans read what their nodes do — failed, running — and the leaf rows carry the run each record names"
+    Then "the sub-plans read what their nodes do — failed, running — and the leaf rows carry the run each record names, the inherited driver before it"
     ui.rows.select { |(kind, _, _)| kind == :note } == [
-      [:note, "🟢 ready       ai-flow#231  Build node", 1],
-      [:note, "❌ failed      plans#95     Carve ai-flow — sub-plan of 2", 1],
-      [:note, "⏳ running     ai-flow#252  Executor port — local:20261223T090100Z-ab00", 1],
-      [:note, "🟢 ready       plans#104    The model", 1],
-      [:note, "❌ failed      ai-flow#253  Drive — local:20261223T090100Z-ab00", 1],
-      [:note, "⛔ blocked     plans#105    The executor — sub-plan of 1", 1],
+      [:note, "🟢 ready       ai-flow#231  Build node — driver #{BUILD_USER}", 1],
+      [:note, "❌ failed      plans#95     Carve ai-flow — sub-plan of 2 — driver #{BUILD_USER}", 1],
+      [:note, "⏳ running     ai-flow#252  Executor port — driver #{BUILD_USER} — local:20261223T090100Z-ab00", 1],
+      [:note, "🟢 ready       plans#104    The model — driver #{BUILD_USER}", 1],
+      [:note, "❌ failed      ai-flow#253  Drive — driver #{BUILD_USER} — local:20261223T090100Z-ab00", 1],
+      [:note, "⛔ blocked     plans#105    The executor — sub-plan of 1 — driver #{BUILD_USER}", 1],
       [:note, "                            ↳ blocked by plans#104 (ready)", 1],
       [:note, "ready: ai-flow#231, plans#104", 1],
     ]
@@ -2247,7 +2255,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Then
     ui.rows.select { |(kind, _, _)| kind == :note }.first(2) == [
-      [:note, "⌛ unmarked    ai-flow#231  Build node — local:20261223T090100Z-ab00", 1],
+      [:note, "⌛ unmarked    ai-flow#231  Build node — driver #{BUILD_USER} — local:20261223T090100Z-ab00", 1],
       [:note, "                            ↳ its pass succeeded — the PR or completed closure it left is not yet read", 1],
     ]
     JSON.parse(out.string)["nodes"].find { |node| node["ref"] == "d3mlabs/ai-flow#231" }.slice("state", "glyph", "reason") == {
@@ -2283,8 +2291,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
           "is gone before it ended; no run read from it",
         1,
       ],
-      [:note, "🟢 ready       ai-flow#231  Build node", 1],
-      [:note, "⛔ blocked     ai-flow#253  Drive", 1],
+      [:note, "🟢 ready       ai-flow#231  Build node — driver #{BUILD_USER}", 1],
+      [:note, "⛔ blocked     ai-flow#253  Drive — driver #{BUILD_USER}", 1],
       [:note, "                            ↳ blocked by ai-flow#231 (ready), ai-flow#252 (ready)", 1],
       [:note, "ready: ai-flow#231", 1],
     ]
@@ -2307,9 +2315,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui.rows == [
       [:frame, "Graph of d3mlabs/plans#106 (the subtree)", 0],
       [:spin, "Reading d3mlabs/plans#106's reach off GitHub", 1],
-      [:note, "🟢 ready       plans#95   Carve ai-flow — sub-plan of 2", 1],
-      [:note, "🟢 ready       plans#104  The model", 1],
-      [:note, "⛔ blocked     plans#105  The executor — sub-plan of 1", 1],
+      [:note, "🟢 ready       plans#95   Carve ai-flow — sub-plan of 2 — driver #{BUILD_USER}", 1],
+      [:note, "🟢 ready       plans#104  The model — driver #{BUILD_USER}", 1],
+      [:note, "⛔ blocked     plans#105  The executor — sub-plan of 1 — driver #{BUILD_USER}", 1],
       [:note, "                          ↳ blocked by plans#104 (ready)", 1],
       [:note, "ready: plans#95, plans#104", 1],
     ]
@@ -2328,19 +2336,19 @@ class Dev::Plan::AccessorTest < Minitest::Test
     build_graph_env(dir, ui: reach_ui).graph("ai-flow#253", reach: true)
     build_graph_env(dir, ui: subtree_ui).graph("ai-flow#253")
 
-    Then
+    Then "the driver is read as far as the reach loaded — a leaf's reach loads its plan, not the plan above it where the assignee is, as the hold is read (dev#1295)"
     reach_ui.rows.fetch(0) == [:frame, "Graph of d3mlabs/ai-flow#253 (the reach)", 0]
     reach_ui.rows.select { |(kind, _, _)| kind == :note } == [
-      [:note, "🟢 ready       ai-flow#231  Build node (plans#95)", 1],
-      [:note, "🟢 ready       ai-flow#252  Executor port (plans#105)", 1],
-      [:note, "⛔ blocked     ai-flow#253  Drive", 1],
+      [:note, "🟢 ready       ai-flow#231  Build node (plans#95) — no driver", 1],
+      [:note, "🟢 ready       ai-flow#252  Executor port (plans#105) — no driver", 1],
+      [:note, "⛔ blocked     ai-flow#253  Drive — no driver", 1],
       [:note, "                            ↳ blocked by ai-flow#231 (ready), ai-flow#252 (ready)", 1],
       [:note, "ready: ai-flow#231, ai-flow#252", 1],
     ]
     subtree_ui.rows == [
       [:frame, "Graph of d3mlabs/ai-flow#253 (the subtree)", 0],
       [:spin, "Reading d3mlabs/ai-flow#253's reach off GitHub", 1],
-      [:note, "⛔ blocked     ai-flow#253  Drive", 1],
+      [:note, "⛔ blocked     ai-flow#253  Drive — no driver", 1],
       [:note, "                            ↳ blocked by ai-flow#231 (ready), ai-flow#252 (ready)", 1],
       [:note, "ready: nothing", 1],
     ]
@@ -2419,6 +2427,31 @@ class Dev::Plan::AccessorTest < Minitest::Test
     true  | nil
   end
 
+  test "graph names each node's driver: the row reads the inherited assignee or `no driver`, --json carries it as `driver` (dev#1295)" do
+    Given "plans#106's subtree under the build user, and this repo's leaf nobody is assigned to"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    plan_out = StringIO.new
+    leaf_out = StringIO.new
+    store = graph_store.add("#{REPO}#1", title: "This repo's leaf")
+
+    When
+    build_graph_env(dir, ui: ui, store: store).graph("1")
+    build_graph_env(dir, store: store).graph("plans#106", deep: true, json: true, out: plan_out)
+    build_graph_env(dir, store: store).graph("1", json: true, out: leaf_out)
+
+    Then "the leaf's row says nobody drives it; the JSON names the root's driver on every node under it, and none on the leaf"
+    ui.rows.include?([:note, "🟢 ready       demo#1  This repo's leaf — no driver", 1])
+    JSON.parse(plan_out.string)["nodes"].to_h { |node| [node["ref"], node["driver"]] } == {
+      "d3mlabs/ai-flow#231" => BUILD_USER, "d3mlabs/plans#95" => BUILD_USER, "d3mlabs/ai-flow#252" => BUILD_USER,
+      "d3mlabs/plans#104" => BUILD_USER, "d3mlabs/ai-flow#253" => BUILD_USER, "d3mlabs/plans#105" => BUILD_USER,
+    }
+    JSON.parse(leaf_out.string)["nodes"].map { |node| node.values_at("ref", "driver") } == [["#{REPO}#1", nil]]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "graph --check reports each finding, then fails the verb on any failure with the typed error; exit is the Runner's" do
     Given "this repo's leaf, blocked by an issue the caller cannot read"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
@@ -2483,7 +2516,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui.rows == [
       [:frame, "Graph of d3mlabs/plans's open plans", 0],
       [:spin, "Reading d3mlabs/plans's open plans off GitHub", 1],
-      [:note, "🟢 ready       plans#106  Plan the driver — sub-plan of 3", 1],
+      [:note, "🟢 ready       plans#106  Plan the driver — sub-plan of 3 — driver #{BUILD_USER}", 1],
       [:note, "ready: plans#106", 1],
     ]
     JSON.parse(out.string)["nodes"].map { |node| node["ref"] }.sort ==
@@ -2755,10 +2788,12 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Dev::Plan::IssueRef.new(owner_repo: REPO, number: number)
   end
 
-  # A plan in this repo: #10, then #11 on it.
-  def linear_plan_store(plan_labels: [])
+  # A plan in this repo: #10, then #11 on it. Its root is assigned to
+  # `driver` — the token's login by default — so the relay driving as it
+  # starts its leaves (plans#139, dev#1295).
+  def linear_plan_store(plan_labels: [], driver: OPERATOR)
     FakePlanStore.new
-      .add("#{REPO}#1", title: "Plan", labels: plan_labels)
+      .add("#{REPO}#1", title: "Plan", labels: plan_labels, assignees: [driver])
       .add("#{REPO}#10", title: "Base", parent: "#{REPO}#1")
       .add("#{REPO}#11", title: "Dependent", parent: "#{REPO}#1", blocked_by: ["#{REPO}#10"])
   end
@@ -2767,17 +2802,18 @@ class Dev::Plan::AccessorTest < Minitest::Test
   # with nothing in flight — a lull (dev#1232).
   def held_base_plan_store
     FakePlanStore.new
-      .add("#{REPO}#1", title: "Plan")
+      .add("#{REPO}#1", title: "Plan", assignees: [OPERATOR])
       .add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", labels: ["held"])
       .add("#{REPO}#11", title: "Dependent", parent: "#{REPO}#1", blocked_by: ["#{REPO}#10"])
   end
 
-  # A plan whose node waits on a node of another plan in this repo.
+  # A plan whose node waits on a node of another plan in this repo, both
+  # the operator's.
   def two_plan_store
     FakePlanStore.new
-      .add("#{REPO}#1", title: "Plan")
+      .add("#{REPO}#1", title: "Plan", assignees: [OPERATOR])
       .add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", blocked_by: ["#{REPO}#20"])
-      .add("#{REPO}#2", title: "Other plan")
+      .add("#{REPO}#2", title: "Other plan", assignees: [OPERATOR])
       .add("#{REPO}#20", title: "Prereq", parent: "#{REPO}#2")
   end
 
@@ -2825,8 +2861,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
   test "a laptop driver drives as `plan.driver` when the machine declares one: every dispatch carries it beside the token's login as requester" do
     Given
     dir = Dir.mktmpdir("ai-flow-acc-test-")
-    store = linear_plan_store
-    accessor, _issues, executor = build_plan_env(dir, store, settings: FakePlanSettings.new(plan_driver: "d3mlabs-buildhost"))
+    store = linear_plan_store(driver: BUILD_USER)
+    accessor, _issues, executor = build_plan_env(dir, store, settings: FakePlanSettings.new(plan_driver: BUILD_USER))
     executor
       .finish(demo_ref(10)) { store.add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", closure: Dev::Plan::Closure::Completed) }
       .finish(demo_ref(11)) { store.add("#{REPO}#11", title: "Dependent", parent: "#{REPO}#1", blocked_by: ["#{REPO}#10"], closure: Dev::Plan::Closure::Completed) }
@@ -2938,7 +2974,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Then "one pass: the base dispatched, the dependent still blocked, nothing waited on"
     executor.dispatches.map(&:node) == [demo_ref(10)]
     executor.in_flight?
-    notes(ui).last == "tally: nothing built, failed, busy, held, not planned or manual"
+    notes(ui).last == "tally: nothing built, failed, busy, held, driven by, not planned or manual"
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -3069,7 +3105,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     record.events.reject { |event| event.fetch("event") == "check" }.map { |event| [event.fetch("event"), event["state"]] } ==
       [["state", "held"], ["state", "blocked"], ["state", "done"], ["state", "done"], ["tally", nil]]
     executor.dispatches.empty?
-    notes(ui).last == "tally: nothing built, failed, busy, held, not planned or manual"
+    notes(ui).last == "tally: nothing built, failed, busy, held, driven by, not planned or manual"
     record.status == Dev::Plan::BuildRecord::Status::Finished
     unattended_record = build_records(dir).record("20261223T100000Z-ab13")
     !unattended_record.driver.attended
@@ -3401,7 +3437,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
     executor = FakePlanExecutor.new.seed(
       demo_ref(1), Dev::Plan::Run.new(status: Dev::Plan::Run::Status::InProgress, outcome: nil, url: "https://github.com/#{REPO}/actions/runs/700"),
     )
-    accessor, issues, _executor = build_plan_env(dir, linear_plan_store, ui: ui, executor: executor, settings: FakePlanSettings.new(plan_driver: "d3mlabs-buildhost"))
+    accessor, issues, _executor = build_plan_env(
+      dir, linear_plan_store(driver: BUILD_USER), ui: ui, executor: executor, settings: FakePlanSettings.new(plan_driver: BUILD_USER),
+    )
     issues.define_singleton_method(:viewer_login) { APP_TOKEN_LOGIN.call }
 
     When
@@ -3409,7 +3447,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Then
     executor.dispatches.map { |dispatch| [dispatch.node, dispatch.requester, dispatch.driver.login, dispatch.runner, dispatch.driver_run] } ==
-      [[demo_ref(10), "JPDuchesne", "d3mlabs-buildhost", "ai-build", "https://github.com/#{REPO}/actions/runs/777"]]
+      [[demo_ref(10), "JPDuchesne", BUILD_USER, "ai-build", "https://github.com/#{REPO}/actions/runs/777"]]
     ui.rows.none? { |_kind, text, _depth| text == "Reading who you are on GitHub" || text.include?("a driver of") }
 
     Cleanup
@@ -3502,7 +3540,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Given "the plan itself is held, and so is the other plan its node waits on"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    store = two_plan_store.add("#{REPO}#2", title: "Other plan", labels: ["held"])
+    store = two_plan_store.add("#{REPO}#2", title: "Other plan", labels: ["held"], assignees: [OPERATOR])
     accessor, issues, executor = build_plan_env(dir, store, ui: ui)
     issues.seed_label(demo_ref(1), "held")
     issues.seed_label(demo_ref(2), "held")
@@ -3534,11 +3572,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Given
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    store = FakePlanStore.new.add("#{REPO}#7", title: "A bug", labels: labels)
+    store = FakePlanStore.new.add("#{REPO}#7", title: "A bug", labels: labels, assignees: [OPERATOR])
     accessor, issues, executor = build_plan_env(dir, store, ui: ui)
     labels.each { |name| issues.seed_label(demo_ref(7), name) }
     issues.define_singleton_method(:remove_label) do |ref, name|
-      super(ref, name).tap { |after| store.add("#{REPO}#7", title: "A bug", labels: after) }
+      super(ref, name).tap { |after| store.add("#{REPO}#7", title: "A bug", labels: after, assignees: [OPERATOR]) }
     end
 
     When
@@ -3792,9 +3830,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     actions = FakePlanActions.new(carrying: [REPO])
     store = FakePlanStore.new
-      .add("#{REPO}#1", title: "Plan")
+      .add("#{REPO}#1", title: "Plan", assignees: [OPERATOR])
       .add("#{REPO}#10", title: "Base", parent: "#{REPO}#1")
-      .add("#{REPO}#2", title: "Other plan")
+      .add("#{REPO}#2", title: "Other plan", assignees: [OPERATOR])
       .add("#{REPO}#20", title: "Dependent elsewhere", parent: "#{REPO}#2", blocked_by: ["#{REPO}#10"])
     first = dispatched_plan_env(dir, store, actions) { |_world| nil }
     second_ui = RecordingUi.new
@@ -3841,7 +3879,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     SH
     fake_dev.chmod(0o755)
     store = MarkedPlanStore.new(marks)
-      .add("#{REPO}#1", title: "Plan")
+      .add("#{REPO}#1", title: "Plan", assignees: [OPERATOR])
       .add("#{REPO}#10", title: "Base", parent: "#{REPO}#1")
       .add("#{REPO}#11", title: "Dependent", parent: "#{REPO}#1", blocked_by: ["#{REPO}#10"])
     issues = FakePlanIssues.new
@@ -4861,7 +4899,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Given "a failing plan whose base is in flight from another driver; the flag lifts as that pass ends, so the loop ends"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    failing = linear_plan_store.add("#{REPO}#1", title: "Plan", body: STAGED_PLAN_BODY)
+    failing = linear_plan_store.add("#{REPO}#1", title: "Plan", body: STAGED_PLAN_BODY, assignees: [OPERATOR])
     accessor, _issues, executor = build_plan_env(dir, failing, ui: ui)
     records = build_records(dir)
     executor
@@ -5041,7 +5079,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Given "a plan whose root stages a split in its Subtasks"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    store = linear_plan_store.add("#{REPO}#1", title: "Plan", body: STAGED_PLAN_BODY)
+    store = linear_plan_store.add("#{REPO}#1", title: "Plan", body: STAGED_PLAN_BODY, assignees: [OPERATOR])
     accessor, _issues, executor = build_plan_env(dir, store, ui: ui)
 
     When
@@ -5060,7 +5098,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     Given "a failing plan"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
-    failing = linear_plan_store.add("#{REPO}#1", title: "Plan", body: STAGED_PLAN_BODY)
+    failing = linear_plan_store.add("#{REPO}#1", title: "Plan", body: STAGED_PLAN_BODY, assignees: [OPERATOR])
     checked, _issues, executor = build_plan_env(dir, failing, ui: ui)
 
     When

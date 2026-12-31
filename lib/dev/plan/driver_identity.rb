@@ -23,6 +23,14 @@ module Dev
     # so both are refused naming the setting. The login is read once per
     # driver at start, through the GitHub client the driver writes with,
     # and cached nowhere.
+    #
+    # The same value names a node's driver (plans#139, *the driver is the
+    # assignee*; dev#1295): the driving identity among an issue's
+    # assignees is `among` — the org's build user when it is assigned,
+    # since humans beside it are ownership and attribution, never
+    # drivers; else the one assignee listed, a developer whose laptop
+    # drives; an unassigned issue has none — and `Reach#driver_of`
+    # inherits it down the tree.
     class DriverIdentity
       extend T::Sig
       include Dev::ValueEquality::Derived
@@ -34,6 +42,12 @@ module Dev
 
       # What GitHub appends to every App's and bot's login.
       BOT_SUFFIX = "[bot]"
+      # The org's build user (DECISIONS, dev#310): the one machine
+      # identity a plan is handed to so the org's relays drive it — the
+      # pools' `plan.driver`, and the login the board's `a` assigns. A
+      # constant, not a setting: a deployment that drives as another
+      # identity still hands work to the org's agent.
+      BUILD_USER_LOGIN = "d3mlabs-buildhost"
       # Where the identity is declared, as a refusal names it.
       SETTING = T.let(
         "#{Dev::Settings::PLAN_DRIVER_KEY} (#{Dev::Settings::KNOWN_KEYS.fetch(Dev::Settings::PLAN_DRIVER_KEY)}, the user file, or the system file " \
@@ -65,6 +79,24 @@ module Dev
               "an App installation's token cannot be a plan's assignee; set #{SETTING}."
           end
           new(login: login)
+        end
+
+        # The driving identity among an issue's assignees (plans#139, *the
+        # driver is the assignee*): the build user when it is among them —
+        # the humans beside it own the work and never drive it — else the
+        # first assignee listed, the store's order being GitHub's and so
+        # the same on every relay reading the issue; none when nobody is
+        # assigned. A pure function of the store's facts: two relays agree
+        # on a node's driver without asking each other.
+        #
+        # @param assignees [Array<String>] the issue's assignees, as the store lists them
+        # @return [DriverIdentity, nil] nil for an unassigned issue
+        # @raise [NotAssignableError] an assignee that is a bot's login — a
+        #   store block written by hand, since GitHub assigns no bot
+        sig { params(assignees: T::Array[String]).returns(T.nilable(DriverIdentity)) }
+        def among(assignees)
+          login = assignees.include?(BUILD_USER_LOGIN) ? BUILD_USER_LOGIN : assignees.first
+          login && new(login: login)
         end
       end
 

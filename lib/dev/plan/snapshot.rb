@@ -4,6 +4,7 @@
 require "json"
 require_relative "check"
 require_relative "derivation"
+require_relative "driver_identity"
 require_relative "issue_ref"
 require_relative "node"
 require_relative "reach"
@@ -48,13 +49,23 @@ module Dev
         sig { returns(T::Boolean) }
         attr_reader :external
 
-        sig { params(node: Node, derived: Derivation::Derived, depth: Integer, run: T.nilable(Run), external: T::Boolean).void }
-        def initialize(node:, derived:, depth:, run:, external:)
+        # @return [DriverIdentity, nil] who drives the node — the driving
+        #   assignee on it or its nearest ancestor (dev#1295), nil when none
+        sig { returns(T.nilable(DriverIdentity)) }
+        attr_reader :driver
+
+        sig do
+          params(
+            node: Node, derived: Derivation::Derived, depth: Integer, run: T.nilable(Run), external: T::Boolean, driver: T.nilable(DriverIdentity),
+          ).void
+        end
+        def initialize(node:, derived:, depth:, run:, external:, driver:)
           @node = node
           @derived = derived
           @depth = depth
           @run = run
           @external = external
+          @driver = driver
         end
 
         sig { returns(State) }
@@ -82,6 +93,7 @@ module Dev
             "pr" => node.pull_request&.url,
             "run" => run&.url,
             "assignees" => node.assignees,
+            "driver" => driver&.login,
           }
         end
       end
@@ -121,7 +133,7 @@ module Dev
           topology.order.map do |ref|
             Row.new(
               node: reach.node(ref), derived: derived.fetch(ref), depth: topology.depth(ref), run: runs[ref],
-              external: reach.external?(ref),
+              external: reach.external?(ref), driver: reach.driver_of(ref),
             )
           end,
           T::Array[Row],

@@ -84,4 +84,29 @@ class Dev::Plan::DriverIdentityTest < Minitest::Test
       equal_to: Dev::Plan::DriverIdentity.new(login: "JPDuchesne"),
       unequal_to: [Dev::Plan::DriverIdentity.new(login: "d3mlabs-buildhost"), "JPDuchesne"]
   end
+
+  # plans#139, *the driver is the assignee* (dev#1295): the build user
+  # among an issue's assignees drives it, whoever owns it beside; else
+  # the first assignee; an unassigned issue has no driver.
+  test "among #{assignees.inspect} the driver is #{login.inspect}" do
+    Expect
+    Dev::Plan::DriverIdentity.among(assignees) == (login && Dev::Plan::DriverIdentity.new(login: login))
+
+    Where
+    assignees                                | login
+    []                                       | nil
+    ["JPDuchesne"]                           | "JPDuchesne"
+    ["JPDuchesne", "alice"]                  | "JPDuchesne"
+    ["JPDuchesne", "d3mlabs-buildhost"]      | "d3mlabs-buildhost"
+    ["d3mlabs-buildhost", "JPDuchesne"]      | "d3mlabs-buildhost"
+    [Dev::Plan::DriverIdentity::BUILD_USER_LOGIN] | "d3mlabs-buildhost"
+  end
+
+  test "an assignee that is a bot's login — a store block written by hand — is refused as not assignable" do
+    When
+    Dev::Plan::DriverIdentity.among(["ai-flow-d3m[bot]"])
+
+    Then
+    raises Dev::Plan::DriverIdentity::NotAssignableError
+  end
 end

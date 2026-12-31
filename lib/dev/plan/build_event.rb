@@ -7,6 +7,7 @@ require "time"
 require_relative "check"
 require_relative "derivation"
 require_relative "dispatch"
+require_relative "driver_identity"
 require_relative "issue_ref"
 require_relative "node"
 require_relative "read_meter"
@@ -456,7 +457,11 @@ module Dev
       # handed. A merged PR is the node's `done`: no object. A node the
       # rework rule judged (dev#1338) carries the verdict as `rework` —
       # the outcome, the passes spent, the cap, who took the PR — null
-      # for any other.
+      # for any other. Every node carries its `driver` (plans#139, *the
+      # driver is the assignee*; dev#1295): the login of the identity
+      # that drives it, read from its assignees and its ancestors', null
+      # when nobody does — so the stream says whose each node is, and a
+      # `driven-by` state is the driver's refusal to start another's.
       class NodeState < BuildEvent
         # What a PR's line under its node is set in by: one level, as a
         # sub-plan's nodes are on the board.
@@ -464,14 +469,22 @@ module Dev
 
         # @param rework_requested [Boolean] whether the driver's record
         #   carries a rework request for the node (dev#1334)
-        sig { params(node: Node, derived: Derivation::Derived, run: T.nilable(Run), external: T::Boolean, rework_requested: T::Boolean).void }
-        def initialize(node:, derived:, run:, external:, rework_requested: false)
+        # @param driver [DriverIdentity, nil] the identity driving the
+        #   node, nil when none is assigned to it or any ancestor
+        sig do
+          params(
+            node: Node, derived: Derivation::Derived, run: T.nilable(Run), external: T::Boolean, rework_requested: T::Boolean,
+            driver: T.nilable(DriverIdentity),
+          ).void
+        end
+        def initialize(node:, derived:, run:, external:, rework_requested: false, driver: nil)
           super()
           @node = node
           @derived = derived
           @run = run
           @external = external
           @rework_requested = rework_requested
+          @driver = driver
         end
 
         sig { override.returns(String) }
@@ -503,6 +516,7 @@ module Dev
             "nodes" => @node.sub_issue_count,
             "rework_requested" => @rework_requested,
             "rework" => @derived.rework&.to_h,
+            "driver" => @driver&.login,
           }
         end
 
@@ -561,7 +575,9 @@ module Dev
       # runs are GitHub's, the nodes whose run continues there, under
       # `continuing` (dev#1213) — and, when the driver ends on an error
       # it did not expect, the error's message under `error`, so the
-      # build's last word is never missing (dev#1222).
+      # build's last word is never missing (dev#1222). The nodes another
+      # identity drives, or nobody does, count as `driven_by` beside the
+      # held (dev#1295): work under the scope this driver left to them.
       class Tally < BuildEvent
         # The states the tally names, in the order it names them, with
         # the key each takes in the JSON.
@@ -571,6 +587,7 @@ module Dev
             State::Failed => "failed",
             State::Busy => "busy",
             State::Held => "held",
+            State::DrivenBy => "driven_by",
             State::NoChanges => "not_planned",
             State::Manual => "manual",
           }.freeze,
@@ -589,7 +606,7 @@ module Dev
         # What the row opens with when something is counted.
         TALLY_PREFIX = "tally — "
         # What the row says when nothing is.
-        NOTHING = "tally: nothing built, failed, busy, held, not planned or manual"
+        NOTHING = "tally: nothing built, failed, busy, held, driven by, not planned or manual"
         # The key of the error a driver ended on, present only then.
         ERROR_KEY = "error"
 

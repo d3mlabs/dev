@@ -101,7 +101,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
 
   test "a node the driver just dispatched renders ⏳ off the driver's own first pass, before any pass finishes (dev#1162)" do
     Given "a driver over a plan of one node, its first pass's stream as the record holds it"
-    store = FakePlanStore.new.add("plans#1", title: "Plan").add("demo#10", title: "Base", parent: "plans#1")
+    store = FakePlanStore.new.add("plans#1", title: "Plan", assignees: ["operator"]).add("demo#10", title: "Base", parent: "plans#1")
     executor = FakePlanExecutor.new
     events = []
     driver = Dev::Plan::Orchestrator.new(

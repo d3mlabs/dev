@@ -553,4 +553,97 @@ class Dev::Plan::DerivationTest < Minitest::Test
     Expect
     %w[dev#1 dev#2 dev#3 dev#4].map { |node| derivation.satisfies_dependents?(ref(node)) } == [true, true, false, false]
   end
+
+  # plans#139, *the driver is the assignee* (dev#1295): under an identity,
+  # a leaf that would be ready and is another's to drive — or nobody's —
+  # derives `driven-by`, its reason the driver; without an identity the
+  # rule is not applied. Every other state outranks it: a held, blocked,
+  # manual or built leaf reads as it did, whoever drives it.
+  RELAY = Dev::Plan::DriverIdentity.new(login: "d3mlabs-buildhost")
+
+  def derive_as(store, root, identity:, runs: {})
+    reach = Dev::Plan::GraphReader.new(store: store).reach(ref(root))
+    Dev::Plan::Derivation.new(reach: reach, runs: runs, identity: identity).call
+  end
+
+  test "under an identity, a ready leaf #{label} derives #{expected.serialize}#{reason ? " — `#{reason}`" : ""}" do
+    Given
+    store = FakePlanStore.new
+      .add("plans#1", title: "Plan", assignees: plan_assignees)
+      .add("dev#1", title: "Leaf", parent: "plans#1", assignees: assignees)
+    derived = derive_as(store, "plans#1", identity: RELAY).fetch(ref("dev#1"))
+
+    Expect
+    derived.state == expected
+    derived.reason == reason
+    derived.driver == (reason&.start_with?("driven by") ? Dev::Plan::DriverIdentity.new(login: driver) : nil)
+
+    Where
+    label                                    | plan_assignees        | assignees             | expected        | reason                                         | driver
+    "the identity's own"                     | []                    | ["d3mlabs-buildhost"] | State::Ready    | nil                                            | nil
+    "inheriting the identity from its plan"  | ["d3mlabs-buildhost"] | []                    | State::Ready    | nil                                            | nil
+    "another login's own"                    | ["d3mlabs-buildhost"] | ["jpduchesne"]        | State::DrivenBy | "driven by `jpduchesne`"                       | "jpduchesne"
+    "inheriting another login from its plan" | ["jpduchesne"]        | []                    | State::DrivenBy | "driven by `jpduchesne`"                       | "jpduchesne"
+    "under a plan with no driver"            | []                    | []                    | State::DrivenBy | "no driver — not driven until one is assigned" | nil
+  end
+
+  test "without an identity no leaf is driven-by: the rule is the relay's, and graph has none" do
+    Given
+    store = FakePlanStore.new
+      .add("plans#1", title: "Plan", assignees: ["jpduchesne"])
+      .add("dev#1", title: "Leaf", parent: "plans#1")
+      .add("dev#2", title: "Nobody's", parent: "plans#1")
+
+    Expect "the leaves, and the plan derived from them"
+    derive(store, "plans#1").values.map(&:state) == [State::Ready] * 3
+    derive_as(store, "plans#1", identity: nil).values.map(&:state) == [State::Ready] * 3
+  end
+
+  test "a leaf another drives that is #{label} reads #{expected.serialize}: the marks outrank the driver rule" do
+    Given
+    store = FakePlanStore.new
+      .add("plans#1", title: "Plan", assignees: ["jpduchesne"])
+      .add("dev#1", title: "Leaf", parent: "plans#1", labels: labels, pull_request: pull_request, blocked_by: blocked_by)
+      .add("dev#2", title: "Blocker", parent: "plans#1")
+    runs = run ? { ref("dev#1") => Run.new(status: run.fetch(0), outcome: run.fetch(1), url: "local:a") } : {}
+
+    Expect
+    derive_as(store, "plans#1", identity: RELAY, runs: runs).fetch(ref("dev#1")).state == expected
+
+    Where
+    label          | labels     | pull_request | blocked_by | run                                  | expected
+    "held"         | ["held"]   | nil          | []         | nil                                  | State::Held
+    "manual"       | ["manual"] | nil          | []         | nil                                  | State::Manual
+    "built"        | []         | OPEN_PR      | []         | nil                                  | State::Built
+    "blocked"      | []         | nil          | ["dev#2"]  | nil                                  | State::Blocked
+    "running"      | []         | nil          | []         | [Run::Status::InProgress, nil]       | State::Running
+    "failed"       | ["failed"] | nil          | []         | nil                                  | State::Failed
+  end
+
+  test "a sub-plan is ready while a leaf under it is this identity's, driven-by carrying the driver when every startable leaf is another's, and reads its other states as before" do
+    Given "plans#2 alice's whole; plans#3 the identity's with one leaf bob took; plans#4 unassigned, inheriting the identity through the root; plans#5 alice's, built"
+    store = FakePlanStore.new
+      .add("plans#1", title: "Plan", assignees: ["d3mlabs-buildhost"])
+      .add("plans#2", title: "Alice's sub-plan", parent: "plans#1", assignees: ["alice"])
+      .add("dev#20", title: "Alice's leaf", parent: "plans#2")
+      .add("dev#21", title: "Alice's other leaf", parent: "plans#2")
+      .add("plans#3", title: "Shared sub-plan", parent: "plans#1")
+      .add("dev#30", title: "Bob's leaf", parent: "plans#3", assignees: ["bob"])
+      .add("dev#31", title: "The identity's leaf", parent: "plans#3")
+      .add("plans#4", title: "Unassigned sub-plan", parent: "plans#1")
+      .add("dev#40", title: "Inheriting leaf", parent: "plans#4")
+      .add("plans#5", title: "Built sub-plan", parent: "plans#1", assignees: ["alice"])
+      .add("dev#50", title: "Built leaf", parent: "plans#5", pull_request: OPEN_PR)
+    derived = derive_as(store, "plans#1", identity: RELAY)
+
+    Expect
+    derived.fetch(ref("plans#2")).state == State::DrivenBy
+    derived.fetch(ref("plans#2")).driver == Dev::Plan::DriverIdentity.new(login: "alice")
+    derived.fetch(ref("plans#2")).reason == "driven by `alice`"
+    derived.fetch(ref("plans#3")).state == State::Ready
+    derived.fetch(ref("dev#30")).state == State::DrivenBy
+    derived.fetch(ref("plans#4")).state == State::Ready
+    derived.fetch(ref("dev#40")).state == State::Ready
+    derived.fetch(ref("plans#5")).state == State::Built
+  end
 end
