@@ -804,7 +804,12 @@ a hold, a human's turn, a missing checkout or a blocker on one of those
 passing again, the wait stretching as under any idle pass, so a mark
 made by hand — a PR merged, a hold lifted, a `failed` cleared — is read
 within eight ticks and the node it readies dispatched by the pass that
-finds it, as any pass dispatches. A pass that finds every member done
+finds it, as any pass dispatches; a mark made at its board — `h`, `r`,
+`p`, `b`, or `f` asking for a pass — within a second: the wait is
+slept in one-second slices, each asking whether the record's `wake`
+moved since the pass began, and ends on the touch (dev#1281), the
+next pass the `reconcile` the driver would have run anyway, reading
+the facts the board already shows. A pass that finds every member done
 ends the loop with the tally as today, and so do `q` (with nothing in
 flight), `dev plan stop` and Ctrl-C. The `state` events carry on at
 every idle pass; there is no event for the lull — the board counts it
@@ -1083,11 +1088,12 @@ fresh after every pass, so the plan you opened is in your editor too
 Opening lifts nothing. `build <ref>` takes the ref's `held` and
 `failed` marks off as it starts; `open` keeps them, so a plan `new`
 left held opens held, its nodes reading `held by its plan`. From the
-board, `r` on a node lifts that node's own marks; the plan's hold is
-not a row of the board (a plan's root is no node), so it lifts by
-`dev plan resume <ref>` — or by `dev plan build <ref>`, which lifts it
-and drives. `b` lifts the pause alone: a held plan under `b` derives
-and dispatches nothing, and the footer reads `driving`.
+board, `r` on a node lifts that node's own marks, and `r` on the plan's
+root — the top row of its tree (*The board*, below), where the hold
+reads `⏸️ held` — lifts the plan's; `dev plan resume <ref>` is the same
+write from the shell, and `dev plan build <ref>` lifts it and drives.
+`b` lifts the pause alone: a held plan under `b` derives and
+dispatches nothing, and the footer reads `driving`.
 
 The driver picks its executor as `build`'s does (dev#1238). `open
 <ref>` dispatches each node `b` frees to its repo's plan workflow, on
@@ -1120,47 +1126,96 @@ no `--local`, `--watch`, `--dry`, `--json` or `--model` — no flag of it
 dispatches or prints, that is `build` — and a flag that would is
 unknown to it.
 
-**The board.** On a TTY, `build --local` and `build --watch` take the
-alternate screen once the driver's first derivation is on the record
-and redraw the
-reach in place on every `state`, `dispatch`, `pause` and `tally` event
-— one row per node in [the graph](#the-graph)'s columns, the footer
-the driver's execution state (`driving` while a pass is in flight;
-`driving — nothing ready: 2 PRs to merge, 1 failed` at a lull, the
-counts read from the rows' last states — the `built` nodes awaiting
-merge, then the `failed`, the `held`, the `manual`, the `placeholder`,
-the `blocked`, in that order, the zero counts left out, a sub-plan
-counted through its own nodes once its driver has named them; or
-`paused — nothing dispatched until b` while its flag is set), the
-tally as the footer once it lands — and gives the screen back when the
-driver ends, the tally then printed on the terminal. The lull is where
-an attended driver waits (dev#1232; *Driving a plan*): nothing moves
-until a mark made by hand readies a node, or `q` ends it. The rows are the
-containment tree: a sub-plan's row reads `N of M` (its nodes done over
-its nodes) and is collapsed by default; `→`, `←` and Space fold it, and
-its children indent under it in topological order. A sub-plan's rows
-come from its own driver's stream (below), found by the dispatch id the
-parent gave it, so a sub-plan whose driver has not started yet stays
-collapsed with the count its snapshot carries. A built node's open PR
-is a row of its own under the node, indented as a sub-plan's children
+**The board.** On a TTY, `build --local`, `build --watch`, `open` and
+`watch <ref>` take the alternate screen once the driver's first
+derivation is on the record and draw the reach in place — one row per node in
+[the graph](#the-graph)'s columns under the row of the plan it belongs
+to, the footer the driver's execution state (`driving` while a pass is
+in flight; `driving — nothing ready: 2 PRs to merge, 1 failed` at a
+lull, the counts read from the rows — the `built` nodes awaiting merge,
+then the `failed`, the `held`, the `manual`, the `placeholder`, the
+`blocked`, in that order, the zero counts left out, a plan counted
+through its nodes, never beside them; or `paused — nothing dispatched
+until b` while its flag is set), the tally as the footer once it lands
+— and give the screen back when the driver ends, the tally then
+printed on the terminal. The lull is where an attended driver waits
+(dev#1232; *Driving a plan*): nothing moves until a mark readies a
+node, or `q` ends it.
+
+The board is a view on the store (plans#135), in three parts that a
+fourth hosts. **The model** is `Plan::BoardModel`: the plan's pulled
+files (*The plan's files*, below) read through `Plan::LocalStore` by
+the same `GraphReader`, derived by the same `Derivation` the driver's
+pass derives with, the latest run of each node read from the build
+records beside it and the `paused` flag from the driver's record — one
+row per member of the build and one per plan a member belongs to, each
+the node as the store read it with the state and reason derived over
+the reach, the same facts and the same answer the driver's pass
+reports. The board reads GitHub for nothing: the driver's reads are
+the only ones, and the model is replaced whole each time a pass
+refreshes the files; between passes one thing alone changes it, the
+readback of an act the board itself wrote (below). **The view** is the
+`Plan::BoardView` port — show a `Plan::Frame`, answer a key, open a
+page, say how big it is — whose terminal adapter
+(`Plan::TerminalBoardView`, over `Screen` and `BoardRenderer`) draws
+the frame as lines and keeps nothing: no focus, no fold, no scroll, no
+row. **The presenter** is `Plan::BoardPresenter`: it owns where the
+operator is (`Plan::Board` — the folds, the cursor and the scroll,
+keyed by ref so a redraw never moves them — and which of the three
+screens is up), every key's rule, and the `Plan::Frame` it computes
+whole (`FrameComposer`) and shows in the same call that changed the
+model or the position — a frame per refresh, per tick and per key,
+never per event. The acts are `Plan::BoardActs`, the one application
+service behind `dev plan hold`/`resume` and the board's keys (below).
+**The host** is `Plan::BoardSession`: it tails the driver's stream —
+and each sub-plan driver's the stream names, found by dispatch id
+among the records — into the presenter, watches the pulled files and
+has the presenter derive its model again when they moved, ticks it,
+hands it the key the view read, and returns the outcome; every rule is
+the presenter's, every line drawn the view's. The stream feeds the
+board what the files do not carry: the `check` findings, the `tally`,
+and the dispatch id each sub-plan driver runs under, by which its log
+and run records are found. A record whose driver predates the pulled
+files has no file to derive from; its board draws the stream's `state`
+events as rows, as the board did before the files were the model.
+
+The rows are the containment tree, and each plan the board follows is
+a row at the top of its tree (plans#135, dev#1282): the ref's own
+plan, and under `--reach` each plan the blockers led into, its nodes
+under it rather than flat among the ref's. A plan's row — the root's
+or a sub-plan's, an issue with sub-issues (`Node#plan?`) — reads
+`N of M` (its nodes that let a dependent proceed over its nodes, a
+built node counted only when its PR can merge), carries its own state,
+reason and findings, and folds: open at the top of a tree and shut
+beneath one until the operator folds it, by `→`, `←`, Space or Enter;
+its children indent under it in topological order. The plan's own
+hold is a row, one `r` away. The title line names the driver — its
+status and dispatch id, `running · 20261223T101502Z-1f3a` — and no
+ref: with several top rows one ref describes none of them, and the
+row it would duplicate already carries it. A sub-plan's row links the
+run its driver runs under (`local:<id>`); its nodes derive from the
+files as every row does, so a sub-plan whose driver has not started
+reads its nodes' states all the same. A built node's open PR
+is a row of its own under the node, indented as a plan's children
 are: the PR's standing in the state column (⏳ `pending` while checks
-run or mergeability is not yet computed, ❌ `red` when conflicting or
-a check failed, ✋ `mergeable` once it can merge — the table dev#1180
-fixed — 🧩 `patch` while it carries `workflows-patch`, with the notice
-`workflow patch awaits an operator push`), then the PR's `owner/repo#n`,
-title and page; a merged PR has no row, the node reads `done`. A
-sub-plan's `N of M` counts a built node only when its PR can merge.
+run or mergeability is not yet computed, 💥 `conflicting` when it
+conflicts, ❌ `red` when a check failed, ✋ `mergeable` once it can
+merge — the table dev#1180 fixed — 🧩 `patch` while it carries
+`workflows-patch`, with the notice `workflow patch awaits an operator
+push`), then the PR's `owner/repo#n`, title and page; a merged PR has
+no row, the node reads `done`.
 The check findings the driver wrote as `check` events (`graph --check`'s,
-said before its first pass) are sublines under their nodes — `✗` a
+said before its first pass) are sublines under their rows — `✗` a
 failure, `i` a notice, each cut to the width — a finding about the plan
-itself or about the graph (a cycle) under the title, and the title ends
-`· N findings (M failures)` while any stand; a failure refuses the
-build, so the `✗` rows say where (plans#133: findings are rows, not a
-pane). `↑`/`↓` move the cursor; Enter on a leaf opens its details (below),
-Enter on a PR row opens the PR — on a 🧩 row the comment holding its
-patch — Enter on a sub-plan folds it; `o` opens the row's page in the
-browser — the issue on a node's row, the PR on a PR's row (`←` on a PR
-row goes to its node) — and `q` leaves, by what is in flight (dev#1227):
+on its root's row, one about the graph (a cycle) under the title, and
+the title ends `· N findings (M failures)` while any stand; a failure
+refuses the build, so the `✗` rows say where (plans#133: findings are
+rows, not a pane). `↑`/`↓` move the cursor; Enter on a leaf opens its
+details (below), Enter on a PR row opens the PR — on a 🧩 row the
+comment holding its patch — Enter on a plan's row folds it; `o` opens
+the row's page in the browser — the issue on a node's or a plan's row,
+the PR on a PR's row (`←` on a PR row goes to its node, on a node to
+its plan's row) — and `q` leaves, by what is in flight (dev#1227):
 with a pass under way it detaches — the command exits (0), the driver
 keeps building in its own process, and the one line printed says how to
 come back — `dev plan watch <ref>` re-attaches, `dev plan stop <ref>`
@@ -1181,45 +1236,52 @@ and the command exits. A board taller than the screen scrolls to keep
 the cursor in view, a row's reason and finding lines with it; the fold
 state and the cursor are keyed by ref, so a redraw never moves them.
 
-The board acts (dev#1226), through the two things it holds: the store,
-for the label writes `hold` and `resume` make, and the driver's record,
-for its flag — never through the driver. `h` puts `held` on the focused
-node, `r` takes `held` and `failed` off it, whichever it carries; each
-write is judged by the labels GitHub answers with, and the footer says
-what it came to (`held demo#10`, `resumed demo#10 — lifted held`) until
-the next key — a write GitHub refuses is that footer line, never a
-crash, and no row changes. A written act applies its readback to the
-board's model in the same call: the labels GitHub answered are put on
-the node and every row is derived again over them, so `h` reads `held`
-before the key is released and `r` the state the node derives to —
-`ready`, or `blocked by …` — never what the key asked. `p` sets the
-record's `paused` flag and `b` lifts it, the footer reading the flag as
-the record read it back; `b` while a failure finding stands is refused
-(`cannot build — 2 failures, ✗ rows`). Every written act also touches
-the record's `wake`, an empty file whose mtime the waiting driver reads
-every second: its next pass is at once, and it reads the same facts the
+The board acts (dev#1226) through `Plan::BoardActs`, the one
+application service behind `dev plan hold`, `dev plan resume` and the
+keys (dev#1278): each act is a write, a readback and the verdict the
+readback gives, to the two things the board holds — the store, for the
+label writes, and the driver's record, for its flag — never through
+the driver. `h` puts `held` on the focused row's issue, `r` takes
+`held` and `failed` off it, whichever it carries — on a node's row the
+node's marks, on a plan's row the plan's; each write is judged by the
+labels GitHub answers with, and the footer says what it came to (`held
+demo#10`, `resumed plans#1 — lifted held`) until the next key — a write
+GitHub refuses is that footer line, never a crash, and no row changes.
+A written act shows its consequence as the key lifts (dev#1281):
+`BoardActs` applies its readback to the board's model in the same call
+— the labels GitHub answered are put on the node and every row is
+derived again over them — and the presenter shows the frame, so `h`
+reads `held` and its dependents `blocked by … (held)` before the key is
+released, and `r` the state the node derives to — `ready`, or `blocked
+by …` — never what the key asked. `p` sets the record's `paused` flag
+and `b` lifts it, the footer reading the flag as the record read it
+back; `b` while a failure finding stands is refused (`cannot build — 2
+failures, ✗ rows`). Every written act also touches the record's
+`wake`, an empty file whose mtime the waiting driver reads every
+second: its next pass is at once, and it reads the same facts the
 board already shows. `f` touches the wake alone — the driver passes
 again and refreshes the files, nothing else changes. The keys line
-names what the focused row and the driver answer: `h` on a node row
-that is not held, `r` on a `held` or `failed` one, nothing of the kind
-on a PR row; `p` while a running driver drives, `b` while it is paused,
-`f` while it runs, none of the three once the driver ended; always
+names what the focused row and the driver answer: `h` on a row that is
+not held, `r` on a `held` or `failed` one, nothing of the kind on a PR
+row; `p` while a running driver drives, `b` while it is paused, `f`
+while it runs, none of the three once the driver ended; always
 `↑↓ ⏎ ←→ o q`.
 
 ```
-plans#105 · running · 20261223T101502Z-1f3a · 2 findings (1 failure)
-  🛠️ built       ai-flow#252  Executor port
-      ✋ mergeable   ai-flow#260  Executor port: the Plan::Executor port — https://github.com/d3mlabs/ai-flow/pull/260
-❯ ▾ ⏳ running     plans#106    Drive a plan — 0 of 3 — local:20261223T101502Z-7c21
-      🛠️ built       ai-flow#253  Drive
-        ❌ red         ai-flow#261  Drive: the orchestrator's loop — https://github.com/d3mlabs/ai-flow/pull/261
-      ⏳ running     ai-flow#254  Tally — local:20261223T101631Z-0b4e
-      ⛔ blocked     ai-flow#255  Resume
-                                  ↳ blocked by ai-flow#253 (built, PR checks failed — https://github.com/d3mlabs/ai-flow/pull/261)
-                                  ✗ depends on ai-flow#9, which is not a node of the plan
-  ⛔ blocked     ai-flow#256  Docs
-                              ↳ blocked by plans#106 (running)
-                              i is opaque (no `### Scope` subsections) — no contract to check
+running · 20261223T101502Z-1f3a · 2 findings (1 failure)
+  ▾ ⏳ running     plans#105    Runner verbs — 1 of 3
+      🛠️ built       ai-flow#252  Executor port
+        ✋ mergeable   ai-flow#260  Executor port: the Plan::Executor port — https://github.com/d3mlabs/ai-flow/pull/260
+❯   ▾ ⏳ running     plans#106    Drive a plan — 0 of 3 — local:20261223T101502Z-7c21
+        🛠️ built       ai-flow#253  Drive
+          ❌ red         ai-flow#261  Drive: the orchestrator's loop — https://github.com/d3mlabs/ai-flow/pull/261
+        ⏳ running     ai-flow#254  Tally — local:20261223T101631Z-0b4e
+        ⛔ blocked     ai-flow#255  Resume
+                                    ↳ blocked by d3mlabs/ai-flow#253 (built, PR checks failed — https://github.com/d3mlabs/ai-flow/pull/261)
+                                    ✗ depends on ai-flow#9, which is not a node of the plan
+      ⛔ blocked     ai-flow#256  Docs
+                                  ↳ blocked by d3mlabs/plans#106 (running)
+                                  i is opaque (no `### Scope` subsections) — no contract to check
 
 driving
 ↑↓ move · ⏎ fold · ← → fold · h hold · p pause · f refresh · o open link · q detach
@@ -1257,10 +1319,11 @@ l log · o open issue · esc back · q detach
 
 `--json` never draws the board (its stdout is the stream), nor does
 `--dry`; a build in a job has no TTY and prints the log. The board
-renders what it reads from `stream.ndjson`, the run records beside it
-and nothing else — a fact the terminal shows is a fact the record
-carries, and nothing the driver prints is a fact a watcher cannot
-reproduce from it.
+renders what it reads from the pulled plan files, the run records and
+`stream.ndjson`, and nothing else — a fact the terminal shows is a fact
+the driver left on this machine, never a read of GitHub, and nothing
+the driver prints is a fact a watcher cannot reproduce from what it
+left.
 
 **The record.** Every driver started on this machine — the local one
 you start, the dispatched one `--watch` starts, and each sub-plan
@@ -1550,7 +1613,9 @@ dispatched one answers none, a run on GitHub being GitHub's — and ends
 on the tally. `Plan::DriverProcess` is the driver as the watcher holds
 it (spawn into its own group, interrupt, exit status) and
 `Plan::DriverWatcher` the watcher: board, log tail or stream tail over
-`Plan::BoardSession`, with Ctrl-C trapped and forwarded for its
+`Plan::BoardSession` — the host of `Plan::BoardPresenter`, its
+`Plan::BoardModel` and the `Plan::BoardView` it draws through (*The
+board*) — with Ctrl-C trapped and forwarded for its
 duration. `Plan::CommandLine` is the `gh`/`git` capture wrapper the
 stores use; it is not the executor.
 
