@@ -264,7 +264,7 @@ module Dev
 
         sig { override.returns(T::Hash[String, T.untyped]) }
         def fields
-          open = open_pull_request
+          open = @node.open_pull_request
           {
             "ref" => @node.ref.to_s,
             "plan" => (@node.parent || @node.ref).to_s,
@@ -276,18 +276,9 @@ module Dev
 
         sig { override.params(from: String).returns(TerminalRow) }
         def row(from:)
-          open = open_pull_request
+          open = @node.open_pull_request
           why = open ? "its PR is #{open.standing.serialize} — #{open.url}" : "it has no open PR"
           TerminalRow.new(text: "{{i}} rework of #{@node.ref.relative_to(from)} dropped — #{why}", indent: GLYPH_INDENT)
-        end
-
-        private
-
-        # @return [PullRequest, nil] the node's open PR; nil without one, or once it merged
-        sig { returns(T.nilable(PullRequest)) }
-        def open_pull_request
-          pull_request = @node.pull_request
-          pull_request && !pull_request.merged? ? pull_request : nil
         end
       end
 
@@ -450,11 +441,11 @@ module Dev
       end
 
       # A node's derived state on one pass, with the plan it belongs to —
-      # and, for a `built` (or `rework`) node, its open PR as a
-      # `pull_request` object (dev#1180): ref, page, head, title, the
-      # mergeability and checks GitHub read, and the standing they make
-      # with its glyph, so a surface prints the PR's row from what it is
-      # handed. A merged PR is the node's `done`: no object. A node the
+      # and its open PR, whatever the state (dev#1180; dev#1366), as a
+      # `pull_request` object: ref, page, head, title, the mergeability
+      # and checks GitHub read, and the standing they make with its
+      # glyph, so a surface prints the PR's row from what it is handed.
+      # A merged PR is the node's `done`: no object. A node the
       # rework rule judged (dev#1338) carries the verdict as `rework` —
       # the outcome, the passes spent, the cap, who took the PR — null
       # for any other. Every node carries its `driver` (plans#139, *the
@@ -522,7 +513,7 @@ module Dev
 
         # The row hangs under its title column — the state column, a
         # space, the ref, two spaces — as the graph's rows do; the reason
-        # is a subline there, and a built node's PR a row under it, which
+        # is a subline there, and the node's open PR a row under it, which
         # carries the PR's page in the node's stead.
         sig { override.params(from: String).returns(TerminalRow) }
         def row(from:)
@@ -541,10 +532,10 @@ module Dev
 
         private
 
-        # @return [PullRequest, nil] the open PR a `built` or `rework` node stands on
+        # @return [PullRequest, nil] the node's open PR, in every state (dev#1366); nil once it merged
         sig { returns(T.nilable(PullRequest)) }
         def pull_request
-          [State::Built, State::Rework].include?(state) ? @node.pull_request : nil
+          @node.open_pull_request
         end
 
         # The PR's line under its node: set in by one level, the PR's

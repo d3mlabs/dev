@@ -68,6 +68,7 @@ module Dev
       sig { returns(T::Array[IssueRef]) }
       attr_reader :blocked_by
 
+      # @return [PullRequest, nil] the open or merged PR of its pass
       sig { returns(T.nilable(PullRequest)) }
       attr_reader :pull_request
 
@@ -196,6 +197,21 @@ module Dev
       sig { returns(T::Boolean) }
       def open?
         closure.nil?
+      end
+
+      # The node's PR while it is open (dev#1366): the one rule behind the
+      # PR's row on the board and its line in the log, read the same in
+      # every state of the node — the row shows a fact of the PR, the
+      # state a fact of the pass, so a rework pass under way (`running`),
+      # one that failed (`failed`) and one whose mark the store has yet to
+      # show (`unmarked`) keep the row a `built` node has. A merged PR is
+      # the node's `done`: no row of its own.
+      #
+      # @return [PullRequest, nil] the PR; nil without one, or once it merged
+      sig { returns(T.nilable(PullRequest)) }
+      def open_pull_request
+        open = pull_request
+        open && !open.merged? ? open : nil
       end
 
       sig { returns(T::Boolean) }

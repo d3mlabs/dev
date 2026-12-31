@@ -98,7 +98,8 @@ module Dev
         const :reason, T.nilable(String)
         # The node's PR, when it has one.
         const :pr, T.nilable(String)
-        # A built node's open PR (dev#1180): the row under the node's.
+        # The node's open PR (dev#1180): the row under the node's, in
+        # every state of the node while the PR is open (dev#1366).
         const :pull_request, T.nilable(PullRequest)
         # The node's run, when it has one.
         const :run, T.nilable(String)
@@ -129,8 +130,7 @@ module Dev
               state: derived.state,
               reason: derived.reason,
               pr: node.pull_request&.url,
-              # A merged PR is the node's `done`: no row of its own.
-              pull_request: [State::Built, State::Rework].include?(derived.state) ? node.pull_request : nil,
+              pull_request: node.open_pull_request,
               run: run&.url,
               external: external,
               nodes: node.sub_issue_count,

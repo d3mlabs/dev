@@ -94,3 +94,11 @@ The driver is the assignee
 - The plan workflow stub's empty `node` input — required now; the body
   runs an old stub's empty `node` one release under a warning, then
   refuses it.
+
+### Fixed
+
+- A node's PR row stays on the board and its PR line in the log while
+  the PR is open, whatever the node's state — through a `running` or
+  `failed` rework pass and under an `unmarked` node — and goes once the
+  PR merges. The row was gated on the node reading `built` or `rework`,
+  so a rework pass took it away.

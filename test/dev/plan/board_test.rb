@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "fileutils"
+require "json"
 require "pathname"
 require "set"
 require "tmpdir"
@@ -120,6 +121,59 @@ class Dev::Plan::BoardTest < Minitest::Test
 
     Cleanup
     FileUtils.rm_rf(dir)
+  end
+
+  # dev#1366: the PR row follows the PR, not the node's state. A rework
+  # pass under way reads `running` off its run record (dev#1338) and the
+  # PR is still open and 💥 on GitHub — the one time its standing matters
+  # most to the operator, and the time the state-gated row went missing.
+  test "BoardModel.derive: a node running a rework pass on its 💥 PR keeps the PR row, and the stream's row of the same pass agrees" do
+    Given "a leaf built on a conflicting PR, the driver's rework rule, and its rework pass in flight"
+    dir = Pathname(Dir.mktmpdir("dev-plan-board-"))
+    conflicting = demo_pull_request(110, title: "Base: the PR", mergeable: Dev::Plan::PullRequest::Mergeability::Conflicting)
+    pull_files(dir, leaf_plan(pull_request: conflicting))
+    reach = Dev::Plan::GraphReader.new(store: Dev::Plan::LocalStore.new(directory: Dev::Plan::Workspace.plans_dir_of(dir))).reach(ref("plans#1"))
+    runs = { ref("demo#10") => run_record("demo#10", id: "20261223T100000Z-0010").run }
+    rule = Dev::Plan::ReworkRule.new(cap: 3, identity: DRIVER_LOGIN)
+
+    When
+    model = Dev::Plan::BoardModel.derive(reach: reach, runs: runs, upstream: false, rework: rule)
+    row = model.row(ref("demo#10"))
+    event = Dev::Plan::BuildEvent::NodeState.new(
+      node: reach.node(ref("demo#10")), derived: Dev::Plan::Derivation.new(reach: reach, runs: runs, rework: rule).call.fetch(ref("demo#10")),
+      run: runs.fetch(ref("demo#10")), external: false,
+    )
+    streamed = Dev::Plan::BoardModel::Row.from_h(JSON.parse(event.json))
+
+    Then "the node reads running with its run, the PR row under it 💥; the stream's row carries the same PR"
+    row.state == State::Running
+    row.run == "local:20261223T100000Z-0010"
+    row.pull_request.ref == ref("demo#110")
+    row.pull_request.standing == Dev::Plan::PullRequest::Standing::Conflicting
+    [streamed.state, streamed.pull_request] == [row.state, row.pull_request]
+    Dev::Plan::Board.new.entries(model).map { |entry| [entry.ref.to_s, entry.depth, entry.pull_request?] } ==
+      [["#{PLANS}#1", 0, false], ["#{REPO}#10", 1, false], ["#{REPO}#110", 2, true]]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "Row.of: the PR row is the node's open PR in every state — #{label}" do
+    Given
+    node = leaf_plan(pull_request: pull_request).fetch_leaf(ref("demo#10"))
+
+    When
+    row = Dev::Plan::BoardModel::Row.of(node: node, plan: ref("plans#1"), derived: Dev::Plan::Derivation::Derived.new(state: state), run: nil, external: false)
+
+    Then
+    [row.pull_request, row.pr] == [open ? pull_request : nil, pull_request&.url]
+
+    Where
+    label                         | state           | pull_request                                                                                                                      | open
+    "failed, its PR ❌"            | State::Failed   | demo_pull_request(110, title: "Base: the PR", checks: Dev::Plan::PullRequest::Checks::Failure)                                    | true
+    "unmarked, its PR ⏳"          | State::Unmarked | demo_pull_request(110, title: "Base: the PR", checks: Dev::Plan::PullRequest::Checks::Pending)                                    | true
+    "done, its PR merged"         | State::Done     | PlanPullRequests.pull_request(url: "https://github.com/#{DEMO}/pull/110", head: "ai/110-x", title: "Base: the PR", merged: true) | false
+    "running a first pass, no PR" | State::Running  | nil                                                                                                                              | false
   end
 
   # The root is counted through its rows, never beside them (dev#1282).
