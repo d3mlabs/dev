@@ -24,8 +24,12 @@
 # when `node` is empty (a sub-plan's driver: the one long orchestrator
 # job of its plan, alive while its nodes have successors to dispatch,
 # building its subtree and nothing beyond — the selection was the
-# operator's, once, at the root). Every other input rides the
-# environment as `DEV_PLAN_*`
+# operator's, once, at the root). `rework: true` (dev#1339; plans#128's
+# dispatched rework pass) runs the node's verb as `build-node --rework`:
+# the pass on the node's existing PR branch, rebased onto its base and
+# pushed back under the same PR as the App — so the node's open PR is
+# that pass's input, and not the sign of work underway it is for a
+# build. Every other input rides the environment as `DEV_PLAN_*`
 # (Dev::Plan::DispatchWorkflow::INPUT_ENV); `runner` is the job's
 # placement, not the verb's, and is not exported.
 #
@@ -79,6 +83,11 @@ on:
         description: "runner label the job demands beside self-hosted (the agent role's pool serving this repo)"
         required: true
         type: string
+      rework:
+        description: "`true` reworks the node's existing PR on its branch (`build-node --rework`); empty builds the node afresh"
+        required: false
+        type: string
+        default: ""
     secrets:
       AI_FLOW_APP_ID:
         description: "the ai-flow GitHub App's id (the adopter's adoption secret)"
@@ -112,9 +121,10 @@ jobs:
       # or still be running. An open PR on the node's branch (`ai/<n>-…`)
       # or an earlier in-progress run of this workflow with this run's
       # name (the id aside) means the work is already underway: this run
-      # exits green without a mark, and the driver watches the other. Read
-      # with the job's own token; the App's is not minted for a run that
-      # does nothing.
+      # exits green without a mark, and the driver watches the other. A
+      # rework (`rework: true`) is the pass on that open PR, so only the
+      # in-progress run is asked. Read with the job's own token; the App's
+      # is not minted for a run that does nothing.
       - name: Already underway?
         id: underway
         shell: bash
@@ -122,15 +132,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DEV_PLAN_PLAN: ${{ inputs.plan }}
           DEV_PLAN_NODE: ${{ inputs.node }}
+          DEV_PLAN_REWORK: ${{ inputs.rework }}
         run: |
           set -euo pipefail
           underway=false
           if [ -n "$DEV_PLAN_NODE" ]; then
             number="${DEV_PLAN_NODE##*#}"
-            heads="$(gh pr list --state open --json headRefName --jq '.[].headRefName')"
-            if grep -q "^ai/${number}-" <<< "$heads"; then
-              echo "::notice::already underway: an open PR on ai/${number}-… builds $DEV_PLAN_NODE"
-              underway=true
+            if [ "$DEV_PLAN_REWORK" != true ]; then
+              heads="$(gh pr list --state open --json headRefName --jq '.[].headRefName')"
+              if grep -q "^ai/${number}-" <<< "$heads"; then
+                echo "::notice::already underway: an open PR on ai/${number}-… builds $DEV_PLAN_NODE"
+                underway=true
+              fi
             fi
             name="plan build-node $DEV_PLAN_PLAN $DEV_PLAN_NODE "
           else
@@ -156,7 +169,9 @@ jobs:
 
       # The dispatch, on the environment, never in the script text. The
       # verb's writes to the forge are the App's: `GH_TOKEN` is the minted
-      # token, on this step and no other.
+      # token, on this step and no other. A rework names `--rework`: the
+      # one flag the dispatch carries, since the verb reads the rest off
+      # the environment.
       - name: Run the verb
         if: ${{ steps.underway.outputs.underway != 'true' }}
         shell: bash
@@ -169,12 +184,15 @@ jobs:
           DEV_PLAN_DISPATCH_ID: ${{ inputs.id }}
           DEV_PLAN_MODEL: ${{ inputs.model }}
           DEV_PLAN_DRIVER_RUN: ${{ inputs.driver_run }}
+          DEV_PLAN_REWORK: ${{ inputs.rework }}
         run: |
           set -euo pipefail
-          if [ -n "$DEV_PLAN_NODE" ]; then
-            dev plan build-node "$DEV_PLAN_PLAN" "$DEV_PLAN_NODE"
-          else
+          if [ -z "$DEV_PLAN_NODE" ]; then
             dev plan build "$DEV_PLAN_PLAN" --watch
+          elif [ "$DEV_PLAN_REWORK" = true ]; then
+            dev plan build-node "$DEV_PLAN_PLAN" "$DEV_PLAN_NODE" --rework
+          else
+            dev plan build-node "$DEV_PLAN_PLAN" "$DEV_PLAN_NODE"
           fi
 
       # The run is a moment the host's store may have grown, and on a box

@@ -204,20 +204,34 @@ end
 # `prepare_rework` make — replacing one a previous pass left — and
 # `remove` deletes, or refuses as git does a locked tree. Both answer the
 # worktree the test stood for the number and record what they were
-# asked. A checkout that is no repository refuses every question as git does.
+# asked. `head_of` answers the head the test gave the branch — dev's
+# unless told — or refuses a branch gone from origin. A checkout that is
+# no repository refuses every question as git does.
 class StandingCheckout < Dev::Plan::NodeCheckout
-  attr_reader :prepared, :reworked, :removed
+  DEV_HEAD = Dev::Plan::NodeCheckout::Head.new(sha: "0ddba11000000000000000000000000000000000", author_name: "dev", author_email: "dev@d3mlabs")
+
+  attr_reader :prepared, :reworked, :removed, :heads_read
 
   # @param worktrees [Pathname] where the node worktrees stand
   # @param standing [Hash{Integer => Dev::Plan::NodeWorktree}] the worktree `prepare` answers, by node number
-  def initialize(worktrees:, standing: {}, refuse_removal: false, repository: true)
+  # @param head [Dev::Plan::NodeCheckout::Head, nil] what `head_of` answers; nil for a branch gone from origin
+  def initialize(worktrees:, standing: {}, refuse_removal: false, repository: true, head: DEV_HEAD)
     @worktrees = worktrees
     @standing = standing
     @refuse_removal = refuse_removal
     @repository = repository
+    @head = head
     @prepared = []
     @reworked = []
     @removed = []
+    @heads_read = []
+  end
+
+  def head_of(branch:)
+    @heads_read << branch
+    raise Dev::Plan::NodeCheckout::BranchGoneError, "origin no longer has #{branch} — nothing to rework" if @head.nil?
+
+    @head
   end
 
   def prepare_rework(number:, branch:, default_branch:)
@@ -284,17 +298,22 @@ end
 # The worktree of a rework pass, with no repository beneath: its path a
 # directory under the test's dir, the base's sha the head the pass stood
 # on, each git move logged in order. `stage_changes` answers the scripted
-# `changes` in turn, false once they run out. `rebase` answers the
-# scripted rebase, or raises what it was given.
+# `changes` in turn, false once they run out, and `staged?` what the last
+# stage answered. `rebase` answers the scripted rebase, or raises what it
+# was given. `strip_workflows` answers the scripted `carried` diff,
+# `withhold_workflows` the scripted `withheld` one (dev#1339).
 class ReworkWorktree < Dev::Plan::NodeWorktree
   attr_reader :log
 
-  def initialize(path:, branch:, sha:, rebase:, log:, changes: [true])
+  def initialize(path:, branch:, sha:, rebase:, log:, changes: [true], carried: nil, withheld: nil)
     base = Dev::Plan::NodeWorktree::Base.new(branch: "main", sha: sha, stacked: [], gone: [], default_branch: "main")
     super(git: Dev::Lifecycle::Git.new(root: path), branch: branch, base: base)
     @rebase = rebase
     @log = log
     @changes = changes
+    @carried = carried
+    @withheld = withheld
+    @staged = false
   end
 
   def ensure_clean!
@@ -308,13 +327,23 @@ class ReworkWorktree < Dev::Plan::NodeWorktree
     @rebase
   end
 
+  def strip_workflows(since:)
+    @log << [:strip, since]
+    @carried
+  end
+
   def stage_changes
     @log << :stage
-    @changes.shift || false
+    @staged = @changes.shift || false
+  end
+
+  def staged?
+    @staged
   end
 
   def withhold_workflows
-    nil
+    @log << :withhold
+    @withheld
   end
 
   def commit(message, allow_empty: false)
@@ -409,6 +438,8 @@ class Dev::Plan::NodePassTest < Minitest::Test
 
   NODE_PR = "https://github.com/d3mlabs/demo/pull/41"
   REWORK_COMMIT_MESSAGE = "dev plan build-node --rework: Second thing\n\nRequested by @JPDuchesne"
+  # A head a person committed on the node's branch (dev#1339).
+  TAKEN_HEAD = Dev::Plan::NodeCheckout::Head.new(sha: "5eaf00d000000000000000000000000000000000", author_name: "Jo", author_email: "jo@example.com")
 
   # The plan with the node built: its open PR on BRANCH, its blocker done.
   def rework_store(merged: false)
@@ -1078,16 +1109,32 @@ class Dev::Plan::NodePassTest < Minitest::Test
   # The rework pass over the scripted worktree, every move of the pass
   # logged to `log` in order — the worktree's, the rebase's, the agent's
   # turns, `dev up`. `rebase` is the scripted rebase the worktree
-  # answers, or the error it raises.
-  def rework_pass(rebase, log:, issues: node_issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new(write: { "x" => "x\n" }), changes: [true])
-    worktree = ReworkWorktree.new(path: path_of, branch: BRANCH, sha: BASE_SHA, rebase: rebase, log: log, changes: changes)
+  # answers, or the error it raises; `carried` and `withheld` the
+  # workflow diffs the worktree answers a pass under the App (dev#1339).
+  def rework_pass(rebase, log:, issues: node_issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new(write: { "x" => "x\n" }),
+    changes: [true], carried: nil, withheld: nil)
+    worktree = ReworkWorktree.new(path: path_of, branch: BRANCH, sha: BASE_SHA, rebase: rebase, log: log, changes: changes, carried: carried, withheld: withheld)
     checkout = standing_checkout(worktree)
     agent.during = -> { log << :agent }
     pass = node_pass(store: rework_store, issues: issues, pull_requests: pull_requests, agent: agent, checkout: checkout, toolchain: LoggingToolchain.new(log: log))
     [pass, checkout]
   end
 
-  test "a rework whose rebase applies cleanly: ⏳ Reworking first; the worktree stood on the PR's head, rebased onto the PR's base as GitHub names it, made runnable, the fix-loop brief handed to the agent; the commit pushed back under the lease of the head stood on; no PR opened; ✅ Built with the PR and the rebase's line; the worktree gone; the result line" do
+  # A `--rework` job under the plan workflow's job: the App's identity.
+  def dispatched_rework_job
+    job(bases: nil, run_url: RUN, rework: true)
+  end
+
+  # The PR body a rework refreshes: the node's PR number, the stamp on the
+  # base the rebase landed on, the fork-point marker with it.
+  def rework_body(write, patch_comment_url: nil)
+    write[0..1] == [:update_body, 41] &&
+      Dev::Plan::BuildStamp.parse(write[2]).base == ScriptedRebase::BASE_HEAD &&
+      write[2].include?(Dev::Plan::ForkPointMarker.new(node: ref(NODE), base: ScriptedRebase::BASE_HEAD).to_s) &&
+      Dev::Plan::WorkflowsPatch.pointed_comment(write[2]) == patch_comment_url
+  end
+
+  test "a rework whose rebase applies cleanly: ⏳ Reworking first; the branch's head read as dev's; the worktree stood on the PR's head, rebased onto the PR's base as GitHub names it, made runnable, the fix-loop brief handed to the agent; the commit pushed back under the lease of the head stood on; no PR opened, the PR's body restamped on the base's head; ✅ Built with the PR and the rebase's line; the worktree gone; the result line" do
     Given "the PR targets the blocker's branch"
     log = []
     issues = node_issues
@@ -1098,16 +1145,19 @@ class Dev::Plan::NodePassTest < Minitest::Test
     When
     result = pass.call(rework_job)
 
-    Then "the order: clean, rebase, up, agent, stage, commit, push under the lease"
+    Then "the order: clean, rebase, up, agent, stage, commit, push under the lease; nothing stripped or withheld under --local"
     log == [:ensure_clean, [:rebase, BLOCKER_BRANCH], [:up, path_of], :agent, :stage, [:commit, REWORK_COMMIT_MESSAGE, false], [:push, BASE_SHA]]
+    checkout.heads_read == [BRANCH]
     checkout.reworked == [{ number: 12, branch: BRANCH, default_branch: "main" }]
     checkout.prepared.empty?
 
-    # the marks: one comment, edited; no PR write at all
+    # the marks: one comment, edited; the PR's one write its body, restamped, without a patch pointer
     issues.writes.map(&:first) == [:comment, :edit_comment]
     issues.start_comment.start_with?("> ⏳ Reworking – on JPDuchesne's machine · dispatch 20261219T091502Z-7f3a\n")
     issues.comment_bodies == ["> ✅ Built – on JPDuchesne's machine · dispatch 20261219T091502Z-7f3a\n> #{NODE_PR}\n> rebased onto #{BLOCKER_BRANCH} cleanly"]
-    pull_requests.writes.empty?
+    pull_requests.writes.size == 1
+    rework_body(pull_requests.writes.fetch(0))
+    issues.labels(ref("d3mlabs/demo#41")) == []
 
     # the one agent turn: the fix-loop brief, the rebase's outcome in it, in the worktree under the node's model
     agent.calls.size == 1
@@ -1152,6 +1202,78 @@ class Dev::Plan::NodePassTest < Minitest::Test
 
     issues.comment_bodies == ["> ✅ Built – on JPDuchesne's machine · dispatch 20261219T091502Z-7f3a\n> #{NODE_PR}\n> rebased onto main — 2 conflicts resolved (lib/a.rb, test/a_test.rb)"]
     result.line == "{{v}} reworked #{NODE_PR} — rebased onto main — 2 conflicts resolved (lib/a.rb, test/a_test.rb); model acme-large-v2, token usage not reported"
+  end
+
+  # dev#1339: the dispatched rework runs as the App, which cannot push
+  # workflows — what the rebased commit carried is taken out of it and
+  # rides the pass's patch with the agent's own.
+  test "a dispatched rework whose rebased commit carries a workflow change: stripped out of the commit after the rebase and named in the brief; withheld again after the agent's turn as the pass's patch under the built comment; the PR's body restamped and pointing at it, the PR labelled `workflows-patch`; the result line says the patch awaits" do
+    Given
+    log = []
+    issues = node_issues
+    pull_requests = RecordingNodePullRequests.new
+    agent = ScriptedAgent.new(write: { "second.txt" => "fixed\n" })
+    pass, = rework_pass(ScriptedRebase.new(base: "main", log: log), log: log, issues: issues, pull_requests: pull_requests, agent: agent,
+      carried: WORKFLOW_PATCH, withheld: WORKFLOW_PATCH)
+
+    When
+    result = pass.call(dispatched_rework_job)
+
+    Then "the strip follows the rebase, against the base's head; the withhold follows the stage; the commit is the rest"
+    log == [
+      :ensure_clean, [:rebase, "main"], [:strip, ScriptedRebase::BASE_HEAD], [:up, path_of], :agent, :stage, :withhold,
+      [:commit, REWORK_COMMIT_MESSAGE, false], [:push, BASE_SHA],
+    ]
+    notes.include?("🧩 carrying .github/workflows/ci.yml across the rebase uncommitted — the App identity cannot push workflows; the pass withholds them again as its patch.")
+    notes.include?("🧩 withholding .github/workflows/ci.yml from the commit — the App identity cannot push workflows; the patch rides the built comment.")
+
+    # the brief names the carried files and tells the agent to leave them be
+    prompt = agent.calls.fetch(0)[:prompt]
+    prompt.include?("REWORK — the checkout is #{BRANCH}, the branch of PR #{NODE_PR}, rebased onto main cleanly.\n\nThe PR's changes under `.github/workflows/` stand uncommitted in the tree")
+    prompt.include?("do not revert them.\n- .github/workflows/ci.yml")
+
+    # the marks: the label on the PR before the comment's edit; the built comment under the run with the rebase's line, the 🧩 line and the patch
+    issues.writes.map(&:first) == [:comment, :add_labels, :edit_comment]
+    issues.writes.fetch(1) == [:add_labels, "d3mlabs/demo#41", ["workflows-patch"]]
+    issues.start_comment.start_with?("> ⏳ Reworking – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n")
+    comment = issues.comment_bodies.fetch(0)
+    comment.lines.first(4) == [
+      "> ✅ Built – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n",
+      "> #{NODE_PR}\n",
+      "> rebased onto main cleanly\n",
+      "> 🧩 Workflow patch – the changes under `.github/workflows/` await an operator: `dev plan apply-workflows #{NODE_PR}`\n",
+    ]
+    Dev::Plan::WorkflowsPatch.in_comment(comment) == result.workflows_patch
+    result.workflows_patch.files == [".github/workflows/ci.yml"]
+
+    # the PR's body: restamped on the base's head, pointing at the comment holding the patch
+    pull_requests.writes.size == 1
+    rework_body(pull_requests.writes.fetch(0), patch_comment_url: "https://github.com/d3mlabs/demo/issues/12#issuecomment-1")
+    result.line == "{{v}} reworked #{NODE_PR} — rebased onto main cleanly; model acme-large-v2, token usage not reported; 🧩 workflow patch awaits `dev plan apply-workflows #{NODE_PR}`"
+    @err.string.include?("--- workflow patch withheld from the commit ---\ndiff --git a/.github/workflows/ci.yml")
+  end
+
+  test "a dispatched rework whose branch carries no workflow change strips nothing, briefs nothing of it, and lifts a stale `workflows-patch` off the PR; with only the rebase to push, no commit is made" do
+    Given
+    log = []
+    issues = node_issues
+    issues.seed_label(ref("d3mlabs/demo#41"), "workflows-patch")
+    pull_requests = RecordingNodePullRequests.new
+    agent = ScriptedAgent.new(write: {})
+    pass, = rework_pass(ScriptedRebase.new(base: "main", log: log), log: log, issues: issues, pull_requests: pull_requests, agent: agent, changes: [false])
+
+    When
+    result = pass.call(dispatched_rework_job)
+
+    Then
+    log == [:ensure_clean, [:rebase, "main"], [:strip, ScriptedRebase::BASE_HEAD], [:up, path_of], :agent, :stage, :withhold, [:push, BASE_SHA]]
+    notes.none? { |note| note.include?("🧩") }
+    !agent.calls.fetch(0)[:prompt].include?("stand uncommitted in the tree")
+    issues.writes.map(&:first) == [:comment, :remove_label, :edit_comment]
+    issues.labels(ref("d3mlabs/demo#41")) == []
+    rework_body(pull_requests.writes.fetch(0))
+    result.workflows_patch.nil?
+    result.line == "{{v}} reworked #{NODE_PR} — rebased onto main cleanly; model acme-large-v2, token usage not reported"
   end
 
   test "a resolution the rebase refuses to continue on — #{label} — fails the pass with the rebase's words: ❌ with them and the kept worktree, the `failed` label, no `dev up`, no second turn, no push" do
@@ -1216,15 +1338,15 @@ class Dev::Plan::NodePassTest < Minitest::Test
     issues.comment_bodies.fetch(0).start_with?("> ❌ Failed – on JPDuchesne's machine · dispatch 20261219T091502Z-7f3a\n> #{failure.message}\n")
   end
 
-  test "a rework's preflight refusal — #{label} — raises before any GitHub write or worktree" do
+  test "a rework's preflight refusal — #{label} — raises before any GitHub write or worktree, under --local and under a job alike" do
     Given
-    checkout = standing_checkout
+    checkout = standing_checkout(head: head)
     issues = node_issues
     agent = ScriptedAgent.new
-    plan, the_job = rework_preflight(label)
+    plan = pull_request == :none ? store(blocker: :done) : rework_store(merged: pull_request == :merged)
 
     When
-    node_pass(store: plan, issues: issues, agent: agent, checkout: checkout).call(the_job)
+    node_pass(store: plan, issues: issues, agent: agent, checkout: checkout).call(local ? rework_job : dispatched_rework_job)
 
     Then
     error = raises(error_class)
@@ -1235,20 +1357,28 @@ class Dev::Plan::NodePassTest < Minitest::Test
     checkout.prepared.empty?
 
     Where
-    label                    | error_class                                 | message
-    "under a job"            | Dev::Plan::NodePass::ReworkDispatchedError  | "a rework runs on this machine alone — `dev plan build-node d3mlabs/demo#10 d3mlabs/demo#12 --rework --local`; the dispatched rework pass is plans#128's phase 2"
-    "a node with no PR"      | Dev::Plan::NodePass::NoPullRequestError     | "d3mlabs/demo#12 is ready with no open PR — nothing to rework"
-    "a node whose PR merged" | Dev::Plan::NodePass::NoPullRequestError     | "d3mlabs/demo#12 is done with no open PR — nothing to rework"
+    label                                    | local | pull_request | head                       | error_class                              | message
+    "a node with no PR"                      | true  | :none        | StandingCheckout::DEV_HEAD | Dev::Plan::NodePass::NoPullRequestError  | "d3mlabs/demo#12 is ready with no open PR — nothing to rework"
+    "a node whose PR merged"                 | true  | :merged      | StandingCheckout::DEV_HEAD | Dev::Plan::NodePass::NoPullRequestError  | "d3mlabs/demo#12 is done with no open PR — nothing to rework"
+    "a branch whose head a person committed" | true  | :open        | TAKEN_HEAD                 | Dev::Plan::NodePass::BranchTakenError    | "#{BRANCH} was taken: its head 5eaf00d is Jo <jo@example.com>'s commit, not dev's — #{NODE_PR} is theirs to finish; a rework runs on a branch of dev's commits alone"
+    "the same, under a job"                  | false | :open        | TAKEN_HEAD                 | Dev::Plan::NodePass::BranchTakenError    | "#{BRANCH} was taken: its head 5eaf00d is Jo <jo@example.com>'s commit, not dev's — #{NODE_PR} is theirs to finish; a rework runs on a branch of dev's commits alone"
+    "a branch gone from origin"              | true  | :open        | nil                        | Dev::Plan::NodeCheckout::BranchGoneError | "origin no longer has #{BRANCH} — nothing to rework"
   end
 
-  # The plan and the job each rework preflight refusal is read from, by its label.
-  def rework_preflight(label)
-    case label
-    when "under a job" then [rework_store, job(run_url: RUN, rework: true)]
-    when "a node with no PR" then [store(blocker: :done), rework_job]
-    when "a node whose PR merged" then [rework_store(merged: true), rework_job]
-    else raise ArgumentError, label
-    end
+  test "a dispatched rework is the same pass as a local one: no refusal for the job, the App's run on the ⏳ mark, the checks on the branch's head and the PR alike" do
+    Given
+    log = []
+    issues = node_issues
+    pass, checkout = rework_pass(ScriptedRebase.new(base: "main", log: log), log: log, issues: issues)
+
+    When
+    result = pass.call(dispatched_rework_job)
+
+    Then
+    checkout.heads_read == [BRANCH]
+    issues.start_comment.start_with?("> ⏳ Reworking – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n")
+    result.pull_request_url == NODE_PR
+    log.include?([:push, BASE_SHA])
   end
 
   # --- over a real checkout ---------------------------------------------
@@ -1332,11 +1462,11 @@ class Dev::Plan::NodePassTest < Minitest::Test
     git(clone, "worktree", "list").lines.size == 1
   end
 
-  test "over a real checkout, a rework end to end with a conflicting base: the PR's branch rebased onto main — the agent's resolution turn over the marker, the rebase continued — then `dev up` and the fix-loop turn, the branch pushed back rebased and resolved with the agent's commit on top, no PR opened, the worktree gone" do
-    Given "a built node's branch on origin, two commits editing README.md; main edited the same line since"
+  test "over a real checkout, a rework end to end with a conflicting base: the PR's branch rebased onto main — the agent's resolution turn over the marker, the rebase continued — then `dev up` and the fix-loop turn, the branch pushed back rebased and resolved with the agent's commit on top, no PR opened, the PR's body restamped, the worktree gone" do
+    Given "a built node's branch on origin, two of dev's commits editing README.md; main edited the same line since"
     origin, clone = fixture
-    commit_on(origin, BRANCH, "README.md", "the node's first take\n", "take one")
-    commit_on(origin, BRANCH, "README.md", "the node's second take\n", "take two")
+    commit_on(origin, BRANCH, "README.md", "the node's first take\n", "take one", as: DEV_AUTHOR)
+    commit_on(origin, BRANCH, "README.md", "the node's second take\n", "take two", as: DEV_AUTHOR)
     commit_on(origin, "main", "README.md", "main moved on\n", "main moved")
     pull_requests = RecordingNodePullRequests.new
     agent = ScriptedAgent.new(write: [{ "README.md" => "main moved on, then the node's second take\n" }, { "fix.txt" => "fixed\n" }])
@@ -1358,8 +1488,9 @@ class Dev::Plan::NodePassTest < Minitest::Test
     git(origin, "ls-tree", "--name-only", BRANCH).include?("fix.txt")
     git(origin, "log", "-1", "--format=%an|%b", BRANCH).strip == "dev|Requested by @JPDuchesne"
 
-    # no PR opened; the result names the rework; the clone untouched, the worktree gone
-    pull_requests.writes.empty?
+    # no PR opened, its body restamped on main's head; the result names the rework; the clone untouched, the worktree gone
+    pull_requests.writes.map(&:first) == [:update_body]
+    Dev::Plan::BuildStamp.parse(pull_requests.writes.fetch(0)[2]).base == git(origin, "rev-parse", "main")
     result.pull_request_url == NODE_PR
     result.line.start_with?("{{v}} reworked #{NODE_PR} — rebased onto main — 1 conflict resolved (README.md); model acme-large-v2")
     !worktree_of(clone).exist?
@@ -1369,7 +1500,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
 
   test "over a real checkout, a rework whose rebase applies cleanly pushes the rebased branch under its lease even when the agent changed nothing" do
     Given
-    origin, clone = fixture(branches: { BRANCH => "second.txt" })
+    origin, clone = fixture(branches: { BRANCH => "second.txt" }, as: DEV_AUTHOR)
     commit_on(origin, "main", "third.txt", "third\n", "main moved")
     agent = ScriptedAgent.new(write: {})
 
@@ -1383,11 +1514,68 @@ class Dev::Plan::NodePassTest < Minitest::Test
     !worktree_of(clone).exist?
   end
 
+  test "over a real checkout, a dispatched rework of a branch carrying a workflow: the rebased commit pushed without the workflow, which rides the pass's patch with the agent's own workflow change; the agent's fix committed; the branch never holding a workflow commit the App could not push" do
+    Given "dev's commit on the branch adds a workflow and a lib file — pushed by an operator's --local pass; main moved since"
+    origin, clone = fixture
+    commit_on(origin, BRANCH, ".github/workflows/ci.yml", "on: push\n", "the node", as: DEV_AUTHOR)
+    commit_on(origin, BRANCH, "lib.txt", "lib\n", "the node's lib", as: DEV_AUTHOR)
+    commit_on(origin, "main", "third.txt", "third\n", "main moved")
+    pull_requests = RecordingNodePullRequests.new
+    issues = node_issues
+    agent = ScriptedAgent.new(write: { "fix.txt" => "fixed\n", ".github/workflows/ci.yml" => "on: [push, pull_request]\n" })
+
+    When
+    result = real_node_pass(store: rework_store, issues: issues, pull_requests: pull_requests, agent: agent, clone: clone).call(dispatched_rework_job)
+
+    Then "the agent saw the carried workflow uncommitted in its tree, and was told so"
+    agent.calls.size == 1
+    agent.calls.fetch(0)[:prompt].include?("do not revert them.\n- .github/workflows/ci.yml")
+
+    # origin's branch: main's commit, the squashed rebased commit without the workflow, the agent's commit on top — no workflow anywhere
+    git(origin, "log", "--format=%s", BRANCH).lines.map(&:strip) == ["dev plan build-node --rework: Second thing", "the node", "main moved", "one"]
+    git(origin, "ls-tree", "-r", "--name-only", BRANCH).lines.map(&:strip).sort == %w[.gitignore README.md dev.yml fix.txt lib.txt third.txt]
+    git(origin, "show", "--name-only", "--format=", "#{BRANCH}~1").lines.map(&:strip) == ["lib.txt"]
+
+    # the patch is the workflow as the agent left it — the carried change under the agent's edit — and waits on the PR
+    result.workflows_patch.files == [".github/workflows/ci.yml"]
+    result.workflows_patch.diff.include?("+on: [push, pull_request]\n")
+    issues.labels(ref("d3mlabs/demo#41")) == ["workflows-patch"]
+    Dev::Plan::WorkflowsPatch.pointed_comment(pull_requests.writes.fetch(0)[2]) == "https://github.com/d3mlabs/demo/issues/12#issuecomment-1"
+    Dev::Plan::WorkflowsPatch.in_comment(issues.comment_bodies.fetch(0)) == result.workflows_patch
+    !worktree_of(clone).exist?
+  end
+
+  test "over a real checkout, a rework of a branch whose head a person pushed is refused before any mark, naming their commit; the branch is left as it is" do
+    Given "dev's commit on the branch, then a person's on top"
+    origin, clone = fixture(branches: { BRANCH => "second.txt" }, as: DEV_AUTHOR)
+    commit_on(origin, BRANCH, "theirs.txt", "theirs\n", "taking over")
+    taken = git(origin, "rev-parse", BRANCH)
+    issues = node_issues
+    agent = ScriptedAgent.new
+
+    When
+    real_node_pass(store: rework_store, issues: issues, agent: agent, clone: clone).call(dispatched_rework_job)
+
+    Then
+    error = raises(Dev::Plan::NodePass::BranchTakenError)
+    error.message == "#{BRANCH} was taken: its head #{taken[0, 7]} is t <t@t>'s commit, not dev's — #{NODE_PR} is theirs to finish; a rework runs on a branch of dev's commits alone"
+    issues.writes.empty?
+    agent.calls.empty?
+    git(origin, "rev-parse", BRANCH) == taken
+    !worktree_of(clone).exist?
+  end
+
   private
 
+  # The operator's git identity the fixtures commit as, and dev's — the
+  # author of every commit a pass makes on a node's branch.
+  OPERATOR_AUTHOR = ["-c", "user.name=t", "-c", "user.email=t@t"].freeze
+  DEV_AUTHOR = ["-c", "user.name=dev", "-c", "user.email=dev@d3mlabs"].freeze
+
   # Commit `content` to `file` on origin's `branch` — cut from main when
-  # origin lacks it — through a clone of its own under the test's dir.
-  def commit_on(origin, branch, file, content, message)
+  # origin lacks it — through a clone of its own under the test's dir,
+  # as the operator unless told.
+  def commit_on(origin, branch, file, content, message, as: OPERATOR_AUTHOR)
     work = Pathname(Dir.mktmpdir("commit-on-", @dir))
     system("git", "clone", "-q", origin.to_s, work.to_s, exception: true)
     if git(origin, "branch", "--list", branch).empty?
@@ -1395,17 +1583,19 @@ class Dev::Plan::NodePassTest < Minitest::Test
     else
       git(work, "checkout", "-q", branch)
     end
+    (work / file).dirname.mkpath
     (work / file).write(content)
-    git(work, "-c", "user.name=t", "-c", "user.email=t@t", "add", file)
-    git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", message)
+    git(work, *as, "add", file)
+    git(work, *as, "commit", "-q", "-m", message)
     git(work, "push", "-q", "origin", branch)
   end
 
   # The pass over a real checkout of `clone`, its `dev up` the fake dev
   # under the test's dir, its containers on a fake engine.
-  def real_node_pass(store: self.store(blocker: :done), pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new(write: { "x" => "x\n" }), clone:)
+  def real_node_pass(store: self.store(blocker: :done), issues: node_issues, pull_requests: RecordingNodePullRequests.new,
+    agent: ScriptedAgent.new(write: { "x" => "x\n" }), clone:)
     node_pass(
-      store: store, issues: node_issues, pull_requests: pull_requests, agent: agent, ui: RecordingUi.new,
+      store: store, issues: issues, pull_requests: pull_requests, agent: agent, ui: RecordingUi.new,
       checkout: Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone)),
       toolchain: Dev::Plan::WorktreeToolchain.new(
         dev: [fake_dev.to_s], err: StringIO.new, containers: Dev::BuildContainer.new(engine: FakeContainerEngine.new, ui: RecordingUi.new),
@@ -1425,25 +1615,25 @@ class Dev::Plan::NodePassTest < Minitest::Test
 
   # A bare origin with `main` (README.md, a dev.yml declaring a Ruby,
   # dev's gitignore block as `dev up` leaves a real repo) and the given
-  # branches, each one file ahead of main; a clone of it on main. Both
-  # under the test's dir.
-  def fixture(branches: {})
+  # branches, each one file ahead of main, committed `as` the operator
+  # unless told; a clone of it on main. Both under the test's dir.
+  def fixture(branches: {}, as: OPERATOR_AUTHOR)
     seed = @dir / "seed"
     seed.mkpath
     git(seed, "init", "-q", "-b", "main")
     (seed / "README.md").write("readme\n")
     (seed / "dev.yml").write(DEV_YML)
     Dev::Footprint::Gitignore.new.apply(seed)
-    git(seed, "-c", "user.name=t", "-c", "user.email=t@t", "add", "-A")
-    git(seed, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "one")
+    git(seed, *OPERATOR_AUTHOR, "add", "-A")
+    git(seed, *OPERATOR_AUTHOR, "commit", "-q", "-m", "one")
     origin = @dir / "origin.git"
     system("git", "init", "-q", "--bare", "-b", "main", origin.to_s, exception: true)
     git(seed, "push", "-q", origin.to_s, "main")
     branches.each do |branch, file|
       git(seed, "checkout", "-q", "-b", branch, "main")
       (seed / file).write("#{file}\n")
-      git(seed, "-c", "user.name=t", "-c", "user.email=t@t", "add", file)
-      git(seed, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", file)
+      git(seed, *as, "add", file)
+      git(seed, *as, "commit", "-q", "-m", file)
       git(seed, "push", "-q", origin.to_s, branch)
     end
     clone = @dir / "clone"

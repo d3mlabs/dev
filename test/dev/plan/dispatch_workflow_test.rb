@@ -19,7 +19,7 @@ class Dev::Plan::DispatchWorkflowTest < Minitest::Test
   # itself: dev adopts its own plan workflow.
   WORKFLOWS = Pathname(DEV_ROOT) / ".github" / "workflows"
   BODY = WORKFLOWS / Dev::Plan::DispatchWorkflow::BODY_FILE_NAME
-  INPUTS = ["plan", "node", "bases", "requester", "id", "model", "driver_run", "runner"].freeze
+  INPUTS = ["plan", "node", "bases", "requester", "id", "model", "driver_run", "runner", "rework"].freeze
   REQUIRED = ["plan", "requester", "id", "runner"].freeze
   SECRETS = ["AI_FLOW_APP_ID", "AI_FLOW_APP_PRIVATE_KEY"].freeze
   READ_GRANTS = { "contents" => "read", "actions" => "read", "pull-requests" => "read" }.freeze
@@ -147,14 +147,15 @@ class Dev::Plan::DispatchWorkflowTest < Minitest::Test
     mint = steps.find { |step| step["id"] == "app-token" }
     verb = steps.find { |step| step["name"] == "Run the verb" }
 
-    Expect "the check lists open PRs on the node's branch and earlier in-progress runs of the same name"
+    Expect "the check lists open PRs on the node's branch — a rework's input, not underway work, so skipped for one (dev#1339) — and earlier in-progress runs of the same name"
     underway.fetch("id") == "underway"
     underway.fetch("env") == {
       "GH_TOKEN" => "${{ github.token }}",
       "DEV_PLAN_PLAN" => "${{ inputs.plan }}",
       "DEV_PLAN_NODE" => "${{ inputs.node }}",
+      "DEV_PLAN_REWORK" => "${{ inputs.rework }}",
     }
-    underway.fetch("run").include?("gh pr list --state open")
+    underway.fetch("run").include?("if [ \"$DEV_PLAN_REWORK\" != true ]; then\n    heads=\"$(gh pr list --state open")
     underway.fetch("run").include?("gh run list --workflow dev-plan.yml --status in_progress")
     underway.fetch("run").include?("plan build-node $DEV_PLAN_PLAN $DEV_PLAN_NODE ")
     underway.fetch("run").include?("plan build $DEV_PLAN_PLAN ")
@@ -176,7 +177,9 @@ class Dev::Plan::DispatchWorkflowTest < Minitest::Test
     verb.fetch("env").except("GH_TOKEN") ==
       Dev::Plan::DispatchWorkflow::INPUT_ENV.to_h { |input, env| [env, "${{ inputs.#{input} }}"] }
     others.none? { |step| step.dig("env", "GH_TOKEN") == "${{ steps.app-token.outputs.token }}" }
-    verb.fetch("run").include?("dev plan build-node \"$DEV_PLAN_PLAN\" \"$DEV_PLAN_NODE\"")
+    verb.fetch("run").include?("dev plan build-node \"$DEV_PLAN_PLAN\" \"$DEV_PLAN_NODE\"\n")
+    # A rework dispatch (dev#1339) runs the same verb with `--rework`, the one flag the dispatch carries.
+    verb.fetch("run").include?("elif [ \"$DEV_PLAN_REWORK\" = true ]; then\n  dev plan build-node \"$DEV_PLAN_PLAN\" \"$DEV_PLAN_NODE\" --rework\n")
     # A sub-plan's driver is its plan's long orchestrator job, building its subtree: no selection flag rides the step (dev#1163).
     verb.fetch("run").include?("dev plan build \"$DEV_PLAN_PLAN\" --watch\n")
     !verb.fetch("run").include?("--yes")

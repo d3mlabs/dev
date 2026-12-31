@@ -1080,8 +1080,10 @@ module Dev
       # start comment's driver line. `rework` is the pass on the node's
       # existing branch instead (dev#1333): the worktree on the PR's head,
       # rebased onto the PR's base — the agent resolving what the rebase
-      # stops on — then the fix loop, then a push to the same branch; on
-      # this machine only, refused under a job.
+      # stops on — then the fix loop, then a push to the same branch, on
+      # this machine or under a job as the App (dev#1339), where the
+      # workflow changes the branch carried are withheld again as the
+      # pass's patch; refused for a branch whose head a person committed.
       #
       # @param plan [String] the plan, as typed
       # @param node [String] the node, as typed; the plan itself for a leaf
@@ -1093,7 +1095,7 @@ module Dev
       # @raise [UsageError] a malformed ref
       # @raise [NodeJob::IncompleteDispatchError] outside a job without `local`
       # @raise [NodePass::ManualNodeError, NodePass::NotReadyError, NodePass::NotANodeError] a preflight refusal
-      # @raise [NodePass::NoPullRequestError, NodePass::ReworkDispatchedError] a rework's preflight refusal
+      # @raise [NodePass::NoPullRequestError, NodePass::BranchTakenError, NodeCheckout::BranchGoneError] a rework's preflight refusal
       sig do
         params(
           plan: String, node: String, model: T.nilable(String), local: T::Boolean, rework: T::Boolean,

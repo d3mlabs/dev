@@ -105,9 +105,9 @@ module Dev
         # lists the members the driver does (dev#1280).
         const :reach, T::Boolean, default: false
         # Whether the driver runs its passes on this machine (`--local`)
-        # rather than dispatching them to the pools: a rework request
-        # (dev#1334) is a local driver's alone, since a dispatched pass
-        # cannot rework.
+        # rather than dispatching them to the pools. A rework request
+        # (dev#1334) is either's: the local driver runs the pass here,
+        # the dispatched one sends it to the pools (dev#1339).
         const :local, T::Boolean, default: false
 
         # @return [Pathname] where the driver pulls and refreshes the

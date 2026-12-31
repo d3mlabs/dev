@@ -87,9 +87,9 @@ module Dev
       # from a run's name.
       const :title, T.nilable(String), default: nil
       # Whether the pass reworks the node's existing PR on its branch
-      # (dev#1334) rather than building the node afresh — a local
-      # driver's `build-node --rework`. Not an input of the workflow: a
-      # dispatched pass cannot rework, and the Actions executor refuses one.
+      # (dev#1334) rather than building the node afresh — `build-node
+      # --rework`, on this machine or dispatched (dev#1339): the stub's
+      # `rework` input.
       const :rework, T::Boolean, default: false
 
       # @return [Boolean] whether this dispatch runs a node's pass (else a driver)
@@ -126,12 +126,18 @@ module Dev
       end
 
       # The dispatch's inputs as `gh workflow run -f` takes them: every key
-      # the stub declares, an optional one empty when unset.
+      # the stub declares, an optional one empty when unset — except
+      # `rework`, which rides only when set. GitHub refuses a dispatch
+      # naming an input the stub does not declare, and an adopter's stub
+      # from before the input (dev#1339) declares none: a build dispatch
+      # never carries it, so it keeps working against such a stub, and a
+      # rework dispatch to one is gh's refusal naming the input — `dev
+      # plan init` there refreshes the stub.
       #
       # @return [Hash{String => String}] input name → value
       sig { returns(T::Hash[String, String]) }
       def inputs
-        {
+        always = {
           DispatchWorkflow::PLAN_INPUT => plan.to_s,
           DispatchWorkflow::NODE_INPUT => node.to_s,
           DispatchWorkflow::BASES_INPUT => bases.join(BASES_SEPARATOR),
@@ -141,6 +147,7 @@ module Dev
           DispatchWorkflow::DRIVER_RUN_INPUT => driver_run.to_s,
           DispatchWorkflow::RUNNER_INPUT => runner,
         }
+        rework ? always.merge(DispatchWorkflow::REWORK_INPUT => DispatchWorkflow::REWORK_SET) : always
       end
     end
   end

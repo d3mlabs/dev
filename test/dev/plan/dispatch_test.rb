@@ -41,7 +41,7 @@ class Dev::Plan::DispatchTest < Minitest::Test
     dispatch.concurrency_group == "plan-d3mlabs/plans#104"
   end
 
-  test "the inputs are every key the stub declares, in its order, refs as `owner/repo#n`, bases joined by a comma, the optional ones empty when unset" do
+  test "the inputs are every key the stub declares but `rework`, in its order, refs as `owner/repo#n`, bases joined by a comma, the optional ones empty when unset" do
     Expect
     node_dispatch.inputs == {
       "plan" => "d3mlabs/plans#104",
@@ -54,21 +54,21 @@ class Dev::Plan::DispatchTest < Minitest::Test
       "runner" => "ai-build",
     }
     node_dispatch(node: nil, bases: [], model: nil, driver_run: nil).inputs.values_at("node", "bases", "model", "driver_run") == ["", "", "", ""]
-    node_dispatch.inputs.keys == Dev::Plan::DispatchWorkflow::INPUTS
+    node_dispatch.inputs.keys == Dev::Plan::DispatchWorkflow::INPUTS - [Dev::Plan::DispatchWorkflow::REWORK_INPUT]
   end
 
-  test "a dispatch is no rework unless said; a rework is not among the workflow's inputs — the pools cannot rework (dev#1334)" do
+  test "a dispatch is no rework unless said; `rework` rides the inputs as `true` only when set (dev#1339), so a build dispatch reaches a stub from before the input" do
     Given
-    rework = Dev::Plan::Dispatch.new(
-      plan: Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 104), node: Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/dev", number: 1078),
-      requester: "JPDuchesne", id: "20261219T091502Z-7f3a1b", runner: "local", rework: true,
-    )
+    rework = node_dispatch(rework: true)
 
     Expect
     node_dispatch.rework == false
+    !node_dispatch.inputs.key?("rework")
     rework.rework == true
     rework.inputs.keys == Dev::Plan::DispatchWorkflow::INPUTS
-    !rework.inputs.key?("rework")
+    rework.inputs.fetch("rework") == "true"
+    rework.run_name == node_dispatch.run_name
+    rework.concurrency_group == node_dispatch.concurrency_group
   end
 
   test "mint_id is `<utc instant>-<nonce>`, and two minted in one second differ by their nonce" do

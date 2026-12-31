@@ -160,6 +160,40 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
     0 * @git.capture(["worktree", "add", "--force", "--detach", anything, anything])
   end
 
+  test "head_of fetches the branch and reads its head commit off origin's copy — the sha and the author; a head dev authored is dev's, #{label} is not" do
+    Given
+    @git.stubs(:capture).with(["ls-remote", "--heads", "origin", BRANCH]).returns(format(ON_ORIGIN, BRANCH))
+    @git.stubs(:capture).with(["log", "-1", "--format=%H%n%an%n%ae", "origin/#{BRANCH}"]).returns("#{SHA}\n#{name}\n#{email}\n")
+
+    When
+    head = checkout.head_of(branch: BRANCH)
+
+    Then
+    1 * @git.capture(["fetch", "-q", "origin", "+refs/heads/#{BRANCH}:refs/remotes/origin/#{BRANCH}"])
+    head.serialize == { "sha" => SHA, "author_name" => name, "author_email" => email }
+    head.by_dev? == by_dev
+    head.author == "#{name} <#{email}>"
+
+    Where
+    label                                | name  | email              | by_dev
+    "dev's own commit"                   | "dev" | "dev@d3mlabs"      | true
+    "a person's commit"                  | "Jo"  | "jo@example.com"   | false
+    "a commit named dev by another mail" | "dev" | "dev@example.com"  | false
+  end
+
+  test "head_of of a branch origin no longer has is BranchGoneError naming it, before any fetch" do
+    Given
+    @git.stubs(:capture).with(["ls-remote", "--heads", "origin", BRANCH]).returns("")
+
+    When
+    checkout.head_of(branch: BRANCH)
+
+    Then
+    error = raises(Dev::Plan::NodeCheckout::BranchGoneError)
+    error.message == "origin no longer has #{BRANCH} — nothing to rework"
+    0 * @git.capture(["fetch", "-q", "origin", anything])
+  end
+
   test "remove deletes the worktree by force and the node's local branch" do
     Given
     worktree = Dev::Plan::NodeWorktree.new(git: @worktree_git, branch: BRANCH, base: base("main"))
@@ -235,6 +269,30 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
     Then
     1 * @worktree_git.capture(["reset", "-q", "--", WORKFLOWS])
     withheld == PATCH
+    nothing.nil?
+  end
+
+  test "staged? is whether the index differs from HEAD, read off git's exit alone" do
+    Given
+    @worktree_git.stubs(:succeeds?).with(%w[diff --cached --quiet]).returns(false).then.returns(true)
+
+    Expect
+    worktree.staged? == true
+    worktree.staged? == false
+  end
+
+  test "strip_workflows takes the head's workflow changes over the base out of the commit — the index reset to the base's workflows, the head amended as dev, kept even when emptied — and answers the diff; a head touching no workflow is nil and nothing moves" do
+    Given
+    @worktree_git.stubs(:capture).with(["diff", "--binary", SHA, "HEAD", "--", WORKFLOWS]).returns(PATCH).then.returns("")
+
+    When
+    stripped = worktree.strip_workflows(since: SHA)
+    nothing = worktree.strip_workflows(since: SHA)
+
+    Then
+    1 * @worktree_git.capture(["reset", "-q", SHA, "--", WORKFLOWS])
+    1 * @worktree_git.capture(%w[commit -q --amend --no-edit --allow-empty], env: DEV_IDENTITY)
+    stripped == PATCH
     nothing.nil?
   end
 
@@ -458,6 +516,53 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "over a real clone: strip_workflows takes a workflow added by the head commit out of it — the file left untracked in the tree, the rest of the commit kept — and the diff it answers is what git apply --index takes back" do
+    Given "the node's branch on origin, one commit adding a workflow and a lib file; the worktree on it"
+    dir, origin, clone = fixture
+    branch_with_files(origin, BRANCH, { "#{WORKFLOWS}/ci.yml" => "on: push\n", "lib.txt" => "lib\n" })
+    worktree = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
+      .prepare_rework(number: 5, branch: BRANCH, default_branch: "main")
+    main = git(origin, "rev-parse", "main")
+
+    When
+    stripped = worktree.strip_workflows(since: main)
+    status = git(worktree.path, "status", "--porcelain")
+
+    Then "the head is still one commit above main, without the workflow; the file stands untracked; the patch applies back"
+    git(worktree.path, "rev-parse", "HEAD~1") == main
+    git(worktree.path, "show", "--name-only", "--format=", "HEAD") == "lib.txt"
+    git(worktree.path, "log", "-1", "--format=%cn <%ce>") == "dev <dev@d3mlabs>"
+    status == "?? .github/"
+    (worktree.path / WORKFLOWS / "ci.yml").read == "on: push\n"
+    stripped.include?("+++ b/#{WORKFLOWS}/ci.yml")
+    worktree.stage_changes
+    worktree.withhold_workflows == stripped
+    !worktree.staged?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "over a real clone: strip_workflows of a head touching no workflow moves nothing" do
+    Given
+    dir, origin, clone = fixture
+    branch_with_file(origin, BRANCH, "lib.txt")
+    worktree = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
+      .prepare_rework(number: 5, branch: BRANCH, default_branch: "main")
+    head = git(worktree.path, "rev-parse", "HEAD")
+
+    When
+    stripped = worktree.strip_workflows(since: git(origin, "rev-parse", "main"))
+
+    Then
+    stripped.nil?
+    git(worktree.path, "rev-parse", "HEAD") == head
+    git(worktree.path, "status", "--porcelain") == ""
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "over a real origin: a deleted branch is an empty ls-remote, so the PR's base falls back to the default branch once the base merges" do
     Given "a worktree stood on a dependency branch"
     dir, origin, clone = fixture
@@ -542,12 +647,21 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
 
   # Add a branch to origin, one commit ahead of main adding `file`.
   def branch_with_file(origin, branch, file)
+    branch_with_files(origin, branch, { file => "#{file}\n" })
+  end
+
+  # Add a branch to origin, one commit ahead of main adding `files`
+  # (relative path → content).
+  def branch_with_files(origin, branch, files)
     work = Pathname(Dir.mktmpdir("branch-"))
     system("git", "clone", "-q", origin.to_s, work.to_s, exception: true)
     git(work, "checkout", "-q", "-b", branch)
-    (work / file).write("#{file}\n")
-    git(work, *IDENTITY, "add", file)
-    git(work, *IDENTITY, "commit", "-q", "-m", file)
+    files.each do |file, content|
+      (work / file).dirname.mkpath
+      (work / file).write(content)
+    end
+    git(work, *IDENTITY, "add", "-A")
+    git(work, *IDENTITY, "commit", "-q", "-m", files.keys.join(", "))
     git(work, "push", "-q", "origin", branch)
   ensure
     FileUtils.rm_rf(work)

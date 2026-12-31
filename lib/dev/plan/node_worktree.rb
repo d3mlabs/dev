@@ -91,6 +91,13 @@ module Dev
       def stage_changes
         @git.capture(%w[add -A])
         added_gitlinks.each { |gitlink| @git.capture(["reset", "-q", "--", gitlink]) }
+        staged?
+      end
+
+      # @return [Boolean] whether the index holds changes against HEAD —
+      #   what a commit would record
+      sig { returns(T::Boolean) }
+      def staged?
         !@git.succeeds?(%w[diff --cached --quiet])
       end
 
@@ -107,6 +114,33 @@ module Dev
         return nil if patch.empty?
 
         @git.capture(["reset", "-q", "--", WORKFLOWS_DIR])
+        patch
+      end
+
+      # Take the workflow changes the branch's head commit carries over a
+      # base out of that commit and leave them in the working tree, as a
+      # rework under the App identity does once its rebase applied
+      # (dev#1339; ai-flow's shape, dev#1181): a rebased commit is new to
+      # the remote, so one that touches `.github/workflows/**` is a push
+      # the App cannot make — while the branch's previous head, which
+      # carried the same change, was an operator's push or an applied
+      # patch. The head is amended to the base's workflows, kept even when
+      # nothing else remains in it, and the tree keeps the change for the
+      # sweep to withhold again as this pass's patch. Meant for a head one
+      # commit above `since`, as the rebase leaves it: an amend rewrites
+      # the head commit alone.
+      #
+      # @param since [String] the base's head, as the rebase fetched it
+      # @return [String, nil] the diff taken out of the commit (`git diff --binary`);
+      #   nil when the head touches no workflow
+      # @raise [Dev::Lifecycle::Git::CommandFailedError] a reset or amend git refused
+      sig { params(since: String).returns(T.nilable(String)) }
+      def strip_workflows(since:)
+        patch = @git.capture(["diff", "--binary", since, "HEAD", "--", WORKFLOWS_DIR])
+        return nil if patch.empty?
+
+        @git.capture(["reset", "-q", since, "--", WORKFLOWS_DIR])
+        @git.capture(%w[commit -q --amend --no-edit --allow-empty], env: Dev::Lifecycle::Git::DEV_IDENTITY_ENV)
         patch
       end
 

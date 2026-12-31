@@ -446,12 +446,13 @@ class Dev::Plan::BoardActsTest < Minitest::Test
     issues.labels(ref("demo#10")) == ["held"]
   end
 
-  # dev#1334: a rework is asked of the local driver — a request in its
-  # record, read back, the driver woken — and nothing of it goes to GitHub.
-  test "rework on a built node whose PR is #{label} writes the request into the local driver's record, reads it back, wakes the driver and says the row follows; asked again, nothing is written and it says so" do
+  # dev#1334: a rework is asked of the driver — a request in its record,
+  # read back, the driver woken — and nothing of it goes to GitHub; a
+  # dispatched driver's record takes one as a local one's (dev#1339).
+  test "rework on a built node whose PR is #{label} writes the request into the #{local ? "local" : "dispatched"} driver's record, reads it back, wakes the driver and says the row follows; asked again, nothing is written and it says so" do
     Given
     dir = Dir.mktmpdir("dev-plan-acts-")
-    record = record_in(dir, local: true)
+    record = record_in(dir, local: local)
     issues = FakeLabelStore.new
     acts = Acts.new(issues: issues, store: store_with(pull_request: pr_of(standing)))
 
@@ -473,15 +474,17 @@ class Dev::Plan::BoardActsTest < Minitest::Test
     FileUtils.rm_rf(dir)
 
     Where
-    standing     | label
-    :conflicting | "💥 conflicting"
-    :red         | "❌ red"
+    standing     | label           | local
+    :conflicting | "💥 conflicting" | true
+    :red         | "❌ red"         | true
+    :conflicting | "💥 conflicting" | false
+    :red         | "❌ red"         | false
   end
 
   test "rework is refused, nothing written and the driver not woken, when #{label}" do
     Given
     dir = Dir.mktmpdir("dev-plan-acts-")
-    record = record_in(dir, local: local)
+    record = record_in(dir, local: true)
     run_in(record) if in_flight
     acts = Acts.new(issues: FakeLabelStore.new, store: store_with(pull_request: pr_of(standing)))
 
@@ -498,14 +501,13 @@ class Dev::Plan::BoardActsTest < Minitest::Test
     FileUtils.rm_rf(dir)
 
     Where
-    label                                 | local | standing     | in_flight | reason
-    "the node has no PR"                  | true  | :none        | false     | "has no open PR to rework"
-    "the node's PR merged"                | true  | :merged      | false     | "has no open PR to rework"
-    "the PR is mergeable"                 | true  | :mergeable   | false     | "has a PR whose standing is mergeable, not conflicting or red — nothing to rework"
-    "the PR is pending"                   | true  | :pending     | false     | "has a PR whose standing is pending, not conflicting or red — nothing to rework"
-    "the PR awaits a workflow patch"      | true  | :patch       | false     | "has a PR whose standing is patch, not conflicting or red — nothing to rework"
-    "a pass of the node is in flight"     | true  | :conflicting | true      | "has a pass in flight (20261230T100100Z-0010) — ask again once it ends"
-    "the record is a dispatched driver's" | false | :conflicting | false     | "is built by a dispatched driver (build 20261230T100000Z-0001) — a rework runs under a local one: `dev plan open d3mlabs/plans#1 --local`"
+    label                             | standing     | in_flight | reason
+    "the node has no PR"              | :none        | false     | "has no open PR to rework"
+    "the node's PR merged"            | :merged      | false     | "has no open PR to rework"
+    "the PR is mergeable"             | :mergeable   | false     | "has a PR whose standing is mergeable, not conflicting or red — nothing to rework"
+    "the PR is pending"               | :pending     | false     | "has a PR whose standing is pending, not conflicting or red — nothing to rework"
+    "the PR awaits a workflow patch"  | :patch       | false     | "has a PR whose standing is patch, not conflicting or red — nothing to rework"
+    "a pass of the node is in flight" | :conflicting | true      | "has a pass in flight (20261230T100100Z-0010) — ask again once it ends"
   end
 
   test "rework on a node whose pass ended is not in flight: the ended run is no refusal" do

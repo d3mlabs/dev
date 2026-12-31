@@ -47,7 +47,7 @@ pull refuses, naming both.
 | `dev plan open <ref> [--reach] [--local]` | The plan on the terminal — the front door to [the board](#the-board): a driver of the ref started paused and the board over it, every node and finding drawn, nothing dispatched until `b`, the ref's hold kept. The driver dispatches to the pools as `build` does, or runs the nodes here under `--local`; either way it pulls every node it reached into `.cursor/plans/` before its first pass and refreshes those files after every pass. `q` with nothing in flight ends the driver; with a pass in flight it detaches. Needs a terminal; off one, refuses naming `graph`. See [Opening a plan](#opening-a-plan). |
 | `dev plan split <ref> [--apply] [--model <id>]` | Decompose a plan into the nodes that build it: the agent proposes, the proposal is staged in the plan's `## Subtasks` section (one line per node) with a draft plan file per node beside the pulled plan, the staged plan is judged by `graph --check`, and `--apply` creates the nodes as sub-issues with their `blocked_by` edges, blockers first, rewriting the section as the map of slugs to issues. See [Splitting a plan](#splitting-a-plan). |
 | `dev plan build <ref> [--reach] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json]` | Drive a plan: every node of the ref's subtree run as its blockers finish — `--reach` follows the blockers into other plans — each node as a `build-node` pass dispatched to its repo's plan workflow (`--local`: run in its checkout on this machine), each sub-plan as a driver of its own; under `--watch` or `--local` the driver is a process of its own that `q` leaves building while a pass is in flight (and ends, as `stop` would, when nothing is) and Ctrl-C stops; on a terminal the local driver stays driving through a lull until the plan is complete. Lifts the hold on the ref first. See [Driving a plan](#driving-a-plan). |
-| `dev plan build-node <plan> <node> [--model <id>] [--local]` | One node's agent pass in this checkout: the brief from the plan, one `dev agent run`, and one of two ends — a PR on `ai/<n>-…`, or the node closed as completed under the agent's `Complete:` reason; a pass that leaves neither fails. See [Building a node](#building-a-node). |
+| `dev plan build-node <plan> <node> [--model <id>] [--local] [--rework]` | One node's agent pass in this checkout: the brief from the plan, one `dev agent run`, and one of two ends — a PR on `ai/<n>-…`, or the node closed as completed under the agent's `Complete:` reason; a pass that leaves neither fails. `--rework` is the pass on the node's existing PR branch, rebased onto its base, under a job or `--local` alike. See [Building a node](#building-a-node). |
 | `dev plan watch [<ref> \| <dispatch id>]` | This machine's builds — `build --local`'s and `build --watch`'s: the listing, newest first (a running build whose driver is paused listed as `paused`), or the board of one — the newest build of a ref, or a build by its dispatch id — re-attached from the record its driver writes; `q` leaves the board — the driver building while a pass is in flight, ended when nothing is. See [The board](#the-board). |
 | `dev plan stop <ref> \| <dispatch id>` | Stop a detached build — the newest build of a ref, or a build by its dispatch id — as Ctrl-C at its watcher would: the driver ends its passes (a dispatched driver leaves its runs to GitHub) and writes its tally, which is printed. A build whose driver is not running is refused. See [The board](#the-board). |
 | `dev plan hold <ref>` / `dev plan resume <ref>` | Put the `held` label on an issue / take `held` and `failed` off it, saying which. A held node never runs; a held plan holds every node under it; a node whose pass failed carries `failed` until `resume` clears it. `new` and `link` hold the plan they create; `build <ref>` lifts both marks on its ref alone. |
@@ -157,13 +157,19 @@ carrying the `runner` label. dev is an adopter too: its own
 `.github/workflows/dev-plan.yml` is the stub `dev plan init` wrote, which
 is why the body is not at the stub's path as the lifecycle body is.
 
-Inputs (`Dev::Plan::DispatchWorkflow`, eight of GitHub's ten): `plan` and
+Inputs (`Dev::Plan::DispatchWorkflow`, nine of GitHub's ten): `plan` and
 `node` as `owner/repo#n` (`node` empty dispatches the plan's own driver),
 `bases` (the node's dependencies' PR heads, comma-separated),
 `requester`, `id` (the dispatch id the driver minted), `model` (passed
 through from `--model`), `driver_run` (the driver's run URL, empty from a
-laptop) and `runner`. The body hands the verb every input but `runner` on
-the environment as `DEV_PLAN_*` (`DEV_PLAN_DISPATCH_ID` for `id`).
+laptop), `runner`, and `rework` — `true` for a rework of the node's PR
+(*A conflicting or red PR*, below), which the body runs as `build-node
+--rework` and for which the node's open PR is the input, not a sign of
+work underway. The body hands the verb every input but `runner` on the
+environment as `DEV_PLAN_*` (`DEV_PLAN_DISPATCH_ID` for `id`). A build
+dispatch never sends `rework`, so a stub from before the input keeps
+building; a rework dispatched to one is GitHub's refusal naming the
+input, and `dev plan init` there refreshes the stub.
 
 `workflow_dispatch` returns no run id, so the run is named from the
 inputs and the driver finds it by that name (`Dev::Plan::Dispatch#run_name`
@@ -700,6 +706,21 @@ push workflows: it commits both and sets no label. A refresh pass that
 withholds nothing lifts a stale `workflows-patch` off the PR — the head
 the label was for is gone under this pass's.
 
+**Across a rebase.** A dispatched rework (*A conflicting or red PR*,
+below) rebases the PR's branch, and a rebased commit is new to the
+remote: one that touches `.github/workflows/**` is a push the App cannot
+make, however the change got onto the branch — an operator's `--local`
+pass, an applied patch. So once the rebase applied, the pass reads the
+rebased commit's diff under `.github/workflows` against the base's head,
+resets those paths in the index to the base's and amends the commit
+(kept even when that empties it), leaving the change in the working
+tree; the agent's brief names the files and says to leave them be. The
+sweep then withholds them with whatever the agent changed there as this
+pass's patch — one patch, the carried change under the agent's — and
+the PR is labelled and pointed at it as for a build. A `--local` rework
+strips nothing. ai-flow's `/build` carries a branch's workflow change
+across its rebases the same way.
+
 **The wait.** A PR carrying the label is no base — its dependents read
 `blocked by … (built, PR workflow patch awaits an operator push — <pr
 url>)` — and its row reads 🧩 `patch` with the same notice; the stream's
@@ -895,43 +916,58 @@ take it up on its own (plans#128's phase 0: the hand's path); a hand
 asks for the **rework**, and the driver runs it. From [the
 board](#the-board), `x` on the node's row or on its PR row; from a
 terminal, `dev plan rework <node>`. Both are one act, `BoardActs#rework`:
-a request — an empty file, `rework/<node number>` under the local
-driver's record (*The record*, below) — written and read back, the
-driver woken; the footer or the verb's last line says what it came to
-(`rework asked for dev#10 — the row follows at the driver's next
-pass`; `a rework of dev#10 is already asked`; or the refusal — a node
-with no open PR, a PR that is a base (⏳ `pending`, ✋ `mergeable`, 🧩
-`patch`: `dev#10 has a PR whose standing is mergeable, not conflicting
-or red — nothing to rework`), a pass of the node in flight, a driver
-that is not running or is a dispatched one — `is built by a dispatched
-driver (build <id>) — a rework runs under a local one: \`dev plan open
-<plan> --local\``). Nothing of the request goes to GitHub, and no row
-changes at the key: the node's details read `rework: requested — the
-driver's next pass reworks the PR` until then. At its next pass the
-driver dispatches `dev plan build-node <plan> <node> --rework` for a
-`built` node whose PR is still 💥 or ❌ and whose record carries the
-request, clearing the request as it dispatches — one request is one
-pass — and the row reads ⏳ `running` from the run record, then the
-PR's standing from GitHub once the pass pushed. A request on a PR that
-became a base, merged or went between the ask and the pass is dropped
-undispatched and said (`rework of dev#10 dropped — its PR is mergeable
-— <pr url>`; the `rework` event of the stream, below); a paused driver
-neither dispatches nor drops one, and keeps it for the pass after the
-flag lifts. The pass is [the node's pass](#building-a-node) on its
-existing branch rather than a fresh one: a worktree on the PR's head,
-the branch squashed to one commit from its fork point and rebased onto
-the PR's base — a rebase that stops on conflicts is handed to the agent
-as the unmerged paths and continued after it; markers left fail the
-pass with the branch as it was — then `dev up`, the agent's pass with
-the repo's verbs, and a push to the same branch under the same PR. No
-new PR, no new branch: the PR keeps its number, its review thread and
-its row, and a dependent stacked on its head rebases onto the new one
-as it does when any blocker moves. The pass's built comment says what
-the rebase came to. `build-node --rework` runs on this machine alone:
-a dispatched driver's record takes no request, and the Actions
-executor refuses a rework dispatch naming `--local` — the dispatched
-rework pass, the `rework` derivation that asks for one without a hand
-and the cap per PR are plans#128's later phases.
+a request — an empty file, `rework/<node number>` under the driver's
+record (*The record*, below), a local or a dispatched driver's alike —
+written and read back, the driver woken; the footer or the verb's last
+line says what it came to (`rework asked for dev#10 — the row follows
+at the driver's next pass`; `a rework of dev#10 is already asked`; or
+the refusal — a node with no open PR, a PR that is a base (⏳ `pending`,
+✋ `mergeable`, 🧩 `patch`: `dev#10 has a PR whose standing is
+mergeable, not conflicting or red — nothing to rework`), a pass of the
+node in flight, a driver that is not running). Nothing of the request
+goes to GitHub, and no row changes at the key: the node's details read
+`rework: requested — the driver's next pass reworks the PR` until then.
+At its next pass the driver runs `dev plan build-node <plan> <node>
+--rework` through its executor — a `workflow_dispatch` with `rework:
+true` on the pools, a child process under `--local` — for a `built` node
+whose PR is still 💥 or ❌ and whose record carries the request,
+clearing the request as it dispatches — one request is one pass — and
+the row reads ⏳ `running` from the run record, then the PR's standing
+from GitHub once the pass pushed. A request on a PR that became a base,
+merged or went between the ask and the pass is dropped undispatched and
+said (`rework of dev#10 dropped — its PR is mergeable — <pr url>`; the
+`rework` event of the stream, below); a paused driver neither dispatches
+nor drops one, and keeps it for the pass after the flag lifts. The pass
+is [the node's pass](#building-a-node) on its existing branch rather
+than a fresh one: a worktree on the PR's head, the branch squashed to
+one commit from its fork point and rebased onto the PR's base — a rebase
+that stops on conflicts is handed to the agent as the unmerged paths and
+continued after it; markers left fail the pass with the branch as it
+was — then `dev up`, the agent's pass with the repo's verbs, and a push
+to the same branch under the same PR. No new PR, no new branch: the PR
+keeps its number, its review thread and its row, and a dependent stacked
+on its head rebases onto the new one as it does when any blocker moves.
+The pass's built comment says what the rebase came to, and the PR's body
+is refreshed: the stamp's `base:` and the fork-point marker move to the
+base's head the branch now sits on, as ai-flow moves them after its own
+rebases. Under a job the pass runs as the App, and what the branch
+carried under `.github/workflows/**` rides its patch (*The workflow
+patch*, above); a `--local` rework pushes as the operator.
+
+A rework is refused, before any mark, for a branch a hand took: every
+commit dev makes on a node's branch is authored `dev <dev@d3mlabs>`
+under either executor — the App is the pusher there, never the author —
+so a head commit with another author is a person's, and the PR is theirs
+to finish (`ai/10-thing was taken: its head abc1234 is Jo
+<jo@example.com>'s commit, not dev's — <pr url> is theirs to finish; a
+rework runs on a branch of dev's commits alone`); a rework would squash
+their commit into dev's. `dev plan apply-workflows` commits as the
+operator, so a PR whose patch was applied is the operator's from then
+on: a rework it then needs is done by hand, or the patch is applied
+after the rework rather than before. A branch origin no longer has is
+the same refusal as `prepare_rework`'s (`origin no longer has <branch>
+— nothing to rework`). The `rework` derivation that asks for a rework
+without a hand and the cap per PR are plans#128's later phases.
 
 **The executor.** Without a flag the build dispatches: each node's pass
 is a `workflow_dispatch` of the plan workflow stub (`dev-plan.yml`, the
@@ -1412,8 +1448,8 @@ driver the in-process executor starts — writes
 started, the checkout it ran from, `attended` — whether a board
 sits over it, so it idles at a lull rather than ending; a record from
 before the field reads as unattended — and `local` — whether it runs
-its passes on this machine, the one kind of driver a rework request
-reaches; a record from before the field reads it off its command),
+its passes on this machine rather than dispatching them; a record from
+before the field reads it off its command),
 `stream.ndjson` (its own `--json`
 stream, every event, appended as emitted), `driver.log` (the driver's
 own stdout and stderr — the log above, as the watcher that started it
@@ -1429,8 +1465,8 @@ passes, which passes again at once when it moved; nothing is ever
 written into it, and a driver from before it never reads it; and,
 while a hand's rework is asked and not yet dispatched, `rework/<node
 number>` — one empty file per node, written by the board's `x` or `dev
-plan rework <node>`, read by a local driver at each pass and removed as
-it dispatches the rework or drops the request (*A conflicting or red
+plan rework <node>`, read by the driver at each pass and removed as it
+dispatches the rework or drops the request (*A conflicting or red
 PR*). A sub-plan's
 driver writes its record under the id its parent dispatched it by
 (`DEV_PLAN_DISPATCH_ID` on its environment); a driver in a job on

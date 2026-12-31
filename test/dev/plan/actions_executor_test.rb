@@ -210,18 +210,24 @@ class Dev::Plan::ActionsExecutorTest < Minitest::Test
     raises Dev::Lifecycle::Gh::CommandFailedError
   end
 
-  test "a rework dispatch is refused naming --local before anything reaches the forge: the pools cannot rework (dev#1334)" do
+  test "a rework dispatch runs the stub like a build with `rework=true` as one more input, named and grouped as the node's run (dev#1339)" do
     Given
     rework = Dev::Plan::Dispatch.new(
-      plan: PLAN, node: NODE, requester: "JPDuchesne", id: "20261222T100000Z-dddd", driver_run: DRIVER_RUN, runner: "ai-build", rework: true,
+      plan: PLAN, node: NODE, bases: [], requester: "JPDuchesne", id: "20261222T100000Z-dddd", driver_run: DRIVER_RUN, runner: "ai-build", rework: true,
     )
 
     When
-    error = assert_raises(Dev::Plan::ActionsExecutor::ReworkNotDispatchableError) { executor.dispatch(rework) }
+    run = executor.dispatch(rework)
 
     Then
-    error.message == "d3mlabs/x#7 cannot be reworked on the pools — a rework runs under a local driver: `dev plan open d3mlabs/plans#104 --local`"
-    @actions.calls.empty?
+    @actions.calls.first == [
+      "workflow", "run", "dev-plan.yml", "-R", "d3mlabs/x",
+      "-f", "plan=d3mlabs/plans#104", "-f", "node=d3mlabs/x#7", "-f", "bases=", "-f", "requester=JPDuchesne",
+      "-f", "id=20261222T100000Z-dddd", "-f", "model=", "-f", "driver_run=#{DRIVER_RUN}", "-f", "runner=ai-build", "-f", "rework=true",
+    ]
+    @actions.dispatched.fetch(0).name == "plan build-node d3mlabs/plans#104 d3mlabs/x#7 20261222T100000Z-dddd"
+    @actions.dispatched.fetch(0).group == "plan-node-d3mlabs/x#7"
+    run.status == Run::Status::Queued
   end
 
   test "wait returns at once with nothing in flight, and otherwise polls the runs in flight until one moves: #{what}" do
