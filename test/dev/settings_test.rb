@@ -498,6 +498,44 @@ class Dev::SettingsTest < Minitest::Test
     "2.5" | nil
   end
 
+  test "plan_driver is the login a plan driver on this machine drives as, read from the layers like every other key, " \
+       "DEV_PLAN_DRIVER over the user file over the system file (plans#139, dev#1293)" do
+    Given "a system file, then the key set through set, then an ENV override"
+    dir = Dir.mktmpdir("dev-settings-test-")
+    saved_env = ENV.delete("DEV_PLAN_DRIVER")
+    write_system(dir, "plan.driver: d3mlabs-buildhost\n")
+    from_system = build_settings(dir).plan_driver
+    settings = build_settings(dir)
+    settings.set(Dev::Settings::PLAN_DRIVER_KEY, "JPDuchesne")
+    from_file = settings.plan_driver
+    ENV["DEV_PLAN_DRIVER"] = "relay"
+    from_env = build_settings(dir).plan_driver
+
+    Expect
+    Dev::Settings::PLAN_DRIVER_KEY == "plan.driver"
+    Dev::Settings::KNOWN_KEYS.fetch("plan.driver") == "DEV_PLAN_DRIVER"
+    from_system == "d3mlabs-buildhost"
+    from_file == "JPDuchesne"
+    from_env == "relay"
+
+    Cleanup
+    saved_env ? ENV["DEV_PLAN_DRIVER"] = saved_env : ENV.delete("DEV_PLAN_DRIVER")
+    FileUtils.rm_rf(dir)
+  end
+
+  test "an unset plan_driver is nil: the driver's token stands in, or refuses, where the setting is read" do
+    Given "no config file"
+    dir = Dir.mktmpdir("dev-settings-test-")
+    saved_env = ENV.delete("DEV_PLAN_DRIVER")
+
+    Expect
+    build_settings(dir).plan_driver.nil?
+
+    Cleanup
+    ENV["DEV_PLAN_DRIVER"] = saved_env if saved_env
+    FileUtils.rm_rf(dir)
+  end
+
   test "plan_split_hold is whether `split --apply` holds an unheld plan, read from the layers like every other key, " \
        "DEV_PLAN_SPLIT_HOLD over the user file over the system file (dev#1261)" do
     Given "a system file, then the key set through set, then an ENV override"

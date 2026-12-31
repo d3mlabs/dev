@@ -19,10 +19,10 @@ class Dev::Plan::DispatchWorkflowTest < Minitest::Test
   # itself: dev adopts its own plan workflow.
   WORKFLOWS = Pathname(DEV_ROOT) / ".github" / "workflows"
   BODY = WORKFLOWS / Dev::Plan::DispatchWorkflow::BODY_FILE_NAME
-  INPUTS = ["plan", "node", "bases", "requester", "id", "model", "driver_run", "runner", "rework"].freeze
-  # The stub requires the node (plans#139): a dispatch without one cannot be built.
-  REQUIRED = ["plan", "node", "requester", "id", "runner"].freeze
-  # The body still accepts an empty node one release, for a stub from before plans#139 (one-release alias).
+  INPUTS = ["plan", "node", "bases", "requester", "driver", "id", "model", "driver_run", "runner", "rework"].freeze
+  # The stub requires the node (plans#139): a dispatch without one cannot be built; and the driver (dev#1293): every dispatch names who drives.
+  REQUIRED = ["plan", "node", "requester", "driver", "id", "runner"].freeze
+  # The body still accepts an empty node one release, for a stub from before plans#139, and an empty driver, for one from before dev#1293 (one-release alias).
   BODY_REQUIRED = ["plan", "requester", "id", "runner"].freeze
   SECRETS = ["AI_FLOW_APP_ID", "AI_FLOW_APP_PRIVATE_KEY"].freeze
   READ_GRANTS = { "contents" => "read", "actions" => "read", "pull-requests" => "read" }.freeze
@@ -80,16 +80,18 @@ class Dev::Plan::DispatchWorkflowTest < Minitest::Test
     mirror.state == Dev::Plan::Mirror::State::RepoOwned
   end
 
-  test "the input names are the stub's, in its order, under GitHub's ten-key limit, and each the verb reads has its environment name" do
+  test "the input names are the stub's, in its order, under GitHub's ten-key limit, and each the verb reads has its environment name — the driver's apart from the `plan.driver` setting's" do
     Expect
     Dev::Plan::DispatchWorkflow::INPUTS == INPUTS
     Dev::Plan::DispatchWorkflow::INPUTS.size <= Dev::Plan::DispatchWorkflow::INPUT_LIMIT
     Dev::Plan::DispatchWorkflow::INPUT_ENV.keys == INPUTS - [Dev::Plan::DispatchWorkflow::RUNNER_INPUT]
     Dev::Plan::DispatchWorkflow::INPUT_ENV.values.all? { |name| name.start_with?("DEV_PLAN_") }
+    Dev::Plan::DispatchWorkflow::INPUT_ENV.values.uniq.size == Dev::Plan::DispatchWorkflow::INPUT_ENV.size
+    Dev::Plan::DispatchWorkflow::DISPATCH_DRIVER_ENV != Dev::Settings::KNOWN_KEYS.fetch(Dev::Settings::PLAN_DRIVER_KEY)
     Dev::Plan::DispatchWorkflow::SECRETS == SECRETS
   end
 
-  test "the shipped stub runs on workflow_dispatch alone, declares exactly the inputs dev sends with the node required (plans#139), names the run and its group from them, grants reads, and forwards inputs and secrets to the body at the series tag" do
+  test "the shipped stub runs on workflow_dispatch alone, declares exactly the inputs dev sends with the node (plans#139) and the driver (dev#1293) required, names the run and its group from them, grants reads, and forwards inputs and secrets to the body at the series tag" do
     Given
     source = Dev::Plan::DispatchWorkflow.new(root: @root).source
     shipped = YAML.safe_load(source.read)
@@ -126,7 +128,7 @@ class Dev::Plan::DispatchWorkflowTest < Minitest::Test
     mirror.state == Dev::Plan::Mirror::State::Current
   end
 
-  test "the body is callable alone, takes the stub's inputs and secrets by the same names — the node optional one release more, for a stub from before plans#139 — asks the same grants, and runs on the self-hosted runners carrying the label" do
+  test "the body is callable alone, takes the stub's inputs and secrets by the same names — the node and the driver optional one release more, for a stub from before plans#139 or dev#1293 — asks the same grants, and runs on the self-hosted runners carrying the label" do
     Given
     body = YAML.safe_load(BODY.read)
     triggers = triggers_of(BODY)

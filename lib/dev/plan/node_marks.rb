@@ -12,8 +12,8 @@ module Dev
   module Plan
     # The words a node's pass leaves on GitHub (plans#104, *every node
     # outcome leaves a durable mark*): the one comment per pass — posted
-    # as the start comment, a blockquote of up to three lines saying this
-    # node is being built, from where and for whom, and edited into its
+    # as the start comment, a blockquote of four lines saying this node
+    # is being built, from where, for whom and as whom, and edited into its
     # terminal form in the same shape (✅ Built with the PR, ✅ Closed as
     # completed, ❌ Failed naming the worktree it kept) — the completed
     # closure's reason, and the PR's title and body with its stamp. A
@@ -75,7 +75,9 @@ module Dev
 
       # The start comment: this run and its dispatch id; the driver's
       # command, the plan as a link and the driver's run — or, for a laptop
-      # driver, whose machine it ran on; the requester in backticks —
+      # driver, whose machine it ran on; the requester, and the identity
+      # the driver drove as (plans#139) — a node started by a relay that
+      # is not its driver reads off this line — both in backticks:
       # attribution, no mention. A rework pass starts as ⏳ Reworking.
       #
       # @return [String]
@@ -85,6 +87,7 @@ module Dev
           headline(@job.rework ? REWORKING : BUILDING),
           "🎮 Driven by `#{@job.driver_command}` #{driven_from}",
           "🗣️ Requested by `@#{@job.requester}`",
+          "🪪 Driver `@#{@job.driver}`",
         ])
       end
 

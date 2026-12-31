@@ -29,7 +29,8 @@ class Dev::Plan::BuildEventTest < Minitest::Test
 
   def dispatch(node: "dev#7", bases: [])
     Dev::Plan::Dispatch.new(
-      plan: ref("plans#1"), node: ref(node), bases: bases, requester: "operator", id: "20261221T120000Z-abcd",
+      plan: ref("plans#1"), node: ref(node), bases: bases, requester: "operator", driver: Dev::Plan::DriverIdentity.new(login: "operator"),
+      id: "20261221T120000Z-abcd",
       driver_run: "https://github.com/d3mlabs/plans/actions/runs/3", runner: "local",
     )
   end

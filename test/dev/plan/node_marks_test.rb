@@ -11,24 +11,26 @@ class Dev::Plan::NodeMarksTest < Minitest::Test
   NODE = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/dev", number: 1075)
   RUN = "https://github.com/d3mlabs/dev/actions/runs/50431127744"
   DRIVER_RUN = "https://github.com/d3mlabs/plans/actions/runs/50431090212"
+  DRIVER = Dev::Plan::DriverIdentity.new(login: "d3mlabs-buildhost")
 
   def node
     Dev::Plan::Node.new(ref: NODE, title: "Build node", body: Dev::Plan::Body.parse("# Build node\n", owner_repo: "d3mlabs/dev"))
   end
 
-  def job(run_url: RUN, driver_run: DRIVER_RUN, model: nil, driver_ref: nil)
+  def job(run_url: RUN, driver_run: DRIVER_RUN, model: nil, driver_ref: nil, driver: DRIVER)
     Dev::Plan::NodeJob.new(
-      plan: PLAN, node: NODE, bases: [], requester: "JPDuchesne", dispatch_id: "20261219T091502Z-7f3a", model: model,
+      plan: PLAN, node: NODE, bases: [], requester: "JPDuchesne", driver: driver, dispatch_id: "20261219T091502Z-7f3a", model: model,
       driver_run: driver_run, run_url: run_url, summary_path: nil, driver_ref: driver_ref,
     )
   end
 
-  test "the start comment is a three-line blockquote: this run and dispatch id, the driver's command on the plan with its run, the requester in backticks" do
+  test "the start comment is a four-line blockquote: this run and dispatch id, the driver's command on the plan with its run, the requester and the identity driven as (plans#139), both in backticks" do
     Expect
     Dev::Plan::NodeMarks.new(job: job, node: node).start_comment == <<~TEXT.strip
       > ⏳ Building – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a
       > 🎮 Driven by `dev plan build 104` on [`d3mlabs/plans#104`](https://github.com/d3mlabs/plans/issues/104) – ⚙️ [workflow run](#{DRIVER_RUN})
       > 🗣️ Requested by `@JPDuchesne`
+      > 🪪 Driver `@d3mlabs-buildhost`
     TEXT
   end
 
@@ -36,10 +38,12 @@ class Dev::Plan::NodeMarksTest < Minitest::Test
     Expect
     Dev::Plan::NodeMarks.new(job: job(driver_run: nil), node: node).start_comment.lines.fetch(1).strip ==
       "> 🎮 Driven by `dev plan build 104` on JPDuchesne's machine"
-    Dev::Plan::NodeMarks.new(job: job(run_url: nil, driver_run: nil, model: "acme-mini"), node: node).start_comment == <<~TEXT.strip
+    Dev::Plan::NodeMarks.new(job: job(run_url: nil, driver_run: nil, model: "acme-mini", driver: Dev::Plan::DriverIdentity.new(login: "JPDuchesne")), node: node)
+      .start_comment == <<~TEXT.strip
       > ⏳ Building – on JPDuchesne's machine · dispatch 20261219T091502Z-7f3a
       > 🎮 Driven by `dev plan build 104 --model acme-mini` on JPDuchesne's machine
       > 🗣️ Requested by `@JPDuchesne`
+      > 🪪 Driver `@JPDuchesne`
     TEXT
   end
 
@@ -49,9 +53,9 @@ class Dev::Plan::NodeMarksTest < Minitest::Test
       "> 🎮 Driven by `dev plan build dev#1078 --local` on JPDuchesne's machine"
   end
 
-  test "the start comment mentions nobody: the requester's login is in backticks, never bare" do
+  test "the start comment mentions nobody: the requester's and the driver's logins are in backticks, never bare" do
     Expect
-    !Dev::Plan::NodeMarks.new(job: job, node: node).start_comment.match?(/(?<!`)@JPDuchesne/)
+    !Dev::Plan::NodeMarks.new(job: job, node: node).start_comment.match?(/(?<!`)@(JPDuchesne|d3mlabs-buildhost)/)
   end
 
   test "the built mark takes the start comment's first line with the PR's URL under it; the completed mark is the first line alone, and no mark says not planned" do
@@ -95,13 +99,17 @@ class Dev::Plan::NodeMarksTest < Minitest::Test
   # keeps its shape with what the rebase came to under the PR's line.
   test "a rework job's start comment says ⏳ Reworking, the driver line naming --rework" do
     Given
-    rework = Dev::Plan::NodeJob.local(plan: PLAN, node: NODE, requester: "JPDuchesne", driver_ref: "dev#1075", dispatch_id: "20261219T091502Z-7f3a", rework: true)
+    rework = Dev::Plan::NodeJob.local(
+      plan: PLAN, node: NODE, requester: "JPDuchesne", driver: Dev::Plan::DriverIdentity.new(login: "JPDuchesne"), driver_ref: "dev#1075",
+      dispatch_id: "20261219T091502Z-7f3a", rework: true,
+    )
 
     Expect
     Dev::Plan::NodeMarks.new(job: rework, node: node).start_comment == <<~TEXT.strip
       > ⏳ Reworking – on JPDuchesne's machine · dispatch 20261219T091502Z-7f3a
       > 🎮 Driven by `dev plan build dev#1075 --local --rework` on JPDuchesne's machine
       > 🗣️ Requested by `@JPDuchesne`
+      > 🪪 Driver `@JPDuchesne`
     TEXT
   end
 

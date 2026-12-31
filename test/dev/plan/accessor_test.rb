@@ -27,15 +27,17 @@ class FakePlanSettings
   # @param plan_jobs [Integer, nil] the machine's `plan.jobs` cap; none by default
   # @param plan_watch_tick [Integer] the machine's `plan.watch_tick`, in
   #   seconds; the unset default by default
+  # @param plan_driver [String, nil] the machine's `plan.driver`, the login a driver drives as; unset by default, so the token's stands in
   # @param unused_aliases [Array<Dev::Settings::UnusedAlias>] the retired keys set on this machine, as the real settings report them
-  def initialize(pools: true, plan_jobs: nil, plan_watch_tick: Dev::Settings::DEFAULT_PLAN_WATCH_TICK, unused_aliases: [])
+  def initialize(pools: true, plan_jobs: nil, plan_watch_tick: Dev::Settings::DEFAULT_PLAN_WATCH_TICK, plan_driver: nil, unused_aliases: [])
     @pools = pools
     @plan_jobs = plan_jobs
     @plan_watch_tick = plan_watch_tick
+    @plan_driver = plan_driver
     @unused_aliases = unused_aliases
   end
 
-  attr_reader :plan_jobs, :plan_watch_tick, :unused_aliases
+  attr_reader :plan_jobs, :plan_watch_tick, :plan_driver, :unused_aliases
 
   def plans_repo
     "d3mlabs/plans"
@@ -2513,16 +2515,17 @@ class Dev::Plan::AccessorTest < Minitest::Test
   end
 
   # The accessor over a recording pass; the fake issues API answers the
-  # viewer as `operator`.
-  def build_node_env(dir, ui: RecordingUi.new)
+  # viewer as `operator` unless `viewer_login` says otherwise (a block
+  # standing for what `gh api user` returns under this token).
+  def build_node_env(dir, ui: RecordingUi.new, settings: FakePlanSettings.new, viewer_login: -> { "operator" })
     project = Dir.mktmpdir("repo-", dir)
     FileUtils.mkdir_p(File.join(project, ".git"))
     node_pass = RecordingNodePass.new
     issues = FakePlanIssues.new
-    issues.define_singleton_method(:viewer_login) { "operator" }
+    issues.define_singleton_method(:viewer_login) { viewer_login.call }
     accessor = Dev::Plan::Accessor.new(
       workspace: StandingWorkspace.new(project_root: Pathname(project), origin_repo: REPO),
-      project_root: Pathname.new(project), ui: ui, issues: issues, settings: FakePlanSettings.new,
+      project_root: Pathname.new(project), ui: ui, issues: issues, settings: settings,
       host_service: NoopHostService.new, node_pass: node_pass,
     )
     [accessor, node_pass]
@@ -2532,12 +2535,17 @@ class Dev::Plan::AccessorTest < Minitest::Test
     {
       "GITHUB_ACTIONS" => "true", "GITHUB_SERVER_URL" => "https://github.com", "GITHUB_REPOSITORY" => REPO,
       "GITHUB_RUN_ID" => "777", "GITHUB_JOB" => "build-node", "GITHUB_STEP_SUMMARY" => "/tmp/summary.md",
-      "DEV_PLAN_BASES" => "ai/11-first", "DEV_PLAN_REQUESTER" => "JPDuchesne",
+      "DEV_PLAN_BASES" => "ai/11-first", "DEV_PLAN_REQUESTER" => "JPDuchesne", "DEV_PLAN_DISPATCH_DRIVER" => "d3mlabs-buildhost",
       "DEV_PLAN_DISPATCH_ID" => "20261219T091502Z-7f3a", "DEV_PLAN_MODEL" => "acme-mini", "DEV_PLAN_DRIVER_RUN" => "",
     }
   end
 
-  test "build-node in a job reads the dispatch from the environment, the refs against this repo, and frames the pass" do
+  # What `gh api user` says under an App installation token: a captured sample of the port's refusal, not a string dev wrote.
+  APP_TOKEN_REFUSAL = "gh api user failed: gh: Resource not accessible by integration (HTTP 403)"
+  # The token's login read as an App installation's would be: the port's typed refusal.
+  APP_TOKEN_LOGIN = -> { raise Dev::Plan::Issues::Error, APP_TOKEN_REFUSAL }
+
+  test "build-node in a job reads the dispatch from the environment — the identity the driver drove as among it — the refs against this repo, and frames the pass" do
     Given
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
@@ -2551,6 +2559,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     job.plan == Dev::Plan::IssueRef.new(owner_repo: REPO, number: 10)
     job.node == Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/plans", number: 12)
     job.requester == "JPDuchesne"
+    job.driver == Dev::Plan::DriverIdentity.new(login: "d3mlabs-buildhost")
     job.bases == ["ai/11-first"]
     job.model == "acme-mini"
     job.run_url == "https://github.com/#{REPO}/actions/runs/777"
@@ -2561,10 +2570,15 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "build-node --local mints the job for the token's viewer, --model over the environment's, the node as typed as the driver's ref" do
+  test "build-node --local mints the job for the token's viewer, who drives as the token too under no `plan.driver` — one read of GitHub for both — with --model over the environment's and the node as typed as the driver's ref" do
     Given
     dir = Dir.mktmpdir("ai-flow-acc-test-")
-    accessor, node_pass = build_node_env(dir)
+    reads = 0
+    ui = RecordingUi.new
+    accessor, node_pass = build_node_env(dir, ui: ui, viewer_login: lambda {
+      reads += 1
+      "operator"
+    })
 
     When
     accessor.build_node("10", "demo#12", model: "acme-large-v2", local: true, environment: dispatch_env)
@@ -2573,6 +2587,10 @@ class Dev::Plan::AccessorTest < Minitest::Test
     job = node_pass.jobs.fetch(0)
     job.local?
     job.requester == "operator"
+    job.driver == Dev::Plan::DriverIdentity.new(login: "operator")
+    reads == 1
+    ui.rows.fetch(0) == [:frame, "Building d3mlabs/demo#12 of d3mlabs/demo#10", 0]
+    ui.rows.include?([:spin, "Reading who you are on GitHub", 1])
     job.model == "acme-large-v2"
     job.bases.nil?
     job.run_url.nil?
@@ -2582,6 +2600,43 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Cleanup
     FileUtils.rm_rf(dir)
+  end
+
+  test "build-node --local drives as `plan.driver` when the machine declares one, the token's login still the requester" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, node_pass = build_node_env(dir, settings: FakePlanSettings.new(plan_driver: "d3mlabs-buildhost"))
+
+    When
+    accessor.build_node("10", "demo#12", local: true, environment: {})
+
+    Then
+    node_pass.jobs.fetch(0).requester == "operator"
+    node_pass.jobs.fetch(0).driver == Dev::Plan::DriverIdentity.new(login: "d3mlabs-buildhost")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "build-node --local under #{label} with `plan.driver` unset is refused as not assignable, naming the setting, and no pass runs" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    accessor, node_pass = build_node_env(dir, viewer_login: viewer_login)
+
+    When
+    error = assert_raises(Dev::Plan::DriverIdentity::NotAssignableError) { accessor.build_node("10", "demo#12", local: true, environment: {}) }
+
+    Then
+    error.message.include?("plan.driver")
+    node_pass.jobs.empty?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                        | viewer_login
+    "an App installation token"  | APP_TOKEN_LOGIN
+    "a bot's token"              | -> { "github-actions[bot]" }
   end
 
   # dev#1333: `--rework` rides on the job and names the frame; whether the
@@ -2746,9 +2801,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
     When
     accessor.drive("1", record: "20261223T100000Z-ab12", dispatched: true, watch: true, environment: {})
 
-    Then "both nodes ran on the agent pool, the second on the first's head; the frame holds each pass's rows and the tally"
-    executor.dispatches.map { |dispatch| [dispatch.node, dispatch.bases, dispatch.requester, dispatch.runner, dispatch.driver_run] } ==
-      [[demo_ref(10), [], "operator", "ai-build", nil], [demo_ref(11), ["ai/10-base"], "operator", "ai-build", nil]]
+    Then "both nodes ran on the agent pool, the second on the first's head, each carrying the token's login as requester and driver; the frame holds each pass's rows and the tally"
+    executor.dispatches.map { |dispatch| [dispatch.node, dispatch.bases, dispatch.requester, dispatch.driver.login, dispatch.runner, dispatch.driver_run] } ==
+      [[demo_ref(10), [], "operator", "operator", "ai-build", nil], [demo_ref(11), ["ai/10-base"], "operator", "operator", "ai-build", nil]]
     ui.rows.fetch(1) == [:frame, "Building #{REPO}#1 (the subtree)", 0]
     ui.rows.none? { |_kind, text, _depth| text.include?("beyond its subtree") }
     notes(ui).none? { |text| text.include?("implies --watch") }
@@ -2757,13 +2812,61 @@ class Dev::Plan::AccessorTest < Minitest::Test
     notes(ui).include?("                        ↳ blocked by demo#10 (ready)")
     notes(ui).include?("{{v}} dispatched demo#11 of demo#1 on ai/10-base — #{executor.dispatches.fetch(1).id}")
     notes(ui).last == "tally — built: demo#10, demo#11"
-    # The driver's identity is read before its record is written (dev#1338), so before the frame opens.
-    ui.rows.include?([:spin, "Reading who you are on GitHub", 0])
+    # The token's login is read once — it is the identity and the requester — before the record is written (dev#1338), so before the frame opens.
+    ui.rows.fetch(0) == [:spin, "Reading who you are on GitHub", 0]
+    ui.rows.count { |_kind, text, _depth| text == "Reading who you are on GitHub" } == 1
     ui.rows.include?([:spin, "Reading #{REPO}#1's reach off GitHub", 1])
     ui.rows.none? { |_kind, text, _depth| text.include?("a driver of") }
 
     Cleanup
     FileUtils.rm_rf(dir)
+  end
+
+  test "a laptop driver drives as `plan.driver` when the machine declares one: every dispatch carries it beside the token's login as requester" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    store = linear_plan_store
+    accessor, _issues, executor = build_plan_env(dir, store, settings: FakePlanSettings.new(plan_driver: "d3mlabs-buildhost"))
+    executor
+      .finish(demo_ref(10)) { store.add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", closure: Dev::Plan::Closure::Completed) }
+      .finish(demo_ref(11)) { store.add("#{REPO}#11", title: "Dependent", parent: "#{REPO}#1", blocked_by: ["#{REPO}#10"], closure: Dev::Plan::Closure::Completed) }
+
+    When
+    accessor.drive("1", record: "20261223T100000Z-ab12", dispatched: true, watch: true, environment: {})
+
+    Then
+    executor.dispatches.map { |dispatch| [dispatch.requester, dispatch.driver] } ==
+      [["operator", Dev::Plan::DriverIdentity.new(login: "d3mlabs-buildhost")]] * 2
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a laptop driver under #{label} with `plan.driver` unset is refused as not assignable before anything is lifted or dispatched" do
+    Given "a held plan"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    store = linear_plan_store
+    accessor, issues, executor = build_plan_env(dir, store)
+    issues.define_singleton_method(:viewer_login) { viewer_login.call }
+    issues.seed_label(demo_ref(1), "held")
+
+    When
+    error = assert_raises(Dev::Plan::DriverIdentity::NotAssignableError) do
+      accessor.drive("1", record: "20261223T100000Z-ab12", dispatched: true, watch: true, environment: {})
+    end
+
+    Then
+    error.message.include?("plan.driver")
+    executor.dispatches.empty?
+    issues.labels(demo_ref(1)) == ["held"]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                        | viewer_login
+    "an App installation token"  | APP_TOKEN_LOGIN
+    "a bot's token"              | -> { "github-actions[bot]" }
   end
 
   test "the dispatched driver waits on the executor by this machine's `plan.watch_tick` setting — #{what} — and derives again at every tick (dev#1178, dev#1250)" do
@@ -3291,22 +3394,44 @@ class Dev::Plan::AccessorTest < Minitest::Test
     :open  | 0
   end
 
-  test "a hosted driver takes the requester and its run from the job, asks GitHub nothing about itself and refuses no running driver" do
-    Given "a driver of the plan already in flight, as the job's own listing would show its concurrency-group predecessor"
+  test "a hosted driver takes the requester and its run from the job and drives as the host's `plan.driver`, asks GitHub nothing about itself and refuses no running driver" do
+    Given "a driver of the plan already in flight, as the job's own listing would show its concurrency-group predecessor; a host whose token is the App's"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     executor = FakePlanExecutor.new.seed(
       demo_ref(1), Dev::Plan::Run.new(status: Dev::Plan::Run::Status::InProgress, outcome: nil, url: "https://github.com/#{REPO}/actions/runs/700"),
     )
-    accessor, _issues, _executor = build_plan_env(dir, linear_plan_store, ui: ui, executor: executor)
+    accessor, issues, _executor = build_plan_env(dir, linear_plan_store, ui: ui, executor: executor, settings: FakePlanSettings.new(plan_driver: "d3mlabs-buildhost"))
+    issues.define_singleton_method(:viewer_login) { APP_TOKEN_LOGIN.call }
 
     When
     accessor.build("1", environment: driver_job_env)
 
     Then
-    executor.dispatches.map { |dispatch| [dispatch.node, dispatch.requester, dispatch.runner, dispatch.driver_run] } ==
-      [[demo_ref(10), "JPDuchesne", "ai-build", "https://github.com/#{REPO}/actions/runs/777"]]
+    executor.dispatches.map { |dispatch| [dispatch.node, dispatch.requester, dispatch.driver.login, dispatch.runner, dispatch.driver_run] } ==
+      [[demo_ref(10), "JPDuchesne", "d3mlabs-buildhost", "ai-build", "https://github.com/#{REPO}/actions/runs/777"]]
     ui.rows.none? { |_kind, text, _depth| text == "Reading who you are on GitHub" || text.include?("a driver of") }
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a hosted driver on a host without `plan.driver` is refused as not assignable — the App's token has no login to drive as — naming the setting, with nothing dispatched or lifted" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, issues, executor = build_plan_env(dir, linear_plan_store, ui: ui)
+    issues.define_singleton_method(:viewer_login) { APP_TOKEN_LOGIN.call }
+    issues.seed_label(demo_ref(1), "held")
+
+    When
+    error = assert_raises(Dev::Plan::DriverIdentity::NotAssignableError) { accessor.build("1", environment: driver_job_env) }
+
+    Then
+    error.message.include?("plan.driver is unset and the token has no user login to drive as (#{APP_TOKEN_REFUSAL})")
+    error.message.include?("set plan.driver (DEV_PLAN_DRIVER, the user file, or the system file the deployment installs)")
+    executor.dispatches.empty?
+    issues.labels(demo_ref(1)) == ["held"]
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -3748,6 +3873,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     env.fetch("DEV_PLAN_NODE") == "#{REPO}#11"
     env.fetch("DEV_PLAN_BASES") == "ai/10-built"
     env.fetch("DEV_PLAN_REQUESTER") == "operator"
+    env.fetch("DEV_PLAN_DISPATCH_DRIVER") == "operator"
     env.fetch("DEV_PLAN_DISPATCH_ID").match?(/\A\d{8}T\d{6}Z-\h{4}\z/)
     notes(ui).include?("{{v}} dispatched demo#11 of demo#1 on ai/10-built — #{env.fetch("DEV_PLAN_DISPATCH_ID")}")
     notes(ui).last == "tally — built: demo#10, demo#11"

@@ -79,6 +79,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
 
   # The tick a test that is not about the tick watches by.
   TICK = 30
+  DRIVER = Dev::Plan::DriverIdentity.new(login: "d3mlabs-buildhost")
 
   # The orchestrator over the store and executor, every event kept.
   # Returns [orchestrator, events].
@@ -89,6 +90,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
       executor: executor,
       listener: ->(event) { events << event },
       requester: "operator",
+      driver: DRIVER,
       runner: "local",
       **{ watch_tick: TICK }.merge(options),
     )
@@ -1216,7 +1218,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     tally.fields.values_at("built", "failed").all?(&:empty?)
   end
 
-  test "--model and the driver's run ride on every dispatch, the external one included" do
+  test "--model, the driver's run and the identity it drives as ride on every dispatch beside the requester (plans#139), the external one included" do
     Given
     executor = FakePlanExecutor.new
     orchestrator, _events = build(org_store, executor, reach: true, model: "opus", driver_run: "https://github.com/d3mlabs/plans/actions/runs/7")
@@ -1227,7 +1229,8 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     Then
     executor.dispatches.size == 2
     executor.dispatches.all? { |dispatch| dispatch.model == "opus" && dispatch.driver_run == "https://github.com/d3mlabs/plans/actions/runs/7" }
-    executor.dispatches.all? { |dispatch| dispatch.requester == "operator" && dispatch.runner == "local" }
+    executor.dispatches.all? { |dispatch| dispatch.requester == "operator" && dispatch.driver == DRIVER && dispatch.runner == "local" }
+    executor.dispatches.all? { |dispatch| dispatch.inputs.fetch("driver") == "d3mlabs-buildhost" }
   end
 
   test "the stream is NDJSON: every event one line, each carrying the schema and its kind" do
@@ -1340,7 +1343,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     events = []
     orchestrator = Dev::Plan::Orchestrator.new(
       graph_reader: Dev::Plan::GraphReader.new(store: store), executor: executor, listener: ->(event) { events << event },
-      requester: "operator", runner: "local", watch_tick: TICK, refresh: ->(reach) { refreshed << [reach, events.size] },
+      requester: "operator", driver: DRIVER, runner: "local", watch_tick: TICK, refresh: ->(reach) { refreshed << [reach, events.size] },
     )
     bare, bare_events = build(linear_store, FakePlanExecutor.new)
 

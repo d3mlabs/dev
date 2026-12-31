@@ -75,8 +75,8 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
 
   def dispatch(node: "demo#7", plan: "demo#1", bases: [], model: nil, title: nil, rework: false)
     Dev::Plan::Dispatch.new(
-      plan: ref(plan), node: ref(node), bases: bases, requester: "operator", id: Dev::Plan::Dispatch.mint_id,
-      model: model, runner: "local", title: title, rework: rework,
+      plan: ref(plan), node: ref(node), bases: bases, requester: "operator", driver: Dev::Plan::DriverIdentity.new(login: "operator"),
+      id: Dev::Plan::Dispatch.mint_id, model: model, runner: "local", title: title, rework: rework,
     )
   end
 
@@ -220,6 +220,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     child.env == {
       "__shadowenv_data" => nil,
       "DEV_PLAN_BASES" => "ai/5-base",
+      "DEV_PLAN_DISPATCH_DRIVER" => "operator",
       "DEV_PLAN_DISPATCH_ID" => dispatched.id,
       "DEV_PLAN_DRIVER_RUN" => "",
       "DEV_PLAN_LOCK_FD" => child.lock_fd.to_s,

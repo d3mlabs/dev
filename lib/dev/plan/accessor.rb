@@ -26,6 +26,7 @@ require_relative "build_stamp"
 require_relative "checkouts"
 require_relative "child_dev"
 require_relative "drift"
+require_relative "driver_identity"
 require_relative "driver_job"
 require_relative "driver_process"
 require_relative "driver_watcher"
@@ -406,6 +407,8 @@ module Dev
           executor_factory || ->(local, jobs, err, ui, record) { local && record ? in_process_executor(jobs, ui, record) : actions_executor(err) },
           ExecutorFactory,
         )
+        # The token's login, once read: a driver reads it once at start (plans#139) and caches it nowhere but here.
+        @viewer_login = T.let(nil, T.nilable(String))
       end
 
       # The hook point every `dev plan` verb runs first: refresh the skill
@@ -1082,10 +1085,13 @@ module Dev
       # (dev#1244), the worktree removed; a pass that leaves neither
       # fails, and a failed pass keeps the worktree and names it in its
       # mark. Inside the plan workflow's job the dispatch inputs are read
-      # from the environment the stub set (`DEV_PLAN_*`); `local` runs the
-      # same pass for the operator, who is then the requester, with the
-      # bases read off the blockers' open PRs and the node as typed on the
-      # start comment's driver line. `rework` is the pass on the node's
+      # from the environment the stub set (`DEV_PLAN_*`) — the identity the
+      # driver drove as among them, recorded in the mark beside the
+      # requester (plans#139); `local` runs the same pass for the operator,
+      # who is then the requester and drives as this machine's identity
+      # (`plan.driver`, else the token's login), with the bases read off
+      # the blockers' open PRs and the node as typed on the start
+      # comment's driver line. `rework` is the pass on the node's
       # existing branch instead (dev#1333): the worktree on the PR's head,
       # rebased onto the PR's base — the agent resolving what the rebase
       # stops on — then the fix loop, then a push to the same branch, on
@@ -1102,6 +1108,7 @@ module Dev
       # @return [void]
       # @raise [UsageError] a malformed ref
       # @raise [NodeJob::IncompleteDispatchError] outside a job without `local`
+      # @raise [DriverIdentity::NotAssignableError] under `local`, no identity this machine can drive as
       # @raise [NodePass::ManualNodeError, NodePass::NotReadyError, NodePass::NotANodeError] a preflight refusal
       # @raise [NodePass::NoPullRequestError, NodePass::BranchTakenError, NodeCheckout::BranchGoneError] a rework's preflight refusal
       sig do
@@ -1113,12 +1120,18 @@ module Dev
       def build_node(plan, node, model: nil, local: false, rework: false, environment: ENV.to_h)
         plan_ref = parse_ref(plan)
         node_ref = parse_ref(node)
-        job = if local
-          NodeJob.local(plan: plan_ref, node: node_ref, requester: @issues.viewer_login, driver_ref: node, model: model, rework: rework)
-        else
-          NodeJob.from_environment(plan: plan_ref, node: node_ref, model: model, rework: rework, env: environment)
+        @ui.frame("#{rework ? "Reworking" : "Building"} #{node_ref} of #{plan_ref}") do
+          job = if local
+            # The identity before the requester: a token with no login fails naming the setting, not on the bare read.
+            identity = driver_identity(@ui)
+            NodeJob.local(
+              plan: plan_ref, node: node_ref, requester: viewer_login(@ui), driver: identity, driver_ref: node, model: model, rework: rework,
+            )
+          else
+            NodeJob.from_environment(plan: plan_ref, node: node_ref, model: model, rework: rework, env: environment)
+          end
+          node_pass.call(job)
         end
-        @ui.frame("#{rework ? "Reworking" : "Building"} #{job.node} of #{job.plan}") { node_pass.call(job) }
       end
 
       # `dev plan build <ref> [--reach] [--dry] [--local [--jobs N]]
@@ -1145,7 +1158,12 @@ module Dev
       # (dev#1178); a driver
       # of the ref already running on GitHub is a refusal naming its run.
       # In a job, the requester is the dispatch's and the run is this
-      # one's. `json` is the plumbing form: the NDJSON stream alone on
+      # one's. The driver drives as one identity (plans#139,
+      # DriverIdentity): this machine's `plan.driver`, else the token's
+      # login — read once, the same read that names a laptop's requester
+      # — and every dispatch carries it beside the requester; a job whose
+      # App token has no login and no setting is refused before anything
+      # is lifted. `json` is the plumbing form: the NDJSON stream alone on
       # `out`, the verb's own lines on `err`.
       #
       # Under `watch` — on a laptop, not in a job, not `dry` — the driver
@@ -1187,6 +1205,7 @@ module Dev
       # @raise [Dev::Settings::MissingSettingError] no pool configured to dispatch to
       # @raise [Dev::Settings::InvalidSettingError] a `plan.watch_tick` that is not a positive count of seconds
       # @raise [DriverJob::IncompleteDispatchError] a job the stub set up without a requester
+      # @raise [DriverIdentity::NotAssignableError] no identity to drive as: `plan.driver` unset under an App or bot token
       # @raise [ChecksFailedError] the validity rules found a failure
       # @raise [DriverRunningError] a driver of the ref is running on GitHub
       # @raise [HoldError] the hold did not lift
@@ -1220,10 +1239,13 @@ module Dev
           graph = check_before_build(issue, listener, ui)
           executor = @executor_factory.call(false, nil, err, ui, nil)
           refuse_running_driver(graph, executor, ui) if !dry && !driver.hosted?
+          # Who drives is settled before anything is lifted — a refusal leaves the marks as they were — and before
+          # who asked: a token with no login fails the identity with the setting to fix, not the requester's bare read.
+          identity = driver_identity(ui)
+          requester = driver.requester || viewer_login(ui)
           lift_marks(issue, ui, dry:)
           orchestrator = Orchestrator.new(
-            graph_reader: @graph_reader, executor: executor, listener: listener,
-            requester: driver.requester || ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
+            graph_reader: @graph_reader, executor: executor, listener: listener, requester: requester, driver: identity,
             runner: runner, watch_tick: watch_tick, reach: reach, model: model, dry: dry,
             driver_run: driver.run_url, meter: @meter, sleeper: @sleeper, tick_lock: tick_lock(ui),
           )
@@ -1301,6 +1323,7 @@ module Dev
       #   `plan.watch_tick` that is not a positive count of seconds
       # @raise [ProjectPolicy::MalformedPolicyError] a local driver over a dev.yml whose `plan:` block it cannot read
       # @raise [DriverJob::IncompleteDispatchError] a job the stub set up without a requester
+      # @raise [DriverIdentity::NotAssignableError] no identity to drive as: `plan.driver` unset under an App or bot token
       # @raise [ChecksFailedError] the validity rules found a failure, and the driver is not paused
       # @raise [HoldError] the hold did not lift
       # @raise [Orchestrator::BlockedLeafError] a bare build of a leaf whose blocker has no PR
@@ -1324,8 +1347,11 @@ module Dev
         watch_tick = @settings.plan_watch_tick
         cap = jobs_cap(jobs)
         runner = dispatched ? @settings.plan_runner : LOCAL_RUNNER
-        # The driver's identity is one of its record's facts (dev#1338): the rework rule names whose commits are its own.
-        requester = driver.requester || @ui.spin("Reading who you are on GitHub") { @issues.viewer_login }
+        # Who drives is settled before the record is written and before who asked: a token with no login fails the
+        # identity with the setting to fix, not the requester's bare read (plans#139).
+        identity = driver_identity(@ui)
+        # The requester is one of the record's facts (dev#1338): the rework rule names whose commits are its own.
+        requester = driver.requester || viewer_login(@ui)
         rework_rule = dispatched ? nil : ReworkRule.new(cap: ProjectPolicy.load(@project_root).rework_cap, identity: requester)
         sweep_records
         facts = BuildRecord::Driver.new(
@@ -1352,7 +1378,7 @@ module Dev
           # The opener lifts nothing: a held plan opens held, for the operator to resume by key or by verb.
           lift_marks(issue, @ui, dry:) unless paused
           orchestrator = Orchestrator.new(
-            graph_reader: @graph_reader, executor: executor, listener: listener, requester: requester,
+            graph_reader: @graph_reader, executor: executor, listener: listener, requester: requester, driver: identity,
             runner: runner, watch_tick: watch_tick, reach: reach, model: model,
             dry: dry, driver_run: driver.run_url, paused: -> { written.paused? }, attended: attended, meter: @meter,
             refresh: pass_refresh(dry), sleeper: @sleeper, wake: -> { written.woken_at },
@@ -1758,6 +1784,31 @@ module Dev
         raise DriverRunningError,
           "a driver of #{root} is #{run.status.serialize.tr("_", " ")} on GitHub — #{run.url}; " \
             "it dispatches the plan's nodes as they become ready. Watch it there."
+      end
+
+      # The token's login, read from GitHub once per process under a spinner
+      # — the one read that names a laptop driver's requester and, under
+      # no `plan.driver`, the identity it drives as.
+      #
+      # @param ui [Dev::Ui]
+      # @return [String]
+      # @raise [Issues::Error] the token has no user login (an App installation's)
+      sig { params(ui: Dev::Ui).returns(String) }
+      def viewer_login(ui)
+        @viewer_login ||= ui.spin("Reading who you are on GitHub") { @issues.viewer_login }
+      end
+
+      # The identity this driver drives as (plans#139): `plan.driver` from
+      # the settings layers, else the token's login — asked for only when
+      # the setting is silent, so a hosted driver with the system file
+      # installed asks GitHub nothing.
+      #
+      # @param ui [Dev::Ui]
+      # @return [DriverIdentity]
+      # @raise [DriverIdentity::NotAssignableError] unset under a token with no user login, or a bot's
+      sig { params(ui: Dev::Ui).returns(DriverIdentity) }
+      def driver_identity(ui)
+        DriverIdentity.resolve(declared: @settings.plan_driver) { viewer_login(ui) }
       end
 
       # Lift the hold and clear `failed` on the ref the operator gave — and
