@@ -479,12 +479,25 @@ the field, and the repair round carries the refusal back. A plan's
 section is linked by its URL and anchor
 (`https://github.com/<owner>/<repo>/issues/<n>#key-decisions`); a bare
 `#anchor` in a proposed field, which on the node's own page points at
-nothing, is made the plan's when the draft is rendered. A title past
-GitHub's 256 characters is cut, not refused — at its last clause (`—`,
-`:`, `;`) when that leaves more than half, else at its last word — and
-the full title opens the node's goal; the stage says so. A repair round
-is the agent's pass over again, so nothing dev can fix itself spends
-one. A kept node's
+nothing, is made the plan's when the draft is rendered.
+
+What the reading finds wrong has one of three owners, and the split
+treats each differently. What dev can put right with nothing lost is
+*adjusted* and said: a title past GitHub's 256 characters is cut at its
+last clause (`—`, `:`, `;`) when that leaves more than half, else at its
+last word, and the full title opens the node's goal; a slug that is not
+one is made from it; a slug two nodes share carries the later node's
+index; a `near` that names nothing — the node itself, a number out of
+range — is dropped; a `model` that is not an id is dropped. What only
+the agent can supply is a *repair*: a field left empty, prose naming a
+sibling by its index, a dependency on nothing or on the node itself, an
+entry of the wrong shape. The reading names every repair at once and
+the split asks the agent again *in the same session*, with the repairs
+and the proposal to fix in place — a minute, not the pass over. What
+the plan's author must change is an `amends` entry, above. An answer
+with no proposal in it at all is asked again from scratch, told what
+was wrong. Two rounds in all; a second answer that still cannot be
+staged is the refusal. A kept node's
 body is the author's and neither rule rewrites it.
 
 The model of the proposal pass is `--model`, else the checkout's

@@ -2229,12 +2229,16 @@ module Dev
         SplitStage.new(state: Body::STAGED_STATE, mappings: stage.mappings, entries: entries)
       end
 
-      # The agent's pass, with one repair round for an output the parser
-      # refuses: the refusal goes back as the thing to fix.
+      # The agent's pass, with one more round when the first answer is not
+      # a proposal dev can stage. What the reading finds has an owner
+      # (`SplitProposal`): a repair — a field only the agent can supply —
+      # goes back into the same session with every repair named and the
+      # proposal to fix in place; no proposal at all is asked again from
+      # scratch, told what was wrong. What dev adjusted is said and kept.
       #
       # @param slugs [Hash{IssueRef => String}] each existing node's slug
       # @return [SplitProposal]
-      # @raise [ProposalRefusedError] after the repair round
+      # @raise [ProposalRefusedError] after the second round
       sig do
         params(
           plan: Plan, champion: T.nilable(String), slugs: T::Hash[IssueRef, String], model: T.nilable(String), err: T.any(IO, StringIO),
@@ -2243,28 +2247,43 @@ module Dev
       def propose_split(plan, champion, slugs, model:, err:)
         root = plan.root
         repos = root.body.target_repos.empty? ? [root.ref.owner_repo] : root.body.target_repos
-        repair = T.let(nil, T.nilable(String))
+        prompt = SplitPrompt.new(plan: plan, repos: repos, champion: champion, slugs: slugs).render
+        label = "Proposing the decomposition with the agent"
+        resume = T.let(nil, T.nilable(String))
+        refusal = T.let(nil, T.nilable(String))
         2.times do
-          prompt = SplitPrompt.new(plan: plan, repos: repos, champion: champion, slugs: slugs, repair: repair).render
-          output = @ui.spin("Proposing the decomposition#{" again" if repair} with the agent") { run_split_agent(prompt, model:, err:) }
-          proposal = SplitProposal.parse(output, default_repo: root.ref.owner_repo, default_org: @settings.default_org)
-          proposal.notes.each { |note| @ui.note(note) }
-          return proposal
-        rescue SplitProposal::MalformedError => e
-          @ui.note("the proposal was refused: #{e.message}")
-          repair = e.message
+          run = @ui.spin(label) { run_split_agent(prompt, model:, err:, resume:) }
+          begin
+            proposal = SplitProposal.parse(run.text, default_repo: root.ref.owner_repo, default_org: @settings.default_org)
+            proposal.findings.each { |finding| @ui.note(finding.to_s) }
+            return proposal
+          rescue SplitProposal::RepairError => e
+            @ui.note("the proposal needs #{e.findings.size} repair#{"s" unless e.findings.size == 1} — asking the agent, same session:")
+            e.findings.each { |finding| @ui.note("  - #{finding}") }
+            prompt = SplitRepairPrompt.new(output: run.text, findings: e.findings).render
+            label = "Repairing the proposal with the agent"
+            resume = run.session_id
+            refusal = e.message
+          rescue SplitProposal::MalformedError => e
+            @ui.note("the proposal was refused: #{e.message}")
+            prompt = SplitPrompt.new(plan: plan, repos: repos, champion: champion, slugs: slugs, repair: e.message).render
+            label = "Proposing the decomposition again with the agent"
+            resume = nil
+            refusal = e.message
+          end
         end
-        raise ProposalRefusedError, "the agent proposed nothing `dev plan split` can read, twice: #{repair}"
+        raise ProposalRefusedError, "the agent proposed nothing `dev plan split` can read, twice: #{refusal}"
       end
 
-      # @return [String] the agent's final text
+      # @param resume [String, nil] the session to continue, for a repair
+      # @return [Dev::Agent::RunResult] the completed run
       # @raise [ProposalRefusedError] when the pass did not complete
-      sig { params(prompt: String, model: T.nilable(String), err: T.any(IO, StringIO)).returns(String) }
-      def run_split_agent(prompt, model:, err:)
-        run = split_agent.run_prompt(prompt, cwd: @project_root.to_s, model: model, force: true, verb: SPLIT_VERB, out: err, err: err)
+      sig { params(prompt: String, model: T.nilable(String), err: T.any(IO, StringIO), resume: T.nilable(String)).returns(Dev::Agent::RunResult) }
+      def run_split_agent(prompt, model:, err:, resume: nil)
+        run = split_agent.run_prompt(prompt, cwd: @project_root.to_s, model: model, force: true, verb: SPLIT_VERB, out: err, err: err, resume: resume)
         raise ProposalRefusedError, "the agent's pass stopped before it answered" unless run.completed?
 
-        run.text
+        run
       end
 
       # @return [Dev::Agent::Accessor]

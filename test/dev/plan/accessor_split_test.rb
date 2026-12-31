@@ -169,9 +169,9 @@ class SplitScriptedAgent < Dev::Agent::Accessor
   end
 
   def run_prompt(prompt, cwd:, model: nil, force: false, json: false, resume: nil, caller_model: nil, verb: RUN_VERB, out: $stdout, err: $stderr)
-    @calls << { prompt: prompt, cwd: cwd, model: model, force: force, verb: verb, out: out }
+    @calls << { prompt: prompt, cwd: cwd, model: model, force: force, verb: verb, out: out, resume: resume }
     text = @texts.size > 1 ? @texts.shift : @texts.fetch(0)
-    Dev::Agent::RunResult.new(session_id: "s", stop_reason: @stop, text: text, model: "acme-large-v2", resumes: [], usage: nil)
+    Dev::Agent::RunResult.new(session_id: "s-#{@calls.size}", stop_reason: @stop, text: text, model: "acme-large-v2", resumes: [], usage: nil)
   end
 end unless defined?(SplitScriptedAgent)
 
@@ -984,7 +984,7 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "an output the parser refuses gets one repair round, then the typed refusal" do
+  test "no proposal at all is asked again from scratch, once; a second nothing is the typed refusal" do
     Given
     dir = Dir.mktmpdir("split-acc-")
     ui = RecordingUi.new
@@ -998,8 +998,53 @@ class Dev::Plan::AccessorSplitTest < Minitest::Test
     e = raises Dev::Plan::Accessor::ProposalRefusedError
     e.message.include?("twice: the proposal lists no nodes")
     agent.calls.size == 2
+    agent.calls.fetch(1)[:resume].nil?
     agent.calls.fetch(1)[:prompt].include?("PREVIOUS PROPOSAL REFUSED — fix this and answer again:\nthe output carries no JSON object")
     notes(ui).include?("the proposal was refused: the output carries no JSON object")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a proposal needing repairs is repaired in the same session: the findings and the proposal go back, the repaired answer is read" do
+    Given "a first answer whose second node lacks its In and names a sibling by index in its Out; a second answer that fixes both"
+    dir = Dir.mktmpdir("split-acc-")
+    ui = RecordingUi.new
+    broken = two_node_proposal(second: { "in" => "", "out" => "Beside node 0." })
+    agent = SplitScriptedAgent.new("Here:\n#{broken}\nDone.", two_node_proposal)
+    accessor, issues, _plans_dir = build_env(dir, agent, ui: ui)
+
+    When
+    accessor.split("1", err: StringIO.new)
+
+    Then "the second call resumed the first's session with a repair prompt carrying the findings and the JSON, not the plan"
+    agent.calls.size == 2
+    agent.calls.fetch(1)[:resume] == "s-1"
+    repair = agent.calls.fetch(1)[:prompt]
+    repair.start_with?("REPAIR — your proposal was read")
+    repair.include?("- node 1 (\"Dependent\") lacks a non-empty \"in\"")
+    repair.include?("- node 1 (\"Dependent\")'s \"out\" names a sibling by its index (\"node 0\")")
+    repair.include?(broken)
+    !repair.include?("PLAN d3mlabs/demo#1")
+    notes(ui).include?("the proposal needs 2 repairs — asking the agent, same session:")
+    subtasks_of(issues).include?("- dependent: Dependent — repo d3mlabs/demo — manual — consumes base")
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a repair that comes back still needing one is the typed refusal" do
+    Given
+    dir = Dir.mktmpdir("split-acc-")
+    broken = two_node_proposal(second: { "in" => "" })
+    accessor, _issues, _plans_dir = build_env(dir, SplitScriptedAgent.new(broken, broken))
+
+    When
+    accessor.split("1", err: StringIO.new)
+
+    Then
+    e = raises Dev::Plan::Accessor::ProposalRefusedError
+    e.message.include?("twice: node 1 (\"Dependent\") lacks a non-empty \"in\"")
 
     Cleanup
     FileUtils.rm_rf(dir)
