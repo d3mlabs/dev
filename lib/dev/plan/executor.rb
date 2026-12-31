@@ -19,8 +19,10 @@ module Dev
     # no run here (dev#1178) — and `stop` is what a stopped driver ends
     # its runs with (dev#1161). The lock is the port's rule,
     # not each adapter's caller's: a node whose run is in flight — under
-    # this driver or another — is never started twice; `dispatch` answers
-    # the run in flight and starts nothing.
+    # this driver or another — is never started twice; `dispatch` lists
+    # the node's runs under its dispatch name first, a read of the
+    # adapter's listing at that moment (plans#139, *a dispatch is found
+    # by name*), answers the one in flight and starts nothing.
     #
     # InProcessExecutor is the first adapter: a subprocess per node on
     # this machine. The dispatched one (dev#1106) runs the same contract
@@ -39,11 +41,13 @@ module Dev
       # The most seconds a wait sleeps before it asks `woken` again.
       WAKE_SLICE = 1
 
-      # Start the dispatch's run: a leaf's pass.
+      # Start the dispatch's run: a leaf's pass — unless the node's
+      # listing, read now, holds one in flight under its name, which is
+      # then the node's run and nothing starts.
       #
       # @param dispatch [Dispatch] what to run, with the id the driver minted
       # @return [Run] the run as accepted: queued or in progress; the run
-      #   already in flight when the lock refused a second one
+      #   already in flight when the listing or the lock refused a second one
       sig { abstract.params(dispatch: Dispatch).returns(Run) }
       def dispatch(dispatch); end
 

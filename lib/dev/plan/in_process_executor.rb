@@ -14,9 +14,9 @@ require_relative "child_dev"
 require_relative "dispatch"
 require_relative "dispatch_workflow"
 require_relative "executor"
+require_relative "issue_locks"
 require_relative "issue_ref"
 require_relative "node_checkout"
-require_relative "node_locks"
 require_relative "run"
 
 module Dev
@@ -31,10 +31,15 @@ module Dev
     # the dispatching executor, unless a `jobs` cap queues the rest
     # (dev#1153) — each node's pass in a worktree of its own, so two
     # nodes of one repo run side by side (dev#1143); `status`
-    # is that subprocess; the lock is a flock per node under the state
-    # dir, so two drivers on one machine converge on a node instead of
-    # running it twice: the second finds the lock held and reads the node
-    # as running. A completed run keeps its outcome for this process's
+    # is that subprocess. Two drivers on one machine converge on a node
+    # instead of running it twice (plans#139, *a dispatch is found by
+    # name*): `dispatch` reads the machine's run records for the node
+    # first — a pass of it in flight under another live driver's record
+    # is the node's run, answered as that driver recorded it, and
+    # nothing is started — and the lock, a flock per node under the
+    # state dir, is the backstop for the window between a dispatch and
+    # its record: the second finds the lock held and reads the node as
+    # running. A completed run keeps its outcome for this process's
     # life (a failed node is not retried by this driver; a restarted one
     # re-derives) and, for a node's pass that failed, the worktree it
     # kept — read back from the checkout, for the tally to name.
@@ -233,18 +238,18 @@ module Dev
       # @param jobs [Integer, nil] the cap on how many passes run at once; nil, the
       #   default, starts every queued one (dev#1153)
       # @param dev [Array<String>] the dev command a child runs as; this dev's own by default
-      # @param locks [NodeLocks] the per-node locks; this machine's, under the state home, by default
+      # @param locks [IssueLocks] the per-node locks; this machine's, under the state home, by default
       # @param poll_interval [Float] seconds between looks at the logs and at another driver's lock
       # @param children [ChildProcesses] how the passes' children are started, interrupted and reaped
       # @param sleeper [Proc] what waits the poll interval out; `Kernel.sleep` by default
       # @param clock [Proc] what tells the time a deadline is measured on; the monotonic clock by default
       sig do
         params(
-          checkouts: Checkouts, ui: Dev::Ui, record: BuildRecord, jobs: T.nilable(Integer), dev: T::Array[String], locks: NodeLocks,
+          checkouts: Checkouts, ui: Dev::Ui, record: BuildRecord, jobs: T.nilable(Integer), dev: T::Array[String], locks: IssueLocks,
           poll_interval: Float, children: ChildProcesses, sleeper: Sleeper, clock: Clock,
         ).void
       end
-      def initialize(checkouts:, ui:, record:, jobs: nil, dev: OWN_DEV, locks: NodeLocks.new(dir: NodeLocks.default_dir(env: ENV.to_h)),
+      def initialize(checkouts:, ui:, record:, jobs: nil, dev: OWN_DEV, locks: IssueLocks.new(dir: IssueLocks.nodes_dir(env: ENV.to_h)),
         poll_interval: POLL_INTERVAL, children: ChildProcesses.new, sleeper: DEFAULT_SLEEPER, clock: MONOTONIC_CLOCK)
         super()
         @checkouts = checkouts
@@ -268,11 +273,24 @@ module Dev
         @interleaved = T.let(false, T::Boolean)
       end
 
+      # The node's run listed first (plans#139, *a dispatch is found by
+      # name*): this driver's own pass from memory, else the machine's
+      # run records — a pass in flight under another live driver's
+      # record is the node's run, answered as that driver recorded it,
+      # and nothing is started. Then the lock, the backstop for a pass
+      # dispatched and not yet recorded: refused, the node is another
+      # driver's run all the same.
       sig { override.params(dispatch: Dispatch).returns(Run) }
       def dispatch(dispatch)
         ref = dispatch.node
         own = @own[ref]
         return own.run if own&.in_flight?
+
+        listed = recorded_runs([ref])[ref]
+        if listed&.in_flight?
+          @foreign[ref] = @locks.path(ref)
+          return listed
+        end
 
         lock = @locks.acquire(ref)
         if lock.nil?
@@ -293,7 +311,7 @@ module Dev
       # else from a lock another driver holds.
       sig { override.params(refs: T::Array[IssueRef]).returns(T::Hash[IssueRef, Run]) }
       def status(refs)
-        recorded = @records.latest_runs(refs.reject { |ref| @own.key?(ref) }) { |ref, record| say_abandoned(ref, record) }
+        recorded = recorded_runs(refs.reject { |ref| @own.key?(ref) })
         refs.to_h { |ref| [ref, run_of(ref, recorded)] }.compact
       end
 
@@ -408,8 +426,8 @@ module Dev
         # The lock's descriptor goes to the child as itself: the pass
         # holds its node as long as it runs, whatever becomes of this
         # driver (dev#1222). The pass keeps it from its own children
-        # (`NodeLocks.keep_inherited`).
-        env = environment_of(job.dispatch).merge(NodeLocks::FD_ENV => job.lock.fileno.to_s)
+        # (`IssueLocks.keep_inherited`).
+        env = environment_of(job.dispatch).merge(IssueLocks::FD_ENV => job.lock.fileno.to_s)
         File.open(path, File::WRONLY | File::CREAT | File::TRUNC, 0o644) do |log|
           job.pid = @children.spawn(env: env, argv: argv, chdir: cwd_of(job.dispatch), out: log, lock: job.lock)
         end
@@ -671,6 +689,17 @@ module Dev
         checkout = @checkouts.checkout(node.owner_repo) ||
           raise(NoCheckoutError, "#{node.owner_repo} has no checkout on this machine — `dev clone #{node.owner_repo}` first")
         checkout.worktree_path(node.number)
+      end
+
+      # The machine's listing of local runs (dev#1179): each ref's newest
+      # run record across every build dir here, an abandoned one said
+      # once and passed over.
+      #
+      # @param refs [Array<IssueRef>]
+      # @return [Hash{IssueRef => Run}]
+      sig { params(refs: T::Array[IssueRef]).returns(T::Hash[IssueRef, Run]) }
+      def recorded_runs(refs)
+        @records.latest_runs(refs) { |ref, record| say_abandoned(ref, record) }
       end
 
       # @param ref [IssueRef]

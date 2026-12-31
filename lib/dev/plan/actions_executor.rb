@@ -16,12 +16,18 @@ module Dev
     # workflow stub on the node repo's default branch, the run found by
     # the name the stub computed from the inputs; `status` is each node's
     # latest run as GitHub lists it (GithubRuns, the one reading `dev plan
-    # push` makes too). The lock is GitHub's — the stub's concurrency
-    # group and its *already underway* step — so this executor holds
-    # nothing GitHub does not: a restarted driver re-derives off the
-    # listing, and two drivers meeting on a node converge on whichever
-    # run GitHub started first. A repo without the stub, or one this
-    # identity cannot see, cannot run here; its nodes are placeholders.
+    # push` makes too). A dispatch is found by name before one is
+    # started (plans#139): `dispatch` reads the node's runs off the
+    # listing at that moment — a run named for the node and still in
+    # flight is the node's run, whichever relay started it, and nothing
+    # is started — so two relays of one identity converge on GitHub's
+    # fact with GitHub's lifetime; the stub's concurrency group and its
+    # *already underway* step are the backstop for the window between a
+    # dispatch and its listing. This executor holds nothing GitHub does
+    # not: a restarted driver re-derives off the listing, and two
+    # drivers meeting on a node converge on whichever run GitHub started
+    # first. A repo without the stub, or one this identity cannot see,
+    # cannot run here; its nodes are placeholders.
     #
     # `wait` polls the listing of the runs in flight until one moves —
     # queued to in progress, or to its conclusion — or the driver's tick
@@ -93,11 +99,17 @@ module Dev
         @carrying = T.let({}, T::Hash[String, T::Boolean])
       end
 
+      # The listing first: a read of GitHub at this moment, never what an
+      # earlier `status` cached — a run under the node's name another
+      # relay started since is the node's run.
       sig { override.params(dispatch: Dispatch).returns(Run) }
       def dispatch(dispatch)
         ref = dispatch.node
-        known = @known[ref]
-        return known if known&.in_flight?
+        listed = @runs.latest([ref])[ref]
+        if listed&.in_flight?
+          @known[ref] = listed
+          return listed
+        end
 
         @workflow_runs.dispatch(workflow: DispatchWorkflow::FILE_NAME, inputs: dispatch.inputs, repo: ref.owner_repo)
         located = @workflow_runs.locate_by_name(workflow: DispatchWorkflow::FILE_NAME, name: dispatch.run_name, repo: ref.owner_repo)

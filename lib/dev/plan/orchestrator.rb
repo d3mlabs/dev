@@ -92,6 +92,17 @@ module Dev
     # its reason. A hand's request (dev#1334) still dispatches a rework
     # whatever the verdict, and counts the same. A driver without the
     # rule — a job's, a dry one in tests — derives no `rework`.
+    #
+    # And each pass runs under the plan's tick lock (plans#139, *ticks of
+    # one plan are serialized within a relay*): the `tick_lock` the
+    # driver is built with is handed the plan and the pass, and runs the
+    # pass holding the plan — a local driver's is the machine's lock on
+    # the plan's ref, beside the node locks, so a second driver of the
+    # plan on the machine passes after this one, never inside it; a
+    # driver's two passes never overlap in any case. What the lock
+    # closes is the window between a dispatch and its listing, for the
+    # relays that share a machine; across machines the executor's
+    # listing and its lock converge them.
     class Orchestrator
       extend T::Sig
 
@@ -230,6 +241,14 @@ module Dev
         end
       end
 
+      # How a pass holds its plan (plans#139): handed the plan and the
+      # pass, runs the pass under the plan's tick lock and answers what
+      # the pass answered.
+      TickLock = T.type_alias { T.proc.params(plan: IssueRef, pass: T.proc.returns(Pass)).returns(Pass) }
+      # A driver that holds nothing for a pass — one whose relay
+      # serializes its ticks itself, or a test's — passes at once.
+      DEFAULT_TICK_LOCK = T.let(->(_plan, pass) { pass.call }, TickLock)
+
       # @param graph_reader [GraphReader] where the reach is read
       # @param executor [Executor] what runs the nodes
       # @param listener [Proc] told every event
@@ -273,6 +292,9 @@ module Dev
       # @param rework_ledger [ReworkLedger, nil] where a rework pass is
       #   counted on its PR and the cap spent said — a local driver's,
       #   beside the rule; nil counts nothing
+      # @param tick_lock [Proc] how a pass holds its plan (plans#139) — a
+      #   local driver's runs it under the machine's lock on the plan;
+      #   a driver whose relay serializes its ticks itself holds nothing
       sig do
         params(
           graph_reader: GraphReader,
@@ -296,12 +318,13 @@ module Dev
           clear_rework: ClearRework,
           rework_rule: T.nilable(ReworkRule),
           rework_ledger: T.nilable(ReworkLedger),
+          tick_lock: TickLock,
         ).void
       end
       def initialize(graph_reader:, executor:, listener:, requester:, runner:, watch_tick:, reach: false, model: nil, dry: false,
         driver_run: nil, clock: DEFAULT_CLOCK, sleeper: DEFAULT_SLEEPER, paused: DEFAULT_PAUSED, attended: false,
         meter: ReadMeter.new, refresh: DEFAULT_REFRESH, wake: nil, rework_requested: DEFAULT_REWORK_REQUESTED,
-        clear_rework: DEFAULT_CLEAR_REWORK, rework_rule: nil, rework_ledger: nil)
+        clear_rework: DEFAULT_CLEAR_REWORK, rework_rule: nil, rework_ledger: nil, tick_lock: DEFAULT_TICK_LOCK)
         @graph_reader = graph_reader
         @executor = executor
         @listener = listener
@@ -323,6 +346,7 @@ module Dev
         @clear_rework = clear_rework
         @rework_rule = rework_rule
         @rework_ledger = rework_ledger
+        @tick_lock = tick_lock
         # The wake as the pass under way read it at its start: a wake
         # that differs after the pass is what ends the wait. Read once
         # per pass, so several touches during one pass are one more
@@ -368,7 +392,10 @@ module Dev
       # built node startable, as a rework. A node the rule derives
       # `rework` (dev#1338) is startable as a `ready` one is; one whose
       # cap the rule finds spent has the cap said on its PR, once, before
-      # the states are said.
+      # the states are said. The whole of it runs under the plan's tick
+      # lock (plans#139): the read, the derivation and every dispatch, so
+      # another driver of the plan on this relay reads the runs this pass
+      # started.
       #
       # @param plan [IssueRef] the ref the build stands on
       # @return [Pass]
@@ -376,26 +403,7 @@ module Dev
       # @raise [Store::UnreadableError] when the ref itself cannot be read
       sig { params(plan: IssueRef).returns(Pass) }
       def reconcile(plan)
-        @wake_mark = @wake&.call
-        @meter.reset
-        reach = @graph_reader.reach(plan)
-        runs, derivation = derive(reach)
-        derived = derivation.call
-        members = members_of(reach)
-        refuse_blocked_leaf(reach, derived)
-        paused = @paused.call
-        say_paused(reach, paused)
-        unless paused || @dry
-          drop_stale_reworks(reach, derived)
-          say_spent_reworks(reach, derived)
-        end
-        members.each { |ref| emit_state(reach, ref, derived.fetch(ref), runs[ref]) }
-        ready = paused ? [] : scheduled(reach).select { |ref| startable?(reach, ref, derived, runs) }
-        started = ready.to_h { |ref| [ref, start(reach, ref, rework: rework_of?(derived.fetch(ref).state))] }
-        report_started(reach, runs, derived, started.transform_values(&:last).compact)
-        say_budget(reach)
-        @refresh.call(reach)
-        Pass.new(reach: reach, derived: derived, runs: runs, members: members, dispatched: started.values.map(&:first), paused: paused)
+        @tick_lock.call(plan, -> { one_pass(plan) })
       end
 
       # The loop: reconcile, and while something is left to run — a pass
@@ -468,6 +476,38 @@ module Dev
       end
 
       private
+
+      # One pass, the plan held (`reconcile`): read, derive, report, start
+      # what is ready, report what was started as its run now is, say the
+      # cost, hand the reach to the refresh.
+      #
+      # @param plan [IssueRef] the ref the build stands on
+      # @return [Pass]
+      # @raise [BlockedLeafError]
+      # @raise [Store::UnreadableError]
+      sig { params(plan: IssueRef).returns(Pass) }
+      def one_pass(plan)
+        @wake_mark = @wake&.call
+        @meter.reset
+        reach = @graph_reader.reach(plan)
+        runs, derivation = derive(reach)
+        derived = derivation.call
+        members = members_of(reach)
+        refuse_blocked_leaf(reach, derived)
+        paused = @paused.call
+        say_paused(reach, paused)
+        unless paused || @dry
+          drop_stale_reworks(reach, derived)
+          say_spent_reworks(reach, derived)
+        end
+        members.each { |ref| emit_state(reach, ref, derived.fetch(ref), runs[ref]) }
+        ready = paused ? [] : scheduled(reach).select { |ref| startable?(reach, ref, derived, runs) }
+        started = ready.to_h { |ref| [ref, start(reach, ref, rework: rework_of?(derived.fetch(ref).state))] }
+        report_started(reach, runs, derived, started.transform_values(&:last).compact)
+        say_budget(reach)
+        @refresh.call(reach)
+        Pass.new(reach: reach, derived: derived, runs: runs, members: members, dispatched: started.values.map(&:first), paused: paused)
+      end
 
       # The watching loop after the first pass: while something is left
       # to run — the last pass started something, a run is in flight, or

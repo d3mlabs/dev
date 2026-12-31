@@ -8,25 +8,38 @@ require_relative "state_home"
 
 module Dev
   module Plan
-    # The per-node locks local drivers converge on (dev#1153): one file
-    # per node under `$XDG_STATE_HOME/dev/plan-locks`, named
-    # `<owner>--<repo>--<n>.lock`, held by a `flock` for a pass's life.
-    # The file outlives the pass — a `flock` is on the open file, not
-    # the path — so a machine's locks dir fills with one file per node
-    # ever run here; a driver that starts prunes the released ones
+    # The locks local drivers converge on, keyed by issue ref (dev#1153;
+    # plans#139): one file per issue under a directory of the state
+    # home, named `<owner>--<repo>--<n>.lock`, held by a `flock`. Two
+    # directories hold two kinds of lock, one instance each: the node
+    # locks under `plan-locks`, a node's held for its pass's life
+    # (`acquire`, non-blocking — a node another driver holds is read as
+    # running); the tick locks under `plan-ticks`, a plan's held for one
+    # pass of a driver of it (`hold`, blocking — a second driver of the
+    # plan on this machine waits for the pass to end). Two directories,
+    # since a leaf built alone is the plan its pass stands on: one file
+    # would have the pass's tick lock refuse the node's own.
+    #
+    # The file outlives the holder — a `flock` is on the open file, not
+    # the path — so a directory fills with one file per issue ever
+    # locked here; a driver that starts prunes the released ones
     # (dev#1196): a file is removed only under a lock the sweep itself
     # took, so a held one is never touched.
-    class NodeLocks
+    class IssueLocks
       extend T::Sig
 
-      # Where the locks live under the state home (`StateHome`).
-      DIR_NAME = "plan-locks"
+      # Where the node locks live under the state home (`StateHome`).
+      NODES_DIR_NAME = "plan-locks"
+      # Where the tick locks live, beside them.
+      TICKS_DIR_NAME = "plan-ticks"
       SUFFIX = ".lock"
       # What a driver sets on a pass it starts: the number of the lock's
       # descriptor the pass inherits, so the pass holds its node as long
       # as it runs, with or without its driver (dev#1222), and so it can
       # keep the descriptor from its own children (`keep_inherited`).
       FD_ENV = "DEV_PLAN_LOCK_FD"
+      # Told the lock's path once, before a `hold` waits on another process.
+      Waiting = T.type_alias { T.proc.params(path: Pathname).void }
 
       sig { returns(Pathname) }
       attr_reader :dir
@@ -41,10 +54,17 @@ module Dev
         extend T::Sig
 
         # @param env [Hash{String => String, nil}]
-        # @return [Pathname] `$XDG_STATE_HOME/dev/plan-locks`
+        # @return [Pathname] `$XDG_STATE_HOME/dev/plan-locks`, the node locks' dir
         sig { params(env: T::Hash[String, T.nilable(String)]).returns(Pathname) }
-        def default_dir(env:)
-          StateHome.dir(env:) / DIR_NAME
+        def nodes_dir(env:)
+          StateHome.dir(env:) / NODES_DIR_NAME
+        end
+
+        # @param env [Hash{String => String, nil}]
+        # @return [Pathname] `$XDG_STATE_HOME/dev/plan-ticks`, the tick locks' dir
+        sig { params(env: T::Hash[String, T.nilable(String)]).returns(Pathname) }
+        def ticks_dir(env:)
+          StateHome.dir(env:) / TICKS_DIR_NAME
         end
 
         # Keep the node lock a driver handed this process with this
@@ -78,7 +98,7 @@ module Dev
         @dir / "#{ref.owner_repo.gsub("/", "--")}--#{ref.number}#{SUFFIX}"
       end
 
-      # Take the node's lock, non-blocking.
+      # Take the issue's lock, non-blocking.
       #
       # @param ref [IssueRef]
       # @return [File, nil] the held lock; nil when another process holds it
@@ -86,6 +106,31 @@ module Dev
       def acquire(ref)
         FileUtils.mkdir_p(@dir)
         take(path(ref))
+      end
+
+      # Hold the issue's lock for the block — a pass of the plan
+      # (plans#139): taken at once when free; when another process holds
+      # it, `waiting` is told the lock's path once and the take blocks
+      # until that process lets go. Let go as the block ends, however it
+      # ends.
+      #
+      # @param ref [IssueRef]
+      # @param waiting [Proc, nil] told the lock's path once before a wait; nil says nothing
+      # @yieldreturn [Object] what the block answers
+      # @return [Object] the block's answer
+      sig do
+        type_parameters(:R)
+          .params(ref: IssueRef, waiting: T.nilable(Waiting), block: T.proc.returns(T.type_parameter(:R)))
+          .returns(T.type_parameter(:R))
+      end
+      def hold(ref, waiting: nil, &block)
+        FileUtils.mkdir_p(@dir)
+        held = take(path(ref)) || wait_for(path(ref), waiting)
+        begin
+          yield
+        ensure
+          held.close
+        end
       end
 
       # Remove every lock file no process holds. Each is taken first,
@@ -123,6 +168,27 @@ module Dev
 
         file.close
         nil
+      end
+
+      # Block until the lock at the path is this process's. A sweep may
+      # remove the file while the wait lasts — it takes a lock nobody
+      # holds, and a waiter holds nothing — so a lock got on a file the
+      # path no longer names is let go and the path opened afresh: the
+      # lock held is the path's, the one the next holder contends.
+      #
+      # @param path [Pathname] a lock file, created when absent
+      # @param waiting [Proc, nil] told the path once, before the wait
+      # @return [File] the file with its lock held
+      sig { params(path: Pathname, waiting: T.nilable(Waiting)).returns(File) }
+      def wait_for(path, waiting)
+        waiting&.call(path)
+        loop do
+          file = File.open(path, File::RDWR | File::CREAT, 0o644)
+          file.flock(File::LOCK_EX)
+          return file if path.exist? && path.stat.ino == file.stat.ino
+
+          file.close
+        end
       end
     end
   end

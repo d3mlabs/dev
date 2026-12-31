@@ -100,7 +100,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   # `jobs:` is the cap; none by default, as the verb's default is (dev#1153).
   def build_env(jobs: nil, ui: @ui, id: BUILD_ID, dev: DEV, children: @children, poll_interval: POLL)
     Dev::Plan::InProcessExecutor.new(
-      checkouts: checkouts, ui: ui, jobs: jobs, dev: dev, locks: Dev::Plan::NodeLocks.new(dir: Pathname(@dir) / "locks"), poll_interval: poll_interval,
+      checkouts: checkouts, ui: ui, jobs: jobs, dev: dev, locks: Dev::Plan::IssueLocks.new(dir: Pathname(@dir) / "locks"), poll_interval: poll_interval,
       record: build_record(id: id), children: children, sleeper: @clock.sleeper, clock: @clock.clock,
     )
   end
@@ -129,7 +129,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     SH
     dev.chmod(0o755)
     executor = Dev::Plan::InProcessExecutor.new(
-      checkouts: checkouts, ui: ui, jobs: jobs, dev: [dev.to_s], locks: Dev::Plan::NodeLocks.new(dir: Pathname(@dir) / "locks"), poll_interval: 0.05,
+      checkouts: checkouts, ui: ui, jobs: jobs, dev: [dev.to_s], locks: Dev::Plan::IssueLocks.new(dir: Pathname(@dir) / "locks"), poll_interval: 0.05,
       record: build_record(id: id),
     )
     [executor, fake]
@@ -883,6 +883,33 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     foreign&.close
   end
 
+  test "dispatch lists the machine's run records first (plans#139): a live driver's pass of the node in flight is the node's run, no child starts, and the wait polls that driver's lock" do
+    Given "another live driver's record with its pass of demo#9 in progress, its lock held as that pass would hold it, let go during the first poll"
+    executor = build_env
+    other = other_driver_record(id: "20261223T090000Z-cd34", pid: Process.pid)
+    other.write_run(run_record(ref("demo#9"), dispatch_id: "20261223T090100Z-1111", outcome: nil, at: Time.utc(2026, 12, 23, 9, 1), dir: other.dir))
+    locks = Pathname(@dir) / "locks"
+    FileUtils.mkdir_p(locks)
+    foreign = File.open(locks / "d3mlabs--demo--9.lock", File::RDWR | File::CREAT, 0o644)
+    foreign.flock(File::LOCK_EX)
+    @clock.meanwhile { foreign.flock(File::LOCK_UN) }
+
+    When
+    run = executor.dispatch(dispatch(node: "demo#9"))
+    in_flight_while_held = executor.in_flight?
+    executor.wait(timeout: TICK)
+
+    Then "the other driver's run answers by its record, not the lock's stand-in; nothing was spawned"
+    run == Run.new(status: Run::Status::InProgress, outcome: nil, url: "local:20261223T090100Z-1111", log: other.dir / "9.log")
+    @children.spawned.empty?
+    in_flight_while_held
+    @clock.slept == [POLL]
+    !executor.in_flight?
+
+    Cleanup
+    foreign&.close
+  end
+
   test "status reads a lock held by another driver for a node this executor never dispatched" do
     Given
     executor = build_env
@@ -913,7 +940,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     Process.wait(driver)
     dead_record = Dev::Plan::BuildRecord.open(builds / BUILD_ID)
     pass_pid = dead_record.runs.fetch(0).pid
-    locks = Dev::Plan::NodeLocks.new(dir: Pathname(@dir) / "locks")
+    locks = Dev::Plan::IssueLocks.new(dir: Pathname(@dir) / "locks")
     second, _fake = real_env(id: "20261223T100100Z-cd34")
 
     When "the second driver reads the node while the pass runs on; then the pass is let end"
@@ -930,7 +957,7 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     !dead_record.alive?
     lock_while_orphaned.nil?
     (dead_record.dir / "7.log").read == "pass of d3mlabs/demo#7 begins\npass of d3mlabs/demo#7 ends\n"
-    recorded(fake, "env", dead_record_dispatch(dead_record)).lines.one? { |line| line.match?(/\A#{Dev::Plan::NodeLocks::FD_ENV}=\d+\n\z/) }
+    recorded(fake, "env", dead_record_dispatch(dead_record)).lines.one? { |line| line.match?(/\A#{Dev::Plan::IssueLocks::FD_ENV}=\d+\n\z/) }
     dispatched_again.url == Dev::Plan::InProcessExecutor::FOREIGN_RUN_URL
     while_orphaned.status == Run::Status::InProgress
     @ui.rows == [
@@ -991,8 +1018,8 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
 
   test "the locks live under $XDG_STATE_HOME when set, else ~/.local/state" do
     Expect
-    Dev::Plan::NodeLocks.default_dir(env: { "XDG_STATE_HOME" => "/var/tmp/state" }) == Pathname("/var/tmp/state/dev/plan-locks")
-    Dev::Plan::NodeLocks.default_dir(env: { "XDG_STATE_HOME" => "" }) == Pathname(Dir.home) / ".local/state/dev/plan-locks"
-    Dev::Plan::NodeLocks.default_dir(env: {}) == Pathname(Dir.home) / ".local/state/dev/plan-locks"
+    Dev::Plan::IssueLocks.nodes_dir(env: { "XDG_STATE_HOME" => "/var/tmp/state" }) == Pathname("/var/tmp/state/dev/plan-locks")
+    Dev::Plan::IssueLocks.nodes_dir(env: { "XDG_STATE_HOME" => "" }) == Pathname(Dir.home) / ".local/state/dev/plan-locks"
+    Dev::Plan::IssueLocks.nodes_dir(env: {}) == Pathname(Dir.home) / ".local/state/dev/plan-locks"
   end
 end

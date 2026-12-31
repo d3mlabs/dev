@@ -20,11 +20,19 @@
 #
 # `workflow_dispatch` returns no run id, so the run is named from the
 # inputs and the driver finds it by that name: `plan build-node <plan>
-# <node> <id>`. The concurrency group serialises two dispatches of one
-# node (`plan-node-<node>`) and cancels neither: the later run's first
-# step finds the earlier one, or its PR, and exits. A surface that runs
-# a driver in its own job declares `plan-<plan>` on that job so two
-# drivers of one plan queue (ai-flow#255).
+# <node> <id>` — and lists the node's runs under that name before it
+# dispatches, so one in flight is the node's run and nothing starts
+# (plans#139). Two concurrency groups stand behind that read, keyed on
+# the two things a driver works on. `plan-node-<node>`, this file's,
+# serialises two dispatches of one node and cancels neither: the later
+# run's first step finds the earlier one, or its PR, and exits — the
+# backstop for the window between a dispatch and its listing.
+# `plan-tick-<plan>` is the group a job that runs a driver's pass of the
+# plan declares — one job per tick, in the relay's own workflow (the
+# `/build` relay's today) — so two ticks of one plan queue and never
+# dispatch inside one another's window. It is not this job's group: a
+# node's pass is not a tick, and the group on it would run a plan's
+# leaves one at a time.
 #
 # The secrets are ai-flow's adoption secrets, present in every adopter; the
 # body mints the App token from them in-job. dev never holds the key.

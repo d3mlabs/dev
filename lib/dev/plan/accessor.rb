@@ -37,7 +37,7 @@ require_relative "in_process_executor"
 require_relative "jobs_cap"
 require_relative "node_checkout"
 require_relative "node_job"
-require_relative "node_locks"
+require_relative "issue_locks"
 require_relative "node_pass"
 require_relative "node_draft"
 require_relative "node_facts"
@@ -297,9 +297,13 @@ module Dev
       # @param build_records [Dev::Plan::BuildRecords, nil] this machine's local
       #   drivers' records, under the state home by default — resolved on first
       #   use, through the host-probe guard, since the state home is this machine's
-      # @param node_locks [Dev::Plan::NodeLocks, nil] the per-node locks local
+      # @param node_locks [Dev::Plan::IssueLocks, nil] the per-node locks local
       #   drivers converge on, under the state home by default — resolved on
       #   first use, through the guard, as the records are
+      # @param tick_locks [Dev::Plan::IssueLocks, nil] the per-plan locks a
+      #   local driver holds for each pass (plans#139), under the state home
+      #   beside the node locks by default — resolved on first use, through
+      #   the guard, as the node locks are
       # @param checkouts [Dev::Plan::Checkouts, nil] where this machine's checkouts
       #   of other repos are — under `$DEV_CD_ROOT` by default, resolved on first
       #   use through the host-probe guard, since the search root is this machine's
@@ -334,7 +338,8 @@ module Dev
           runs: T.untyped,
           workflow_runs: T.nilable(Dev::Lifecycle::WorkflowRuns),
           build_records: T.nilable(BuildRecords),
-          node_locks: T.nilable(NodeLocks),
+          node_locks: T.nilable(IssueLocks),
+          tick_locks: T.nilable(IssueLocks),
           checkouts: T.nilable(Checkouts),
           screen_factory: T.nilable(ScreenFactory),
           dev: T::Array[String],
@@ -347,12 +352,13 @@ module Dev
       def initialize(project_root:, ui:, command_line: CommandLine.new, workspace: nil, issues: nil,
                      settings: nil, merge_base: nil, host_service: nil, store: nil, pull_requests: nil, agent: nil,
                      node_pass: nil, executor_factory: nil, runs: nil, workflow_runs: nil, build_records: nil, node_locks: nil,
-                     checkouts: nil, screen_factory: nil, dev: ChildDev::OWN_DEV, clock: Orchestrator::DEFAULT_CLOCK,
+                     tick_locks: nil, checkouts: nil, screen_factory: nil, dev: ChildDev::OWN_DEV, clock: Orchestrator::DEFAULT_CLOCK,
                      poll_interval: POLL_INTERVAL, sleeper: DEFAULT_SLEEPER, drivers: DriverProcess)
         @project_root = project_root
         @ui = ui
         @build_records = build_records
         @node_locks = node_locks
+        @tick_locks = tick_locks
         @checkouts = checkouts
         @dev = dev
         @clock = clock
@@ -1219,7 +1225,7 @@ module Dev
             graph_reader: @graph_reader, executor: executor, listener: listener,
             requester: driver.requester || ui.spin("Reading who you are on GitHub") { @issues.viewer_login },
             runner: runner, watch_tick: watch_tick, reach: reach, model: model, dry: dry,
-            driver_run: driver.run_url, meter: @meter, sleeper: @sleeper,
+            driver_run: driver.run_url, meter: @meter, sleeper: @sleeper, tick_lock: tick_lock(ui),
           )
           note_departures(orchestrator, issue, ui) if reach
           orchestrator.run(issue, watch: !dry && watch)
@@ -1352,6 +1358,7 @@ module Dev
             refresh: pass_refresh(dry), sleeper: @sleeper, wake: -> { written.woken_at },
             rework_requested: ->(node) { written.rework_requested?(node) }, clear_rework: ->(node) { written.clear_rework(node) },
             rework_rule: rework_rule, rework_ledger: rework_rule && ReworkLedger.new(issues: @issues),
+            tick_lock: tick_lock(@ui),
           )
           note_departures(orchestrator, issue, @ui) if reach
           orchestrator.run(issue, watch: !dry)
@@ -1901,11 +1908,42 @@ module Dev
       # records are: the one dir the local executor takes them under and
       # a starting driver sweeps.
       #
-      # @return [NodeLocks]
-      sig { returns(NodeLocks) }
+      # @return [IssueLocks]
+      sig { returns(IssueLocks) }
       def node_locks
-        @node_locks ||= HostProbeGuard.probe("the state home (NodeLocks.default_dir)", inject: "node_locks:") do
-          NodeLocks.new(dir: NodeLocks.default_dir(env: ENV.to_h))
+        @node_locks ||= HostProbeGuard.probe("the state home (IssueLocks.nodes_dir)", inject: "node_locks:") do
+          IssueLocks.new(dir: IssueLocks.nodes_dir(env: ENV.to_h))
+        end
+      end
+
+      # This machine's per-plan tick locks (plans#139), resolved on first
+      # use as the node locks are: the one dir a local driver holds its
+      # plan under for each pass and a starting driver sweeps. Their own
+      # dir, not the node locks': a leaf built alone is its own plan, and
+      # one file for both would have the pass's hold refuse the node's.
+      #
+      # @return [IssueLocks]
+      sig { returns(IssueLocks) }
+      def tick_locks
+        @tick_locks ||= HostProbeGuard.probe("the state home (IssueLocks.ticks_dir)", inject: "tick_locks:") do
+          IssueLocks.new(dir: IssueLocks.ticks_dir(env: ENV.to_h))
+        end
+      end
+
+      # How a local driver's pass holds its plan (plans#139): under the
+      # machine's tick lock on the plan, told once when another driver of
+      # the plan holds it — the wait ends as that driver's pass does, so
+      # the two never dispatch inside one another's listing window.
+      #
+      # @param ui [Dev::Ui] where the wait is told
+      # @return [Orchestrator::TickLock]
+      sig { params(ui: Dev::Ui).returns(Orchestrator::TickLock) }
+      def tick_lock(ui)
+        lambda do |plan, pass|
+          waiting = lambda do |_path|
+            ui.note("{{i}} waiting for another driver of #{plan} on this machine to end its pass — `dev plan watch` lists it")
+          end
+          tick_locks.hold(plan, waiting:) { pass.call }
         end
       end
 
@@ -1913,8 +1951,9 @@ module Dev
       # builds is bounded here, the one moment something already runs
       # for every build. Finished and abandoned records older than the
       # cache TTL go — a running one stays whatever its age — and so does
-      # every node lock no process holds; nothing is said, since `dev
-      # plan watch` names what the next start removes before it does.
+      # every node lock and tick lock no process holds; nothing is said,
+      # since `dev plan watch` names what the next start removes before
+      # it does.
       # The plan files a driver left under `.cursor/plans/` go by the
       # same TTL (plans#137): one whose `read_at` is older and whose body
       # is the issue's as last read — never one an operator edited, nor
@@ -1926,6 +1965,7 @@ module Dev
         now = Time.now
         build_records.prune(ttl: RECORD_TTL, now:)
         node_locks.prune
+        tick_locks.prune
         @reach_mirror.sweep(ttl: RECORD_TTL, now:)
       end
 

@@ -45,7 +45,7 @@ class Dev::Plan::BuildRecordTest < Minitest::Test
     Dev::Plan::BuildRecords.default_root(env: { "XDG_STATE_HOME" => "/var/tmp/state" }) == Pathname("/var/tmp/state/dev/plan-builds")
     Dev::Plan::BuildRecords.default_root(env: { "XDG_STATE_HOME" => "/var/tmp/state", "DEV_PLAN_BUILDS_DIR" => "/parent/builds" }) == Pathname("/parent/builds")
     Dev::Plan::BuildRecords.default_root(env: { "DEV_PLAN_BUILDS_DIR" => "" }) == Pathname(Dir.home) / ".local/state/dev/plan-builds"
-    Dev::Plan::NodeLocks.default_dir(env: { "XDG_STATE_HOME" => "/var/tmp/state" }) == Pathname("/var/tmp/state/dev/plan-locks")
+    Dev::Plan::IssueLocks.nodes_dir(env: { "XDG_STATE_HOME" => "/var/tmp/state" }) == Pathname("/var/tmp/state/dev/plan-locks")
   end
 
   test "create writes driver.json whole — nothing staged left beside it — and an empty stream; open reads the facts back; the id is the directory's name" do
