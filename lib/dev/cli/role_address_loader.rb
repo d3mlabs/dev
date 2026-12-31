@@ -31,7 +31,9 @@ module Dev
     # Two gh reads per address (VERSION, dev.yml), each file (RepoFile)
     # read once per loader however many addresses or callers ask for it
     # (#fetch), over the same Executor seam every runner-side gh read
-    # rides (RunnerSetup::Executor), so tests hand a fake.
+    # rides (RunnerSetup::Executor), so tests hand a fake. The same read
+    # answers every declaration a project makes at a ref (#declarations),
+    # for a lint holding a reusable workflow's roles against the fleet.
     class RoleAddressLoader
       extend T::Sig
 
@@ -154,6 +156,23 @@ module Dev
             "#{repo}'s #{DEV_YML} at #{ref} declares no runner role '#{address.name}' — check the name against its " \
               "`#{RUNNER_ROLES_KEY}:`#{" at that ref" if address.ref}"
         end
+      end
+
+      # Every role a project declares at a ref — references excluded, as
+      # a reference states no shape of its own. A project keeping no
+      # dev.yml at the ref, or one with no `runner_roles:`, declares none.
+      #
+      # @param repo [String] the project's "owner/repo"
+      # @param ref [String] the ref read at
+      # @return [Array<Dev::RunnerRole::Declaration>] in declaration order
+      # @raise [QueryError] on any failure but the file's absence
+      # @raise [RunnerRoleParser::RunnerRoleError] when the dev.yml's `runner_roles:` is malformed
+      sig { params(repo: String, ref: String).returns(T::Array[Dev::RunnerRole::Declaration]) }
+      def declarations(repo:, ref:)
+        text = fetch(RepoFile.new(repo: repo, path: DEV_YML, ref: ref))
+        return [] if text.nil?
+
+        @parser.parse_all(runner_roles_block(text)).values.grep(Dev::RunnerRole::Declaration)
       end
 
       private

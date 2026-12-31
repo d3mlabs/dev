@@ -1577,8 +1577,11 @@ is off applies when it is on, the run sits queued for it), **failed**
 it is drained by `apply`'s own wait, so a deploy over a host running
 long jobs is `--wait 2h`; nothing is cancelled from here, ever. What
 landed is recorded either way — the GitHub Deployment carries the
-fleet, the generation and per host its run — so a deploy that ended
-non-zero is still the record `status` reads.
+fleet, the generation, the plan's pools (each its labels, its
+visibility and the repos it serves: the fleet's **inventory**, which an
+adopter's `dev ci lint` reads — [below](#an-adopters-runs-on-dev-ci-lint))
+and per host its run — so a deploy that ended non-zero is still the
+record `status` reads.
 
 **`--dry-run`** writes nothing at GitHub: the group diff is printed as
 `dev runner plan` prints it (`✓ group d3mlabs:agents as declared`, `✗
@@ -1628,6 +1631,65 @@ The publisher lives with the fleet's builder, diff and applier under
 extraction the way `xcode-integration` shapes the xcode tooling; outside
 that directory it is one registry row, and a project without the
 channel hears nothing of it.
+
+### An adopter's runs-on: dev ci lint
+
+```bash
+dev ci lint          # every runs-on of .github/workflows/ against the pools of <owner>/fleet reaching this repo
+```
+
+A workflow names a label; whether a runner carrying it will ever take
+the repo's jobs is the fleet's to say — the pool's labels, and the
+`repos:` of its group. `dev ci lint` asks. The adopter declares
+nothing: the repo is the checkout's `origin`, and its fleet is
+`<owner>/fleet` — `d3mlabs/fleet` for a d3mlabs repo,
+`JPDuchesne/fleet` for `JPDuchesne/snappy` — read as the current gh
+login off that repo's latest `runners` deploy record, the inventory the
+deploy wrote ([above](#deploying-the-fleet)). Nowhere else: a fleet
+under another name, or another owner's, is not this repo's.
+
+What the workflows ask is read from `.github/workflows/*.yml`: every
+job whose `runs-on` names `self-hosted` — as a label, a list, or the
+`labels:` of the group form — demands the rest of its labels
+(`self-hosted`, `linux`, `macos`, `windows`, `x64`, `x86`, `arm`,
+`arm64` are GitHub's, on every slot). A job on GitHub's runners asks the
+fleet nothing. A job calling another repo's reusable workflow (`uses:
+d3mlabs/ai-flow/.github/workflows/ai-commands.yml@v1`) demands the
+labels of each role that project declares in its `dev.yml` at the ref
+([Roles](#roles)): the reusable workflow's own `runs-on` is an
+expression over its caller's inputs and spells none, and the project's
+roles at the series are the contract its workflows run under. A local
+one (`uses: ./…`) is a file of the same directory, scanned on its own.
+
+A demand is **served** when one pool whose jobs may come from the repo
+— an open pool of the owner's, or a selected one whose `repos:` name
+the repo, a repo-scoped lane of the repo's own — carries every label it
+names, as GitHub routes a job to one runner carrying them all. Each
+demand is one line under a frame naming the fleet and its generation:
+
+```text
+┏━━ runs-on of d3mlabs/dev against d3mlabs/fleet@2.4.0 ━━━━━━━━━━━━━━━━━━━━━━━━
+┃ ✓ .github/workflows/ci.yml: job build — `cellbound-3d` on d3mlabs/cellbound-3d:build-host
+┃ ✓ .github/workflows/ai.yml: job commands (d3mlabs/ai-flow/.github/workflows/ai-commands.yml@v1, role agent) — `ai-ask` + `ai-edit` on d3mlabs:ai-flow:agent
+┃ ✗ .github/workflows/ai.yml: job commands (…, role orchestrator) — `ai-orchestrator` is carried by pool d3mlabs:ai-flow:orchestrator of d3mlabs/fleet, which takes no job of d3mlabs/dev — ask d3mlabs/fleet to add d3mlabs/dev to the pool's `repos:`
+┃ ✗ .github/workflows/render.yml: job farm — no pool of d3mlabs/fleet carries `ue` + `blender` — ask d3mlabs/fleet for one
+┃ … .github/workflows/matrix.yml: job build — labels decided at run time (${{ matrix.lane }}); not checked
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+dev: d3mlabs/dev's workflows ask for what no pool reaching it serves: …
+```
+
+A demand nothing serves ends the verb non-zero, and its line names what
+to ask for: the **fleet** always, and the **pool** when one of the
+fleet's carries the labels but takes no job of the repo — the remedy is
+the repo's name in that pool's `repos:` in the fleet's pools file, then a
+deploy — or, when no pool carries them, a pool for the label. A label
+that is an expression is decided at run time; its demand is reported
+and not judged. A repo whose owner has no `fleet` repo this login can
+see, or whose fleet never deployed its runners (or last deployed under a
+dev that recorded no inventory), is **in no fleet**: one notice, exit 0
+— there is nothing to hold the workflows against, and a repo on
+GitHub's runners alone is not wrong. A deploy record dev cannot read is
+an error, named.
 
 ## Build hosts, cold to warm
 

@@ -632,6 +632,15 @@ module Dev
           # The patch-coverage gate over this checkout: every adopter has
           # it, so it is a builtin, not a dev.yml command (dev#500).
           "coverage" => Builtins::CoverageCommand.new(accessor: coverage_accessor(manifest, project)),
+          # The checks over this checkout's CI declarations: every adopter's
+          # workflows may ask for its owner's fleet, and the adopter
+          # declares nothing for it (dev#1085).
+          "ci" => CommandGroup.new(
+            path: ["ci"],
+            desc: "Check this checkout's CI declarations",
+            category: Command::Category::Workflow,
+            children: { "lint" => Builtins::CiLintCommand.new },
+          ),
         }, T::Hash[String, Command])
         builtins["container"] = container_group if container_group
         # `down` reverses what `up` adds; a project with no service dependency

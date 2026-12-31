@@ -46,10 +46,10 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
   YAML
 
   class << self
-    # The gh read of a file in ai-flow at a ref (none: the default branch).
-    def read_of(path, ref: nil)
+    # The gh read of a file in a repo (ai-flow) at a ref (none: the default branch).
+    def read_of(path, ref: nil, repo: "d3mlabs/ai-flow")
       at = ref ? ["-f", "ref=#{ref}"] : []
-      ["gh", "api", "-X", "GET", "-H", "Accept: application/vnd.github.raw", *at, "repos/d3mlabs/ai-flow/contents/#{path}"].freeze
+      ["gh", "api", "-X", "GET", "-H", "Accept: application/vnd.github.raw", *at, "repos/#{repo}/contents/#{path}"].freeze
     end
   end
 
@@ -70,6 +70,8 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
   DEV_YML_AT_V2 = read_of("dev.yml", ref: "v2")
   VERSION_AT_MAIN = read_of("VERSION", ref: "main")
   DEV_YML_AT_MAIN = read_of("dev.yml", ref: "main")
+  DEV_DEV_YML_AT_V0 = read_of("dev.yml", ref: "v0", repo: "d3mlabs/dev")
+  PLANS_DEV_YML_AT_MAIN = read_of("dev.yml", ref: "main", repo: "d3mlabs/plans")
 
   test "an address with no ref is read at the project's series tag: VERSION on the default branch names the series, dev.yml is read at v<major>" do
     Given "ai-flow at 2.4.1 on main, its dev.yml at v2"
@@ -279,6 +281,40 @@ class Dev::Cli::RoleAddressLoaderTest < Minitest::Test
     path      | ref   | spelled                                            | api_args
     "VERSION" | nil   | "d3mlabs/ai-flow's VERSION at its default branch"  | ["repos/d3mlabs/ai-flow/contents/VERSION"]
     "dev.yml" | "v2"  | "d3mlabs/ai-flow's dev.yml at v2"                  | ["-f", "ref=v2", "repos/d3mlabs/ai-flow/contents/dev.yml"]
+  end
+
+  test "every declaration at a ref is read in one gh call, a reference left out; a project keeping no dev.yml there, or no roles, declares none" do
+    Given "ai-flow's dev.yml at v2 declaring two roles and referencing a third; d3mlabs/dev with a dev.yml naming no roles; d3mlabs/plans with none"
+    gh = CannedGh.new(
+      DEV_YML_AT_V2 => found("#{AI_FLOW_DEV_YML}  upstream:\n    from: d3mlabs/upstream\n"),
+      DEV_DEV_YML_AT_V0 => found("name: dev\ncommands: {}\n"),
+      PLANS_DEV_YML_AT_MAIN => missing,
+    )
+    loader = build_loader(gh)
+
+    When
+    declared = loader.declarations(repo: "d3mlabs/ai-flow", ref: "v2")
+    none_named = loader.declarations(repo: "d3mlabs/dev", ref: "v0")
+    no_file = loader.declarations(repo: "d3mlabs/plans", ref: "main")
+
+    Then
+    declared.map(&:name) == ["reviewer", "orchestrator"]
+    declared.map(&:labels) == [REVIEWER_LABELS, ["ai-orchestrator"]]
+    none_named == []
+    no_file == []
+    gh.calls == [DEV_YML_AT_V2, DEV_DEV_YML_AT_V0, PLANS_DEV_YML_AT_MAIN]
+  end
+
+  test "declarations at a ref gh cannot read for another reason than absence is the query's refusal" do
+    Given
+    gh = CannedGh.new(DEV_YML_AT_V2 => ["", "gh: Bad credentials (HTTP 401)", false])
+
+    When
+    build_loader(gh).declarations(repo: "d3mlabs/ai-flow", ref: "v2")
+
+    Then
+    e = raises Dev::Cli::RoleAddressLoader::QueryError
+    e.message == "could not read d3mlabs/ai-flow's dev.yml at v2: gh: Bad credentials (HTTP 401)"
   end
 
   private

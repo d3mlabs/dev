@@ -1341,6 +1341,24 @@ class RunnerTest < Minitest::Test
     without.string.lines.none? { |l| l.strip.start_with?("fleet") }
   end
 
+  test "the `ci` group, with `lint`, is every project's: an adopter declares nothing to have its runs-on held against its owner's fleet (dev#1085)" do
+    Given
+    out = StringIO.new
+    runner = build_runner(out: out, targets: { "rspock" => { "desc" => "The gem" } })
+
+    When
+    runner.run([])
+    root_usage = out.string.dup
+    out.truncate(0)
+    out.rewind
+    runner.run(["help", "ci"])
+
+    Then
+    root_usage.lines.any? { |l| l.strip.start_with?("ci …") }
+    out.string.include?("lint")
+    out.string.include?("Check the workflows' runs-on against the pools of this repo's fleet")
+  end
+
   test "the gh channel a project declares is asked at `dev package`: a self-contained tree selected without its lock is refused naming the channel, and no artifact lands (dev#676)" do
     Given "a checkout carrying ai-flow's tree, a files: list leaving deps.lock out, and deploy: gh accepting the target"
     root = Pathname.new(Dir.mktmpdir("runner-test-"))

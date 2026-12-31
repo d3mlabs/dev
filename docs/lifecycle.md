@@ -1287,8 +1287,12 @@ fleet repo's `dev-fleet.yml` — one run per host, on that host's
 management slot. Releases only: the job downloads the plan from the
 release, so a store artifact is refused. The channel lends `deploy` a
 `--wait <span>` flag, how long the deploy watches the hosts' runs, and
-`dev deploy status` reads each host back. The whole of it is the
-runners doc's: [Deploying the fleet](runners.md#deploying-the-fleet).
+`dev deploy status` reads each host back. The deployment's receipt
+carries the fleet's inventory — its pools, their labels and reach —
+which an adopter's `dev ci lint` reads to hold its workflows' `runs-on`
+against ([An adopter's runs-on](runners.md#an-adopters-runs-on-dev-ci-lint)).
+The whole of it is the runners doc's:
+[Deploying the fleet](runners.md#deploying-the-fleet).
 
 ## The dependency graph
 
