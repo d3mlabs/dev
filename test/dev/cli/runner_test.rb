@@ -1288,6 +1288,59 @@ class RunnerTest < Minitest::Test
     !out.string.include?("pins no")
   end
 
+  test "a declared `deploy: runners` channel binds to dev's fleet publisher with no pin, lending deploy its `--wait`; a project without the channel hears nothing of it (dev#1084)" do
+    Given "a fleet repo declaring runners over its fleet target, and a project with another channel only"
+    out = StringIO.new
+    runner = build_runner(out: out, targets: { "fleet" => { "desc" => "The fleet", "builder" => "fleet" } }, commands: {
+      "deploy" => { "commands" => { "runners" => { "desc" => "Converge the hosts", "targets" => ["fleet"] } } },
+    })
+    without = StringIO.new
+    build_runner(out: without, targets: { "rspock" => { "desc" => "The gem" } }, commands: {
+      "deploy" => { "commands" => { "gh" => { "desc" => "Series tags", "targets" => ["rspock"] } } },
+    }).run(["help", "deploy"])
+
+    When
+    runner.run(["help", "deploy"])
+    deploy_usage = out.string.dup
+    out.truncate(0)
+    out.rewind
+    runner.run(["help", "deploy", "runners"])
+
+    Then "bound, pointed, no fault; the publisher's flag on the channel's verb; nothing of it elsewhere"
+    deploy_usage.include?(<<~USAGE)
+      Commands:
+        runners      Converge the hosts                        host
+                     Accepts: fleet
+                     Protocol: publisher: runners
+                     Head: pointed
+    USAGE
+    out.string.include?("--wait")
+    without.string.lines.none? { |l| l.strip.start_with?("runners") }
+    !without.string.include?("publisher: runners")
+    !without.string.include?("--wait")
+  end
+
+  test "the `fleet` group, with `init`, is registered iff a target declares `builder: fleet`: the workflow its deploy dispatches is the fleet repo's alone (dev#1084)" do
+    Given
+    out = StringIO.new
+    fleet = build_runner(out: out, targets: { "fleet" => { "desc" => "The fleet", "builder" => "fleet" } })
+    without = StringIO.new
+    build_runner(out: without, targets: { "rspock" => { "desc" => "The gem" } }).run([])
+
+    When
+    fleet.run([])
+    root_usage = out.string.dup
+    out.truncate(0)
+    out.rewind
+    fleet.run(["help", "fleet"])
+
+    Then
+    root_usage.lines.any? { |l| l.strip.start_with?("fleet …") }
+    out.string.include?("init")
+    out.string.include?("Write or update the fleet workflow stub `dev deploy runners` dispatches on each host")
+    without.string.lines.none? { |l| l.strip.start_with?("fleet") }
+  end
+
   test "the gh channel a project declares is asked at `dev package`: a self-contained tree selected without its lock is refused naming the channel, and no artifact lands (dev#676)" do
     Given "a checkout carrying ai-flow's tree, a files: list leaving deps.lock out, and deploy: gh accepting the target"
     root = Pathname.new(Dir.mktmpdir("runner-test-"))

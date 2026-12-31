@@ -113,6 +113,24 @@ class Dev::Lifecycle::DeploymentRecordTest < Minitest::Test
     )
   end
 
+  test "a receipt's facts ride in the payload under `receipt` and read back as written; a record without facts writes no key and tells apart from one with" do
+    Given
+    facts = { "fleet" => "d3mlabs/fleet", "hosts" => { "mac1" => { "run" => 41, "joined" => true } } }
+    with = RECORD.of([released("rspock", version: "2.4.0")], channel: "runners", track: TRACK::Live, state: STATE::Success,
+      description: "applied", facts: facts).first
+    without = RECORD.of([released("rspock", version: "2.4.0")], channel: "runners", track: TRACK::Live, state: STATE::Success, description: "applied").first
+
+    When
+    read = RECORD.from_payload(with.payload, channel: "runners", ref: "v2.4.0", state: STATE::Success, description: "applied")
+
+    Then
+    with.payload.fetch(RECORD::FACTS_KEY) == facts
+    !without.payload.key?(RECORD::FACTS_KEY)
+    read.facts == facts
+    read == with
+    with != without
+  end
+
   test "a payload that is not dev's is refused as malformed: #{fault}" do
     When
     RECORD.from_payload(payload, channel: "staging", ref: "abc", state: STATE::Success, description: nil)
@@ -129,5 +147,6 @@ class Dev::Lifecycle::DeploymentRecordTest < Minitest::Test
     "a build not a hash"  | { "track" => "testing", "builds" => ["rspock"] }
     "a build with no id"  | { "track" => "testing", "builds" => [{ "build" => "rspock" }] }
     "a malformed id"      | { "track" => "testing", "builds" => [{ "build" => "rspock", "build_id" => "1.2.0" }] }
+    "facts not a hash"    | { "track" => "testing", "builds" => [], "receipt" => ["mac1"] }
   end
 end

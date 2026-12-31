@@ -4,6 +4,7 @@
 require "fileutils"
 require "json"
 require "pathname"
+require "time"
 require "tmpdir"
 require_relative "gh"
 require_relative "snapshot_branch"
@@ -38,7 +39,7 @@ module Dev
       class MalformedRunError < RuntimeError; end
 
       # What `gh run list`/`gh run view --json` are asked for.
-      FIELDS = "databaseId,url,status,conclusion"
+      FIELDS = "databaseId,url,status,conclusion,createdAt,updatedAt"
       # `locate_by_name` also needs the run's name: gh calls it the
       # display title.
       NAME_FIELD = "displayTitle"
@@ -55,6 +56,9 @@ module Dev
       # The scratch a download lands in before its files move over the
       # build's: a dot-directory under the store root.
       SCRATCH_PREFIX = ".fetch-"
+      # The instant gh's `--log` puts before each line's text
+      # (`2026-12-31T12:44:07.1234567Z `).
+      LOG_TIMESTAMP = /\A\d{4}-\d{2}-\d{2}T[\d:.]+Z /
 
       Sleeper = T.type_alias { T.proc.params(seconds: Integer).void }
 
@@ -151,14 +155,36 @@ module Dev
       # The run as the forge holds it now.
       #
       # @param run [WorkflowRun]
+      # @param repo [String, nil] `owner/repo` when not the checkout's
       # @return [WorkflowRun]
       # @raise [Gh::CommandFailedError]
       # @raise [MalformedRunError]
-      sig { params(run: WorkflowRun).returns(WorkflowRun) }
-      def view(run)
-        run_from(JSON.parse(@gh.capture(["run", "view", run.id.to_s, "--json", FIELDS])))
+      sig { params(run: WorkflowRun, repo: T.nilable(String)).returns(WorkflowRun) }
+      def view(run, repo: nil)
+        run_from(JSON.parse(@gh.capture(["run", "view", run.id.to_s, *repo_flag(repo), "--json", FIELDS])))
       rescue JSON::ParserError => e
         raise MalformedRunError, "gh run view answered with something that is not JSON: #{e.message}"
+      end
+
+      # What one step of a completed run printed, line by line, as the
+      # forge kept it: gh's `--log` prefixes every line with the job, the
+      # step and a timestamp, tab-separated, and this reads the lines of
+      # the one step and drops the prefix — what a driver echoes of a
+      # child run's own frame.
+      #
+      # @param run [WorkflowRun] completed
+      # @param step [String] the step's name, as the workflow names it
+      # @param repo [String, nil] `owner/repo` when not the checkout's
+      # @return [Array<String>] the step's lines, in order; empty when the step printed nothing
+      # @raise [Gh::CommandFailedError] the log is not readable (the run still going, or no permission)
+      sig { params(run: WorkflowRun, step: String, repo: T.nilable(String)).returns(T::Array[String]) }
+      def step_log(run, step:, repo: nil)
+        @gh.capture(["run", "view", run.id.to_s, *repo_flag(repo), "--log"]).each_line(chomp: true).filter_map do |line|
+          _job, step_name, text = line.split("\t", 3)
+          next unless step_name == step && text
+
+          text.sub(LOG_TIMESTAMP, "")
+        end
       end
 
       # Download one artifact of a run into a directory, its files
@@ -237,9 +263,21 @@ module Dev
           url: record.fetch("url").to_s,
           status: record.fetch("status").to_s,
           conclusion: record["conclusion"].to_s.empty? ? nil : record["conclusion"].to_s,
+          created_at: instant(record["createdAt"]),
+          updated_at: instant(record["updatedAt"]),
         )
       rescue KeyError, ArgumentError, TypeError => e
         raise MalformedRunError, "gh answered with a run dev cannot read (#{e.message}): #{record.inspect}"
+      end
+
+      # @param value [Object] gh's ISO 8601 instant, or nothing
+      # @return [Time, nil]
+      # @raise [ArgumentError] an instant in another spelling
+      sig { params(value: T.untyped).returns(T.nilable(Time)) }
+      def instant(value)
+        return nil if value.nil? || value.to_s.empty?
+
+        Time.iso8601(value.to_s)
       end
     end
   end

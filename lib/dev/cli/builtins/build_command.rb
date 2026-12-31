@@ -169,6 +169,7 @@ module Dev
             name = dependency.name
             @executor.execute(self, args: Cli::ParsedArgs.new(words: [name], positionals: [name]), context:)
           end
+          builder.advisories(target).each { |warning| context.ui.note("{{!}} #{warning}") }
           builder.build(target, stage)
         end
       end

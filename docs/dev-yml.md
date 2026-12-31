@@ -447,11 +447,15 @@ dev's own `dev.yml` is the case: `xcode-integration` and
 `wwise-cli`, and `dev-core` carries both, so the installed dev holds the
 tooling versions dev locked and a project's resolve mints each need from
 them ([Integration tooling](deps-architecture.md#integration-tooling)).
+`fleet-integration` is the same shape with no group yet — the fleet's
+tooling is `gh`, which `runtime` pins — declared `deps: []`, `exports:
+[]` so that carrying it carries nothing until it owns one (a bare
+target exports `project`).
 
 ```yaml
 targets:
   dev-core:
-    carries: [xcode-integration, wwise-integration]
+    carries: [xcode-integration, wwise-integration, fleet-integration]
   xcode-integration:
     packager: none
     deps: [xcode]

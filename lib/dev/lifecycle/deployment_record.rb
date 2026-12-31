@@ -16,6 +16,12 @@ module Dev
     # status's description, the publisher's Receipt or the failure's
     # message. This record on the forge is a deploy's only trace.
     #
+    # The receipt's **facts** (Receipt#facts) ride in the payload beside
+    # the builds, under `receipt`: what the publisher reads back of the
+    # deploy later (Publisher#status) — the status's description is one
+    # line for a person, and GitHub cuts it short. A record from before
+    # facts were kept, or of a publisher that keeps none, has none.
+    #
     # A build is carried by name, not as a Target: the ledger outlives the
     # declarations, so reading a record never needs the project's targets.
     class DeploymentRecord < T::Struct
@@ -33,6 +39,8 @@ module Dev
       # The payload's shape version; bumped when a reader of today's shape
       # could not read tomorrow's.
       SCHEMA = 1
+      # The payload key the receipt's facts sit under; absent when there are none.
+      FACTS_KEY = "receipt"
 
       JsonHash = T.type_alias { T::Hash[String, T.untyped] }
 
@@ -70,6 +78,8 @@ module Dev
       # The receipt's summary on success, the failure's message otherwise;
       # nil when the status said nothing.
       const :description, T.nilable(String)
+      # The receipt's facts; empty when the publisher kept none.
+      const :facts, JsonHash, default: {}
 
       class << self
         extend T::Sig
@@ -84,6 +94,7 @@ module Dev
         # @param track [Track]
         # @param state [DeploymentState]
         # @param description [String, nil]
+        # @param facts [Hash{String => Object}] the receipt's facts
         # @return [Array<DeploymentRecord>] in order of first appearance
         # @raise [UnknownRefError]
         sig do
@@ -93,9 +104,10 @@ module Dev
             track: Track,
             state: DeploymentState,
             description: T.nilable(String),
+            facts: JsonHash,
           ).returns(T::Array[DeploymentRecord])
         end
-        def of(shipments, channel:, track:, state:, description:)
+        def of(shipments, channel:, track:, state:, description:, facts: {})
           shipments.group_by { |shipment| ref_of(shipment) }.map do |ref, shipped|
             new(
               channel:,
@@ -104,6 +116,7 @@ module Dev
               builds: shipped.map { |shipment| DeployedBuild.new(name: shipment.name, build_id: shipment.build_id) },
               state:,
               description:,
+              facts:,
             )
           end
         end
@@ -133,6 +146,9 @@ module Dev
           builds = payload.fetch("builds")
           raise MalformedPayloadError, "deployment payload lists no builds" unless builds.is_a?(Array)
 
+          facts = payload.fetch(FACTS_KEY, {})
+          raise MalformedPayloadError, "deployment payload's #{FACTS_KEY} is not an object: #{facts.inspect}" unless facts.is_a?(Hash)
+
           new(
             channel:,
             ref:,
@@ -144,6 +160,7 @@ module Dev
             end,
             state:,
             description:,
+            facts: facts.transform_keys(&:to_s),
           )
         rescue KeyError, UnknownTrackError, BuildId::MalformedBuildIdError => e
           raise MalformedPayloadError, "deployment payload is not one dev wrote: #{e.message}"
@@ -166,13 +183,14 @@ module Dev
       # @return [Hash] the JSON shape
       sig { returns(JsonHash) }
       def payload
-        { "schema" => SCHEMA, "track" => track.to_s, "builds" => builds.map(&:to_json_hash) }
+        base = { "schema" => SCHEMA, "track" => track.to_s, "builds" => builds.map(&:to_json_hash) }
+        facts.empty? ? base : base.merge(FACTS_KEY => facts)
       end
 
       # @return [Array] the members that constitute identity
       sig { override.returns(T::Array[T.anything]) }
       def equality_members
-        [channel, ref, track, builds, state, description]
+        [channel, ref, track, builds, state, description, facts]
       end
     end
   end

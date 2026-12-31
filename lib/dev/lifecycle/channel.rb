@@ -92,6 +92,17 @@ module Dev
         accepts.any? { |pattern| pattern.matches?(target) }
       end
 
+      # This channel with options set for one deploy — what the publisher's
+      # flags (Publisher#flags) say on the command line, over what dev.yml
+      # declared: a flag given wins, one left out leaves the declaration.
+      #
+      # @param given [Hash{String => Object}] option → value, the flags' values as typed
+      # @return [Channel]
+      sig { params(given: Options).returns(Channel) }
+      def with_options(given)
+        Channel.new(name:, accepts:, publisher:, desc:, options: options.merge(given))
+      end
+
       sig { returns(String) }
       def to_s
         name

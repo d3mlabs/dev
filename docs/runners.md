@@ -7,7 +7,9 @@ pool those slots form. `status` reads the three facts back and names the
 verb that fixes each. A fleet declares pools across hosts in one repo and
 ships them as a plan ([The fleet](#the-fleet)); on a host, `plan` prints
 what the plan would change and `apply` performs it through the three
-verbs. This page also covers how each kind of build host — workstation,
+verbs, and `dev deploy runners` at the fleet repo lands `apply` on every
+host ([Deploying the fleet](#deploying-the-fleet)). This page also
+covers how each kind of build host — workstation,
 box, hosted runner — gets warm.
 
 ## dev runner
@@ -1417,7 +1419,8 @@ d3mlabs/fleet@2.4.0 on JPSFF
 ✓ enroll d3mlabs:ai-orchestrator:orchestrator: 2 slots, role ai-flow:orchestrator@1.3.0, confined
 ⚠️ amend d3mlabs:ai-flow:agent in place: role ai-flow:agent@1.2.0 → ai-flow:agent@1.3.0; slots 2 → 3; record no fleet → d3mlabs/fleet@2.4.0
 ✗ retire d3mlabs/cellbound-3d:build-host: 1 slot (JPSFF)
-⚠️ group d3mlabs:ai-flow: grant d3mlabs/plans; revoke d3mlabs/retired
+✓ group d3mlabs:agents as declared
+✗ group d3mlabs:ai-flow: selection lacks d3mlabs/plans; selection has d3mlabs/retired — the deployer's: `dev deploy runners` at d3mlabs/fleet
 ✓ d3mlabs:ue-farm:ue-farm as declared
 · JPDuchesne/snappy:agent — JPDuchesne's, not this fleet's
 ```
@@ -1451,11 +1454,16 @@ scope — a fleet's management slot family never is, on any host, the
 plan's or not. Every other family is **another owner's**: neither retired
 nor amended, named once with no verdict (`·`), since it is not this
 fleet's to judge — its own owner's plan speaks for it. A runner group a
-family of this host sits in has its selection and pins compared: repos to
-grant, repos to revoke, a pin or visibility that moved, a group the org
-lacks (`register` creates it). A host the plan does not declare reads as
-such — the fleet does not know it — and `apply` refuses it rather than
-empty it.
+family of this host sits in is **observed**, never written from a host:
+read from GitHub and held against the plan — its selection (`selection
+lacks d3mlabs/plans`, `selection has d3mlabs/retired`), its pins
+(`pinned to …@refs/heads/main, not …@refs/tags/v1`), its visibility, or
+`absent at d3mlabs` — it reads `✓ group … as declared` or `✗ group …:
+<drift> — the deployer's: `dev deploy runners` at <fleet>`. The group is
+the deployer's alone ([Deploying the fleet](#deploying-the-fleet)):
+`apply` converges the host under it and leaves the `✗` standing. A host
+the plan does not declare reads as such — the fleet does not know it —
+and `apply` refuses it rather than empty it.
 
 ### dev runner apply
 
@@ -1469,7 +1477,7 @@ slot at a time, through the three verbs as an operator would type them
 | a kept slot whose role or group moved | drain, stop its service, `dev runner register --role <address> --dir <its dir> --name <its name>` — the same dir, so its `_work` stays warm |
 | a slot the plan adds | `dev runner register --role <address> --dir <dir beside its siblings> --name <name>` |
 | a slot the plan drops, or a retired family's | drain, `dev runner unregister <slot id> --yes` |
-| a group's selection | `dev runner grant <repo> <org>:<group>`, `--revoke` for a repo dropped |
+| a group's drift | nothing: the `✗ group …` line stands, and the group is written by `dev deploy runners` at the fleet repo |
 
 `register` reads the family's role from the plan ([the pinned
 form](#the-pinned-form)); nothing is asked of GitHub for it. After the
@@ -1493,6 +1501,133 @@ A builtin's pool at an org (a `labels:` build host or a `role: agent`
 pool in a group) enrolls through `register --org`, which derives the
 repo from the enclosing checkout as it does by hand: apply such a
 family from a checkout of the org.
+
+### Deploying the fleet
+
+```bash
+dev deploy runners --release 2.4.0                 # the groups at GitHub, then `apply` on every joined host
+dev deploy runners --release 2.4.0 --dry-run       # the group diff, then `plan` on every joined host, each frame echoed
+dev deploy runners --release 2.4.0 --wait 2h       # sit through a drain before naming a host pending
+dev deploy runners --release 2.3.0                 # the rollback: the older generation, the same way
+dev deploy status                                  # per host: applied at which generation, pending since, not joined, failed
+dev fleet init                                     # write or refresh .github/workflows/dev-fleet.yml
+```
+
+The fleet repo declares a `runners` channel over its fleet target
+([Built-in publishers](lifecycle.md#built-in-publishers)); declaring it
+is what reaches dev's fleet publisher, as `gh`'s is reached — no pin:
+
+```yaml
+commands:
+  deploy:
+    commands:
+      runners:
+        desc: Converge the hosts
+        targets: [fleet]
+        runners: { wait: 10m }            # optional: the default watch window
+```
+
+`dev deploy runners --release <version>` ships one plan — the release's
+archive, `fleet-<version>.zip` — in two halves, in order:
+
+1. **GitHub, as the deployer.** Your gh login, with `admin:org` at the
+   plan's orgs, converges every runner group the plan declares: created
+   when the org lacks it, amended to the plan's visibility and pinned to
+   the `workflows:` the pools file names, its selection written from
+   `repos:` — each repo admitted, each selected repo the plan does not
+   name excluded — one frame per group. Every refusal `register` makes
+   at admit time is made here first: a public repo into a group without
+   pins, a named group of another org. The group is written here and
+   nowhere else: a host's `plan` and `apply` report it as observed
+   ([dev runner plan](#dev-runner-plan)).
+2. **The hosts.** For each host the plan declares, the fleet repo's
+   runners are read for the host's management slot — the one runner
+   labelled `fleet` and `host-<name>`, online or offline. A host with
+   one gets one `workflow_dispatch` of the fleet repo's `dev-fleet.yml`
+   with `host`, `generation`, `verb: apply`, the `asset` and a dispatch
+   `id`; the run is named from them (`fleet apply JPSFF 2.4.0
+   20261231T120000Z-e723`) and found by that name, since a dispatch
+   returns no run id. A host with none has not joined, and is named:
+   `✗ mac2: not joined — `dev runner join d3mlabs/fleet` on mac2`.
+
+```text
+┏━━ Deploying runners (live track, release v2.4.0) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+┃ fleet (2.4.0+0123456789ab): fleet-2.4.0.zip
+┃ ┏━━ group d3mlabs:ai-flow ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+┃ ┃ ✓ Re-converging runner group 'ai-flow' — drifted: pinned to d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/heads/main, not d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/tags/v1, d3mlabs/dev/.github/workflows/dev-plan-body.yml@refs/tags/v0
+┃ ┃ ✓ d3mlabs/dev may use group 'ai-flow'
+┃ ┃ ✓ Admitting d3mlabs/plans to group 'ai-flow' (with d3mlabs/dev)
+┃ ┃ ✓ Excluding d3mlabs/retired from group 'ai-flow' (left: d3mlabs/dev, d3mlabs/plans)
+┃ ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+┃ ✓ Dispatching apply on JPSFF
+┃   https://github.com/d3mlabs/fleet/actions/runs/41
+┃ ✗ mac2: not joined — `dev runner join d3mlabs/fleet` on mac2
+┃ ✓ Shipping via publisher: runners
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+```
+
+The deploy then **watches** the runs — each re-read every 15 seconds —
+for a window: `--wait <span>` (`5m`, `2h`, `90s`), the channel's `wait:`
+under it, five minutes by default. It ends whole when every host
+applied (receipt: `d3mlabs/fleet@2.4.0: applied on JPSFF, mac1`), and
+non-zero otherwise, naming each host **pending** (`pending on mac1
+(since 2026-12-31 12:00 UTC) — each applies when it is on`: a host that
+is off applies when it is on, the run sits queued for it), **failed**
+(with the run's page) or **not joined**. A slot busy when `apply` reaches
+it is drained by `apply`'s own wait, so a deploy over a host running
+long jobs is `--wait 2h`; nothing is cancelled from here, ever. What
+landed is recorded either way — the GitHub Deployment carries the
+fleet, the generation and per host its run — so a deploy that ended
+non-zero is still the record `status` reads.
+
+**`--dry-run`** writes nothing at GitHub: the group diff is printed as
+`dev runner plan` prints it (`✓ group d3mlabs:agents as declared`, `✗
+group d3mlabs:ai-flow: selection lacks d3mlabs/plans — the deployer's:
+…`), and `plan` is dispatched instead of `apply` — a host's `plan` runs
+on the host, so the dry run is one run per host too — with each host's
+frame echoed from its run's log once it completes, and a host still
+queued at the end of the window named pending.
+
+**The job.** `dev fleet init` writes `.github/workflows/dev-fleet.yml`
+into the fleet repo: a stub dev ships, in the lifecycle stub's shape
+([The remote dispatch](lifecycle.md#the-remote-dispatch)), whose one job `uses:
+d3mlabs/dev/.github/workflows/dev-fleet.yml@v0`, the body on dev's gh
+channel's series head. The body runs on `[self-hosted, fleet,
+host-<name>]` — the host's management slot and nothing else — under a
+concurrency group per host that cancels nothing (an apply under way
+finishes before the next begins), downloads `fleet-<generation>.zip`
+from the fleet repo's release with the job's own token (`contents:
+read`, the one permission), and runs `dev runner <verb>` on it as the
+operator the slot runs as; the host's frame lands in the job summary.
+The stub carries a `# mirrored from dev` marker: `dev fleet init`
+rewrites a copy behind the one this dev ships and leaves a copy
+without the marker alone, and `dev build fleet` warns of a missing or
+stale copy (`⚠️ .github/workflows/dev-fleet.yml is behind the workflow
+this dev ships — run `dev fleet init` and commit the update`). Steps
+change in the body; nothing of a fleet's own is an edit to the stub.
+
+**`dev deploy status`** prints, beside the channel's headline, one line
+per host the last deploy named — a pending run re-read at the fleet
+repo, so a host that came on since reads applied:
+
+```text
+runners  ✗ live from 0123456789ab at 2026-12-31 12:00 UTC — deploy runners did not reach every host of d3mlabs/fleet@2.4.0: …
+         fleet (2.4.0+0123456789ab)
+         ✓ JPSFF: applied at 2.4.0 (2026-12-31 12:03 UTC)
+         … mac1: pending since 2026-12-31 12:00 UTC — applies when it is on (https://github.com/d3mlabs/fleet/actions/runs/42)
+         ✗ mac2: not joined — `dev runner join d3mlabs/fleet` on mac2
+         ✗ mac3: failed (failure) — https://github.com/d3mlabs/fleet/actions/runs/44
+```
+
+A store artifact is refused: each host downloads the plan from the
+release, so `dev release <version>` comes first and `--release` is the
+only form. The channel accepting other than one build (`targets:`
+naming more than the fleet target) is refused before anything is read.
+The publisher lives with the fleet's builder, diff and applier under
+`lib/dev/fleet/`, dev's `fleet-integration` target shaping it for
+extraction the way `xcode-integration` shapes the xcode tooling; outside
+that directory it is one registry row, and a project without the
+channel hears nothing of it.
 
 ## Build hosts, cold to warm
 

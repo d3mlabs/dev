@@ -1,0 +1,94 @@
+# The generic fleet workflow (plans#105; dev#1084): the job every fleet
+# repo's `.github/workflows/dev-fleet.yml` calls.
+#
+# This file is the body, reached by reference, in the dev#766 shape: a
+# fleet repo commits the stub dev ships (`share/workflows/dev-fleet.yml`,
+# written by `dev fleet init`) whose one job is `uses:
+# d3mlabs/dev/.github/workflows/dev-fleet.yml@v0` — `v0` being dev's gh
+# channel's series head, moved by `dev deploy gh` from each release and
+# by nothing else. `dev deploy runners` dispatches the stub once per host
+# the plan declares and finds each run by the name the stub computes
+# from the inputs (`workflow_dispatch` returns no run id).
+#
+# The job lands on the host's management slot — the one runner of the
+# fleet repo carrying `fleet` and `host-<name>`, enrolled there by `dev
+# runner join`, whose service runs as the operator — and runs one verb
+# on the plan's archive: `dev runner apply` performs the plan there,
+# `dev runner plan` (a `--dry-run`) prints what it would change and
+# writes nothing. The archive is this repo's release asset, downloaded
+# with the job's own token (the release is the fleet's; no other party
+# holds the bytes), so the host runs exactly what `dev release` shipped.
+# The verb's frame is the job summary, so the host's own lines are read
+# from the run — by the publisher echoing them, or a person opening it.
+#
+# dev is the host's: the management slot's session carries the dev its
+# operator installed (`dev runner join` tried `dev --version` under it),
+# and a fleet deploy upgrades no dev — `dev runner up` on the host does.
+# Nothing is checked out: `dev runner` is a machine verb, and the job
+# ends with no `dev cache gc`, a project verb with no project here; the
+# slots the apply enrolls trim their own hosts' stores at their jobs' end.
+#
+# Only `workflow_call` triggers it, from the stub's `workflow_dispatch`.
+name: dev fleet
+
+on:
+  workflow_call:
+    inputs:
+      host:
+        description: "the host to apply on, by the name the fleet knows it (the pools file's `hosts:` key); the job lands on its management slot"
+        required: true
+        type: string
+      generation:
+        description: "the plan's version — the release `v<generation>` the archive is downloaded from"
+        required: true
+        type: string
+      verb:
+        description: "`apply` performs the plan on the host; `plan` prints what it would change and writes nothing"
+        required: true
+        type: string
+      asset:
+        description: "the plan archive's name on the release (`fleet-<generation>.zip`)"
+        required: true
+        type: string
+      id:
+        description: "the dispatch id the publisher minted (`<utc instant>-<nonce>`); the run is named from it"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  fleet:
+    runs-on: [self-hosted, fleet, "host-${{ inputs.host }}"]
+    steps:
+      # The plan's archive, as released: the job's token reads this repo's
+      # release, and the asset lands in the job's workspace.
+      - name: Download the plan
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEV_FLEET_GENERATION: ${{ inputs.generation }}
+          DEV_FLEET_ASSET: ${{ inputs.asset }}
+        run: |
+          set -euo pipefail
+          gh release download "v$DEV_FLEET_GENERATION" -R "$GITHUB_REPOSITORY" --pattern "$DEV_FLEET_ASSET" --clobber
+
+      # The verb, as the operator the slot runs as. Its frame goes to the
+      # log and the job summary both; the verb's exit is the job's.
+      - name: dev runner
+        shell: bash
+        env:
+          DEV_FLEET_VERB: ${{ inputs.verb }}
+          DEV_FLEET_ASSET: ${{ inputs.asset }}
+        run: |
+          set -euo pipefail
+          case "$DEV_FLEET_VERB" in
+            plan|apply) ;;
+            *) echo "::error::verb must be plan or apply, not '$DEV_FLEET_VERB'"; exit 2 ;;
+          esac
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          dev runner "$DEV_FLEET_VERB" "$DEV_FLEET_ASSET" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

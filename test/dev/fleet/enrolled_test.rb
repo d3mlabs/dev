@@ -148,6 +148,20 @@ class Dev::Fleet::EnrolledTest < Minitest::Test
     absent.nil?
   end
 
+  test "the group reader the host's frame and the fleet's deployer share answers as the host reader does, on its own" do
+    Given
+    selected = Dev::RunnerRegistry::Group.new(id: 7, name: "ai-flow", visibility: "selected", allows_public_repositories: false,
+      restricted_to_workflows: true, selected_workflows: [AGENT_PIN])
+    registry = EnrolledRegistryFake.new(group: selected, repos: ["d3mlabs/dev"])
+
+    When
+    read = ENROLLED::GroupReader.new(registry:).read(id("d3mlabs:ai-flow"))
+
+    Then
+    read == ENROLLED::Group.new(id: id("d3mlabs:ai-flow"), visibility: "selected", workflows: [AGENT_PIN], repos: ["d3mlabs/dev"])
+    registry.asks == [[:group, "d3mlabs", "ai-flow"], [:group_repositories, "d3mlabs", 7]]
+  end
+
   test "equal readings are equal" do
     Expect
     ENROLLED.of([enrolled_agent_slot(1)]) == ENROLLED.of([enrolled_agent_slot(1)])

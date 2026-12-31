@@ -129,9 +129,26 @@ class Dev::Deps::RegistryTest < Minitest::Test
     brew.publisher == Dev::Deps::BrewPublisher
     brew.publisher_needs == %i[project_root taps]
     brew.channel_name == "brew"
-    Dev::Deps::Registry::INTEGRATIONS.select(&:publishes?).map(&:symbol) == %i[bundler brew ficsit gh steam egs image]
+    Dev::Deps::Registry::INTEGRATIONS.select(&:publishes?).map(&:symbol) == %i[bundler brew ficsit gh runners steam egs image]
     Dev::Deps::Registry::INTEGRATIONS.select(&:publishes?).map(&:channel_name).uniq.size == Dev::Deps::Registry::INTEGRATIONS.count(&:publishes?)
-    Dev::Deps::Registry::INTEGRATIONS.select(&:publishes?).reject { |entry| entry.symbol == :gh }.all? { |entry| entry.reached_by == Dev::Deps::Registry::Reach::Pin }
+    Dev::Deps::Registry::INTEGRATIONS.select(&:publishes?).reject { |entry| %i[gh runners].include?(entry.symbol) }
+      .all? { |entry| entry.reached_by == Dev::Deps::Registry::Reach::Pin }
+  end
+
+  test "runners (dev#1084) deploys a fleet's plan to its hosts and is reached by declaring the channel: the one row the fleet has outside lib/dev/fleet" do
+    Given
+    runners = Dev::Deps::Registry::INTEGRATIONS.find { |entry| entry.symbol == :runners }
+
+    Expect
+    runners.publisher == Dev::Fleet::Publisher
+    runners.publisher_needs == %i[project_root ui]
+    runners.channel_name == "runners"
+    runners.reached_by == Dev::Deps::Registry::Reach::Declaration
+    runners.integration.nil? && runners.scheme.nil?
+    Dev::Deps::Registry.publishers(project_root: Pathname("/tmp"), pinned: [], declared: [], ui: RecordingUi.new) == {}
+    Dev::Deps::Registry.publishers(project_root: Pathname("/tmp"), pinned: [], declared: ["runners"], ui: RecordingUi.new).fetch("runners")
+      .is_a?(Dev::Fleet::Publisher)
+    !Dev::Deps::Registry.publisher_reach.key?("runners")
   end
 
   test "gh (dev#655) publishes to the project's own releases and is reached by declaring the channel, never by a pin: the destination is every releasing project's" do

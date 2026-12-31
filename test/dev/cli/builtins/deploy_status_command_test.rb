@@ -6,6 +6,7 @@ require "dev/cli/builtins/deploy_status_command"
 require "dev/lifecycle"
 require "support/fake_gh"
 require "support/lifecycle_fixtures"
+require "support/recording_publisher"
 require "stringio"
 
 # `dev deploy status` over the ledger with a scripted forge (FakeGh): one
@@ -34,8 +35,19 @@ class Dev::Cli::Builtins::DeployStatusCommandTest < Minitest::Test
     [channel("staging", "cellbound-3d-win64-dev"), channel("steam", "cellbound-3d-steamworks"), channel("rubygems", "rspock")]
   end
 
-  def command
-    Dev::Cli::Builtins::DeployStatusCommand.new(channels:, deployments: Dev::Lifecycle::GithubDeployments.new(gh: @gh), out: @out)
+  # A publisher reading its destination back: one line per fact, from
+  # the deployment it is handed.
+  class ReadingBackPublisher < RecordingPublisher
+    attr_reader :asked
+
+    def status(deployment)
+      (@asked ||= []) << deployment
+      ["✓ mac1: applied at #{deployment.record.facts.fetch("generation")}", "… mac2: pending"]
+    end
+  end
+
+  def command(publishers: {})
+    Dev::Cli::Builtins::DeployStatusCommand.new(channels:, deployments: Dev::Lifecycle::GithubDeployments.new(gh: @gh), publishers:, out: @out)
   end
 
   def context
@@ -78,6 +90,32 @@ class Dev::Cli::Builtins::DeployStatusCommandTest < Minitest::Test
                 cellbound-3d-steamworks-win64-release (1.2.3+0123456789ab)
       rubygems  – nothing deployed
     OUT
+  end
+
+  test "a channel's publisher reads the destination back under the ledger's lines, handed the deployment with its facts; a channel with no publisher to ask prints the ledger alone" do
+    Given "staging's record carries facts; its publisher reads them back, steam's has no publisher here (faulted at load)"
+    recorded = deployment(41, ref: "v2.4.0", track: "live", builds: [["cellbound-3d-win64-dev", "2.4.0+3f2a1c9d8e7b"]])
+    recorded["payload"]["receipt"] = { "generation" => "2.4.0" }
+    forge_lists("staging", [recorded], status: { "state" => "failure", "description" => "did not reach every host" })
+    forge_lists("steam", [deployment(40, ref: "0123456789ab", track: "testing", builds: [["cellbound-3d-steamworks-win64-release", "1.2.3+0123456789ab"]])],
+      status: { "state" => "success", "description" => "steamcmd" })
+    forge_lists("rubygems", [])
+    reading = ReadingBackPublisher.new
+
+    When
+    command(publishers: { "staging" => reading, "rubygems" => ReadingBackPublisher.new }).call(args: no_args, context:)
+
+    Then "the publisher's lines sit with the builds; a channel with nothing deployed asks its publisher nothing"
+    @out.string == <<~OUT
+      staging   ✗ live from v2.4.0 at 2026-11-05 17:02 UTC — failed: did not reach every host
+                cellbound-3d-win64-dev (2.4.0+3f2a1c9d8e7b)
+                ✓ mac1: applied at 2.4.0
+                … mac2: pending
+      steam     ✓ testing from 0123456789ab at 2026-11-05 17:02 UTC — steamcmd
+                cellbound-3d-steamworks-win64-release (1.2.3+0123456789ab)
+      rubygems  – nothing deployed
+    OUT
+    reading.asked.map(&:id) == [41]
   end
 
   test "--release V asks each channel for the release's tag only: the checklist of which channels carry it" do

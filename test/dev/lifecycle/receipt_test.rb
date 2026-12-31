@@ -29,6 +29,18 @@ class Dev::Lifecycle::ReceiptTest < Minitest::Test
     receipt == Dev::Lifecycle::Receipt.new(summary: "formula at 1.2.0", hint: "To update locally: brew upgrade dev")
   end
 
+  test "a receipt may carry facts — what the publisher read back, for the deployment's record — which tell receipts apart; none by default" do
+    Given
+    facts = { "hosts" => { "mac1" => { "run" => 41 } } }
+    receipt = Dev::Lifecycle::Receipt.new(summary: "d3mlabs/fleet@2.4.0: applied on mac1", facts: facts)
+
+    Expect
+    receipt.facts == facts
+    Dev::Lifecycle::Receipt.new(summary: "d3mlabs/fleet@2.4.0: applied on mac1").facts == {}
+    receipt != Dev::Lifecycle::Receipt.new(summary: "d3mlabs/fleet@2.4.0: applied on mac1")
+    receipt == Dev::Lifecycle::Receipt.new(summary: "d3mlabs/fleet@2.4.0: applied on mac1", facts: facts)
+  end
+
   test "a receipt that says nothing is refused" do
     When
     Dev::Lifecycle::Receipt.new(summary: "  ")

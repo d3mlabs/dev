@@ -18,11 +18,12 @@ module Dev
     # (HostVerbs: `unregister` for a slot the plan drops, `register --dir
     # <the same dir>` for one it keeps, so the slot's `_work` stays warm);
     # a slot the plan adds or a family nothing holds is enrolled without
-    # a wait, since nothing runs there yet. Then the groups: each repo
-    # the plan adds is granted, each it drops revoked. Last, every slot
-    # of a family the plan declares has its record stamped with the
-    # fleet and the generation (SlotRegistration#held_by) — the one write
-    # an apply of a plan the host already matches makes.
+    # a wait, since nothing runs there yet. Last, every slot of a family
+    # the plan declares has its record stamped with the fleet and the
+    # generation (SlotRegistration#held_by) — the one write an apply of a
+    # plan the host already matches makes. The runner groups are not
+    # touched: they are the deployer's (Diff::GroupState), written by
+    # `dev deploy runners` before any host's apply.
     #
     # A slot still busy when its wait runs out is left as it is and
     # named; the rest of the diff is applied, and the apply ends raising
@@ -89,7 +90,6 @@ module Dev
         diff.retires.each { |retire| retire!(retire, busy, ui) }
         diff.amends.each { |amend| amend!(plan, amend, busy, ui) }
         diff.enrolls.each { |enroll| enroll!(plan, enroll, ui) }
-        diff.groups.each { |change| converge_group!(change, ui) }
         stamp!(plan, diff, busy, ui)
         return if busy.empty?
 
@@ -140,18 +140,6 @@ module Dev
         ui.frame("enroll #{enroll.id}") do
           @verbs.register_family(plan: plan, family: enroll.family)
           ui.note("{{v}} #{enroll.family.slots} slot#{"s" if enroll.family.slots != 1} enrolled")
-        end
-      end
-
-      # @param change [Diff::GroupChange]
-      # @param ui [Ui]
-      sig { params(change: Diff::GroupChange, ui: Ui).void }
-      def converge_group!(change, ui)
-        return if change.add.empty? && change.remove.empty?
-
-        ui.frame("group #{change.id}") do
-          change.add.each { |repo| @verbs.grant(repo: repo, group: change.id, revoke: false) }
-          change.remove.each { |repo| @verbs.grant(repo: repo, group: change.id, revoke: true) }
         end
       end
 

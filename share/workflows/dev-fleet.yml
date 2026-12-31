@@ -1,0 +1,70 @@
+# mirrored from dev share/workflows/dev-fleet.yml — do not hand-edit; run `dev fleet init` to update
+#
+# The fleet workflow stub dev ships (plans#105; dev#1084): the job `dev
+# deploy runners` dispatches on this fleet repo, once per host the plan
+# declares, landing on that host's management slot — the one runner it
+# enrolled here by `dev runner join`, labelled `fleet` and `host-<name>`
+# — to run `dev runner apply` (or `plan`, for a `--dry-run`) as the
+# operator. `dev fleet init` writes this file; a copy carrying the
+# marker above is dev's to update, one without it is the repo's. The job
+# is dev's generic fleet workflow, by reference: `@v0` is dev's gh
+# channel's series head — the `^0` constraint in the one syntax Actions
+# resolves — moved only by `dev deploy gh` from an immutable dev release,
+# never by a merge to main. A major bump is an edit here. The body
+# (d3mlabs/dev/.github/workflows/dev-fleet.yml) is what runs: it downloads
+# the plan's archive from this repo's release with the job's own token
+# and runs the verb on it, the host's frame landing in the job summary.
+#
+# `workflow_dispatch` returns no run id, so the run is named from the
+# inputs and the publisher finds it by that name: `fleet <verb> <host>
+# <generation> <id>`. The concurrency group serialises the dispatches to
+# one host (`fleet-host-<name>`) and cancels none: an apply under way
+# finishes before the next begins, and a `plan` queued behind it reads
+# the host as the apply left it.
+name: dev fleet
+run-name: "${{ format('fleet {0} {1} {2} {3}', inputs.verb, inputs.host, inputs.generation, inputs.id) }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      host:
+        description: "the host to apply on, by the name the fleet knows it (the pools file's `hosts:` key); the job lands on its management slot"
+        required: true
+        type: string
+      generation:
+        description: "the plan's version — the release `v<generation>` the archive is downloaded from"
+        required: true
+        type: string
+      verb:
+        description: "`apply` performs the plan on the host; `plan` prints what it would change and writes nothing"
+        required: true
+        type: string
+      asset:
+        description: "the plan archive's name on the release (`fleet-<generation>.zip`)"
+        required: true
+        type: string
+      id:
+        description: "the dispatch id the publisher minted (`<utc instant>-<nonce>`); the run is named from it"
+        required: true
+        type: string
+
+concurrency:
+  group: "${{ format('fleet-host-{0}', inputs.host) }}"
+  cancel-in-progress: false
+
+# The job's own token reads this repo's release and nothing else. What
+# the verb writes — the host's enrollments, at GitHub the runners it
+# registers — it writes as the operator the management slot runs as,
+# with the operator's own gh login on the host.
+permissions:
+  contents: read
+
+jobs:
+  fleet:
+    uses: d3mlabs/dev/.github/workflows/dev-fleet.yml@v0
+    with:
+      host: ${{ inputs.host }}
+      generation: ${{ inputs.generation }}
+      verb: ${{ inputs.verb }}
+      asset: ${{ inputs.asset }}
+      id: ${{ inputs.id }}

@@ -4,7 +4,6 @@
 require "test_helper"
 require "stringio"
 require "support/fleet_fixtures"
-require "dev/cli/builtins/runner_grant_command"
 require "dev/cli/builtins/runner_register_command"
 require "dev/cli/builtins/runner_unregister_command"
 require "dev/cli/execution_context"
@@ -43,20 +42,14 @@ class Dev::Cli::FleetHostVerbsTest < Minitest::Test
     include Recording
   end
 
-  class RecordingGrant < Dev::Cli::Builtins::RunnerGrantCommand
-    include Recording
-  end
-
   def setup
     @context = Dev::Cli::ExecutionContext.new(ui: Dev::NoUi.new(out: StringIO.new), project: nil)
     @registers = []
     @unregister = RecordingUnregister.new(runner_user_factory: ->(_ui) { nil })
-    @grant = RecordingGrant.new(runner_user_factory: ->(_ui) { nil })
     @verbs = Dev::Cli::FleetHostVerbs.new(
       context: @context,
       register_factory: ->(role_resolver) { RecordingRegister.new(role_resolver: role_resolver).tap { |command| @registers << command } },
       unregister: @unregister,
-      grant: @grant,
     )
   end
 
@@ -143,17 +136,5 @@ class Dev::Cli::FleetHostVerbsTest < Minitest::Test
 
     Then
     @unregister.calls == [{ words: ["d3mlabs:ai-flow:agent:3", "--yes"], context: @context }]
-  end
-
-  test "a group's selection moves by `grant <repo> <org>:<group>`, `--revoke` to take a repo out" do
-    When
-    @verbs.grant(repo: "d3mlabs/plans", group: id("d3mlabs:ai-flow"), revoke: false)
-    @verbs.grant(repo: "d3mlabs/retired", group: id("d3mlabs:ai-flow"), revoke: true)
-
-    Then
-    @grant.calls == [
-      { words: ["d3mlabs/plans", "d3mlabs:ai-flow"], context: @context },
-      { words: ["d3mlabs/retired", "d3mlabs:ai-flow", "--revoke"], context: @context },
-    ]
   end
 end

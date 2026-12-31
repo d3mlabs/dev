@@ -155,6 +155,32 @@ module Dev
         end
       end
 
+      # Reads a runner group as GitHub has it — the one read a host's
+      # frame and the fleet's deployer share, so both hold a group against
+      # the plan the same way.
+      class GroupReader
+        extend T::Sig
+
+        # @param registry [#group, #group_repositories] the GitHub boundary; T.untyped so tests fake it
+        sig { params(registry: T.untyped).void }
+        def initialize(registry:)
+          @registry = registry
+        end
+
+        # @param id [Dev::RunnerFamily::Id] a group's prefix id, `<org>:<group>`
+        # @return [Group, nil] the group as GitHub has it; nil when the org has none of that name
+        # @raise [Dev::RunnerRegistry::QueryError] when GitHub cannot be asked
+        sig { params(id: RunnerFamily::Id).returns(T.nilable(Group)) }
+        def read(id)
+          org = id.org
+          group = @registry.group(org: org, name: T.must(id.group))
+          return nil unless group
+
+          repos = group.selected? ? @registry.group_repositories(org: org, group_id: group.id).map(&:full_name) : []
+          Group.new(id: id, visibility: group.visibility, workflows: group.selected_workflows, repos: repos)
+        end
+      end
+
       # Reads the host: every enrollment RunnerDiscovery finds, GitHub's
       # record of each, and the runner groups asked for.
       class Reader
@@ -166,6 +192,7 @@ module Dev
         def initialize(discovery:, registry:)
           @discovery = discovery
           @registry = registry
+          @groups = T.let(GroupReader.new(registry:), GroupReader)
         end
 
         # @return [Enrolled] this host's families
@@ -188,12 +215,7 @@ module Dev
         # @raise [Dev::RunnerRegistry::QueryError] when GitHub cannot be asked
         sig { params(id: RunnerFamily::Id).returns(T.nilable(Group)) }
         def group(id)
-          org = id.org
-          group = @registry.group(org: org, name: T.must(id.group))
-          return nil unless group
-
-          repos = group.selected? ? @registry.group_repositories(org: org, group_id: group.id).map(&:full_name) : []
-          Group.new(id: id, visibility: group.visibility, workflows: group.selected_workflows, repos: repos)
+          @groups.read(id)
         end
       end
 

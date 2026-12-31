@@ -3,7 +3,9 @@
 
 require "pathname"
 require_relative "artifact_kind"
+require_relative "deployment"
 require_relative "head_strategy"
+require_relative "publisher_flag"
 require_relative "receipt"
 require_relative "shipment"
 require_relative "track"
@@ -50,10 +52,40 @@ module Dev
     # refuses an incomplete one there, naming the gap — before the archive
     # exists, not on the host installing it. The default accepts every
     # tree: most destinations take the archive as the bytes it is.
+    #
+    # A destination that takes more than the channel's options from dev.yml
+    # — a wait, a target of its own — adds **flags** to `deploy <channel>`
+    # (#flags): each sets one option for the deploy at hand, and the verb
+    # merges the value into the channel's options before asking anything
+    # of the publisher, so the publisher reads one vocabulary. And a
+    # destination that can be read back after a deploy says what it
+    # holds now (#status): `dev deploy status` prints each channel's
+    # record from the ledger, then whatever its publisher reads of the
+    # destination for that record — the default reads nothing.
     module Publisher
       extend T::Sig
       extend T::Helpers
       abstract!
+
+      # A publish that did part of its work and must end non-zero: what
+      # it did is the receipt, recorded as the failed deploy's facts, and
+      # the message is why it is not whole. A publisher raises it after
+      # its writes; the verb records the receipt with the failure, then
+      # lets it bubble.
+      class IncompleteError < RuntimeError
+        extend T::Sig
+
+        sig { returns(Receipt) }
+        attr_reader :receipt
+
+        # @param message [String] why the deploy is not whole
+        # @param receipt [Receipt] what landed, facts included
+        sig { params(message: String, receipt: Receipt).void }
+        def initialize(message, receipt:)
+          super(message)
+          @receipt = receipt
+        end
+      end
 
       # How the destination keeps its head. A fact about the destination,
       # fixed for the channel's kind, so no arguments: a publisher answers
@@ -128,6 +160,30 @@ module Dev
       sig { overridable.params(tree: Pathname, channel: Channel).void }
       def accept!(tree, channel:)
         _ = [tree, channel]
+      end
+
+      # The flags this publisher adds to `deploy <channel>`, each setting
+      # one of its options for the deploy at hand. None by default: most
+      # destinations take their configuration from dev.yml alone.
+      #
+      # @return [Array<PublisherFlag>]
+      sig { overridable.returns(T::Array[PublisherFlag]) }
+      def flags
+        []
+      end
+
+      # What the destination says now of a recorded deploy: one fact per
+      # line, in the publisher's words, read back from the destination —
+      # what `dev deploy status` prints under the channel's headline.
+      # Nothing by default: most destinations are not read back, and the
+      # ledger's record is the whole status.
+      #
+      # @param deployment [Deployment] the channel's latest record, as the ledger holds it
+      # @return [Array<String>] one fact per line; empty when the publisher reads nothing back
+      sig { overridable.params(deployment: Deployment).returns(T::Array[String]) }
+      def status(deployment)
+        _ = deployment
+        []
       end
     end
   end

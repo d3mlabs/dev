@@ -162,7 +162,7 @@ class Dev::Cli::FleetHostReaderTest < Minitest::Test
     reading.diff.host_declared?
     reading.diff.amends.first.kept.map(&:dir) == ["#{@home}/actions-runner-agent", "#{@runner_home}/actions-runner-agent-2"]
     reading.diff.amends.first.added.map(&:name) == ["box-agent-3"]
-    reading.diff.groups == []
+    reading.diff.groups.map(&:as_declared?) == [true]
     reading.enrolled.read.families.first.slots.length == 2
     registry.group_asks == [["d3mlabs", "ai-flow"]]
   end
@@ -180,7 +180,7 @@ class Dev::Cli::FleetHostReaderTest < Minitest::Test
 
     Then
     registry.group_asks == [["d3mlabs", "ai-flow"]]
-    declared.diff.groups.first.changes == ["absent at d3mlabs — register creates it"]
+    declared.diff.groups.first.drift == ["absent at d3mlabs"]
     elsewhere.group_asks == []
     !undeclared.diff.host_declared?
   end

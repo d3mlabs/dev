@@ -283,6 +283,83 @@ class Dev::Cli::Builtins::DeployCommandTest < Minitest::Test
     @out.string.end_with?("  recorded cellbound-3d-win64-release, cellbound-3d-linux64-release\nTo update locally: brew upgrade dev\n")
   end
 
+  # A publisher with a flag of its own (the fleet's `--wait`), a receipt
+  # carrying facts, and — when told to — a publish that lands in part.
+  class FlaggedPublisher < RecordingPublisher
+    attr_reader :channels
+
+    def initialize(incomplete: false)
+      super()
+      @incomplete = incomplete
+      @channels = []
+    end
+
+    def flags
+      [Dev::Lifecycle::PublisherFlag.new(name: "--wait", option: "wait", desc: "how long to watch")]
+    end
+
+    def publish(shipments, channel:, track:, scratch:)
+      @channels << channel
+      receipt = Dev::Lifecycle::Receipt.new(summary: "applied on mac1", facts: { "hosts" => { "mac1" => { "run" => 41 } } })
+      raise Dev::Lifecycle::Publisher::IncompleteError.new("mac2 not joined", receipt:) if @incomplete
+
+      receipt
+    end
+  end
+
+  test "a publisher's flag joins the verb's, its value laid over the channel's options for this deploy alone; the receipt's facts are recorded with the deploy (dev#1084)" do
+    Given
+    stamp("cellbound-3d-win64-release")
+    stamp("cellbound-3d-linux64-release")
+    forge_accepts
+    flagged = FlaggedPublisher.new
+    verb = command(steam_channel.with_options({ "wait" => "5m", "app" => 480 }), publishers: { "steam" => flagged })
+
+    When
+    execute(verb, "--wait", "2h")
+
+    Then
+    verb.flags.map(&:name) == ["--release", "--allow-stale", "--dry-run", "--wait", "--runner", "--container"]
+    flagged.channels.map(&:options) == [{ "wait" => "2h", "app" => 480 }]
+    @gh.posted.first["payload"]["receipt"] == { "hosts" => { "mac1" => { "run" => 41 } } }
+    @gh.posted.last == { "state" => "success", "description" => "applied on mac1" }
+  end
+
+  test "a publisher's flag rides a `--runner` dispatch with the selection flags, as typed" do
+    Given
+    @remote.install_workflow
+    verb = command(steam_channel, publishers: { "steam" => FlaggedPublisher.new })
+
+    When
+    execute(verb, "--runner", "gamebox", "--wait", "2h", "--release", "1.2.0")
+
+    Then
+    @remote.dispatched_verbs == "deploy steam --release 1.2.0 --wait 2h"
+  end
+
+  test "a publish that landed in part is recorded as a failed deploy with the receipt's facts and line, then its error bubbles: the deploy ends non-zero" do
+    Given
+    stamp("cellbound-3d-win64-release")
+    stamp("cellbound-3d-linux64-release")
+    forge_accepts
+
+    When
+    execute(command(steam_channel, publishers: { "steam" => FlaggedPublisher.new(incomplete: true) }))
+
+    Then
+    error = raises Dev::Lifecycle::Publisher::IncompleteError
+    error.message == "mac2 not joined"
+    @gh.posted.first["payload"]["receipt"] == { "hosts" => { "mac1" => { "run" => 41 } } }
+    @gh.posted.last == { "state" => "failure", "description" => "mac2 not joined" }
+  end
+
+  test "a channel bound with a fault or without a placement lends the verb no publisher flag: the flags are the selection's alone" do
+    Expect
+    command(steam_channel, fault: Dev::Cli::ChannelBinder::Fault.new(summary: "no publisher", message: "unbound")).flags.map(&:name) ==
+      ["--release", "--allow-stale", "--dry-run", "--runner", "--container"]
+    command(steam_channel, placement: nil).flags.map(&:name) == ["--release", "--allow-stale", "--dry-run", "--runner", "--container"]
+  end
+
   test "a target named after the channel is refused: a deploy is the channel, whole" do
     Given
     stamp("rspock")

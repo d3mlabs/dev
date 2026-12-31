@@ -7,7 +7,6 @@ require "tmpdir"
 require "support/fleet_fixtures"
 require "support/recording_ui"
 require "dev/cli/builtins/runner_apply_command"
-require "dev/cli/builtins/runner_grant_command"
 require "dev/cli/builtins/runner_register_command"
 require "dev/cli/builtins/runner_unregister_command"
 require "dev/cli/execution_context"
@@ -71,10 +70,6 @@ class Dev::Cli::Builtins::RunnerApplyCommandTest < Minitest::Test
 
     def unregister(slot:)
       @calls << [:unregister, slot.id.to_s]
-    end
-
-    def grant(repo:, group:, revoke:)
-      @calls << [revoke ? :revoke : :grant, repo]
     end
   end
 
@@ -294,7 +289,7 @@ class Dev::Cli::Builtins::RunnerApplyCommandTest < Minitest::Test
     Given "the builtins over fake host seams, and a family's resolver"
     register_factory = Dev::Cli::Builtins::RunnerApplyCommand.register_factory(runner_host_factory: ->(_ui) { raise "not built here" }, runner_user_factory: ->(_ui) { nil })
     factory = Dev::Cli::Builtins::RunnerApplyCommand.applier_factory(
-      register_factory: register_factory, unregister: Dev::Cli::Builtins::RunnerUnregisterCommand.new, grant: Dev::Cli::Builtins::RunnerGrantCommand.new,
+      register_factory: register_factory, unregister: Dev::Cli::Builtins::RunnerUnregisterCommand.new,
     )
     enrolled = Dev::Fleet::Enrolled::Reader.new(discovery: Dev::RunnerDiscovery.new(home: @home), registry: ApplyCommandRegistryFake.new)
     resolver = Dev::Cli::PlanRoleResolver.new(plan: fleet_plan, family: agent_family(2))

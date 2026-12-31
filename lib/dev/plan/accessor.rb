@@ -516,9 +516,8 @@ module Dev
       # @return [void]
       sig { void }
       def init
-        init_mirror(
-          "Plan workflow stub", DispatchWorkflow.new(root: @project_root).mirror,
-          created: "commit it so `dev plan build` can dispatch this repo's nodes."
+        DispatchWorkflow.new(root: @project_root).mirror.converge(
+          ui: @ui, title: "Plan workflow stub", created: "commit it so `dev plan build` can dispatch this repo's nodes.",
         )
       end
 
@@ -2778,35 +2777,6 @@ module Dev
         return "Reading #{@settings.plans_repo}'s open plans off GitHub" if issue.nil?
 
         "Reading #{issue}'s reach off GitHub"
-      end
-
-      # One mirror's frame: written when missing or stale, left when the
-      # repo owns it, and said so either way.
-      #
-      # @param title [String] what the frame calls the mirror
-      # @param mirror [Dev::Plan::Mirror]
-      # @param created [String] what the result says to do with a fresh copy
-      # @return [void]
-      sig { params(title: String, mirror: Mirror, created: String).void }
-      def init_mirror(title, mirror, created:)
-        path = mirror.path
-        @ui.frame("#{title} (#{path})") do
-          state = mirror.state
-          case state
-          when Mirror::State::Missing
-            mirror.write
-            @ui.note("{{v}} created #{path} — #{created}")
-          when Mirror::State::RepoOwned
-            @ui.note("#{path} is repo-owned (no dev marker) — left untouched.")
-          when Mirror::State::Current
-            @ui.note("{{v}} #{path} is up to date.")
-          when Mirror::State::Stale
-            mirror.write
-            @ui.note("{{v}} updated #{path} — review with `git diff`, then commit.")
-          else
-            T.absurd(state)
-          end
-        end
       end
 
       # @param path [Pathname] a linked plan file

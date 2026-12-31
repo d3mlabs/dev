@@ -33,4 +33,18 @@ class Dev::Lifecycle::WorkflowRunTest < Minitest::Test
     run_with(status: "queued") != Dev::Lifecycle::WorkflowRun.new(id: 43, url: "https://github.com/o/r/actions/runs/42", status: "queued", conclusion: nil)
     run_with(status: "queued") != 42
   end
+
+  test "a run carries when the forge created and last updated it, absent by default, and they tell runs apart" do
+    Given
+    created = Time.utc(2026, 12, 31, 18, 0, 0)
+    updated = Time.utc(2026, 12, 31, 18, 4, 0)
+    timed = Dev::Lifecycle::WorkflowRun.new(id: 42, url: "https://github.com/o/r/actions/runs/42", status: "completed", conclusion: "success",
+      created_at: created, updated_at: updated)
+
+    Expect
+    timed.created_at == created && timed.updated_at == updated
+    run_with(status: "completed", conclusion: "success").created_at.nil?
+    run_with(status: "completed", conclusion: "success").updated_at.nil?
+    timed != run_with(status: "completed", conclusion: "success")
+  end
 end

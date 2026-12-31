@@ -781,6 +781,16 @@ module Dev
         package = Builtins::PackageCommand.new(selector:, dispatcher:, listing:, ports:, store:, build:, channels: with_protocol, out: @out)
         verbs = T.let({ "build" => build, "run" => run, "package" => package }, T::Hash[String, Command])
         manifest.checks.each { |verb, pattern| verbs[verb] = Builtins::CheckVerbCommand.new(verb:, pattern:, run:) }
+        # A fleet repo — one with a `builder: fleet` target — carries the
+        # workflow its deploy dispatches; `fleet init` writes it.
+        if targets.any? { |declaration| declaration.builder.is_a?(Lifecycle::BuilderSpec::Fleet) }
+          verbs["fleet"] = CommandGroup.new(
+            path: ["fleet"],
+            desc: "The fleet repo's own: write the workflow `dev deploy runners` dispatches on each host",
+            category: Command::Category::Lifecycle,
+            children: { "init" => Builtins::FleetInitCommand.new },
+          )
+        end
         # The forge's release archive is built lazily: a project with neither
         # `release:` nor channels never asks for a Gh.
         releases = T.let(nil, T.nilable(Lifecycle::GithubReleases))
@@ -821,9 +831,15 @@ module Dev
           )
           [name, command]
         end
+        # `status` asks each channel's publisher what it reads back of a
+        # deploy; a channel without a placement — faulted, or unbound on an
+        # unreadable lock — has none to ask, and the ledger's line stands.
+        status_publishers = bindings.channels.values.select(&:placement).to_h { |bound| [bound.channel.name, ports.publisher_for(bound.channel)] }
         verbs["deploy"] = Builtins::DeployAllCommand.new(
           channels:,
-          status: Builtins::DeployStatusCommand.new(channels: bindings.channels.values.map(&:channel), deployments:, out: @out),
+          status: Builtins::DeployStatusCommand.new(
+            channels: bindings.channels.values.map(&:channel), deployments:, publishers: status_publishers, out: @out,
+          ),
           offered: bindings.offered,
         )
         verbs
@@ -895,7 +911,6 @@ module Dev
                 applier_factory: Builtins::RunnerApplyCommand.applier_factory(
                   register_factory: Builtins::RunnerApplyCommand.register_factory(runner_host_factory:, runner_user_factory:),
                   unregister: Builtins::RunnerUnregisterCommand.new(runner_user_factory:),
-                  grant: Builtins::RunnerGrantCommand.new(runner_user_factory:),
                 ),
               ),
             },

@@ -282,7 +282,7 @@ class Dev::Fleet::DiffTest < Minitest::Test
       "now confined (as ai-agent); record no fleet → d3mlabs/fleet@2.4.0"
   end
 
-  test "a group whose selection moved is a group change — grant the added repos, revoke the dropped — and re-enrolls no slot" do
+  test "a group as GitHub holds it is reported, never written: selection drift names the deployer and re-enrolls no slot" do
     Given "GitHub selects dev and a retired repo; the plan selects dev and plans"
     github = github_agent_group(repos: ["d3mlabs/dev", "d3mlabs/retired"])
     slots = [enrolled_agent_slot(1, registration: agent_registration(fleet: FLEET, generation: GENERATION))]
@@ -292,16 +292,16 @@ class Dev::Fleet::DiffTest < Minitest::Test
 
     Then
     result.groups.length == 1
-    change = result.groups.first
-    change.add == ["d3mlabs/plans"]
-    change.remove == ["d3mlabs/retired"]
-    change.changes == []
-    change.to_s == "group d3mlabs:ai-flow: grant d3mlabs/plans; revoke d3mlabs/retired"
+    state = result.groups.first
+    !state.as_declared?
+    state.drift == ["selection lacks d3mlabs/plans", "selection has d3mlabs/retired"]
+    state.to_s == "group d3mlabs:ai-flow: selection lacks d3mlabs/plans; selection has d3mlabs/retired — the deployer's: " \
+      "`dev deploy runners` at d3mlabs/fleet"
     result.amends == [] && result.unchanged == [id("d3mlabs:ai-flow:agent")]
-    !result.empty?
+    result.empty?
   end
 
-  test "a group whose pins moved re-enrolls the families in it, so register re-converges the group" do
+  test "a group whose pins moved is drift the host observes; the families in it stand, since the pin is the group's" do
     Given
     github = github_agent_group(workflows: ["d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/heads/main"])
     slots = [enrolled_agent_slot(1, registration: agent_registration(fleet: FLEET, generation: GENERATION))]
@@ -310,18 +310,23 @@ class Dev::Fleet::DiffTest < Minitest::Test
     result = diff(fleet_plan(families: [agent_family(1)]), slots, groups: { id("d3mlabs:ai-flow") => github })
 
     Then
-    result.groups.first.changes == ["pins d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/heads/main → #{AGENT_PIN}"]
-    result.amends.first.re_enrolls?
-    result.amends.first.changes == ["group d3mlabs:ai-flow: pins d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/heads/main → #{AGENT_PIN}"]
+    result.groups.first.drift == ["pinned to d3mlabs/ai-flow/.github/workflows/ai-commands.yml@refs/heads/main, not #{AGENT_PIN}"]
+    result.amends == []
+    result.unchanged == [id("d3mlabs:ai-flow:agent")]
   end
 
-  test "a group the org lacks is created by register: every repo of the plan is to be granted" do
+  test "a group the org lacks, or holds at another visibility, is drift naming the deployer; one as declared says so" do
     When
-    result = diff(fleet_plan(families: [agent_family(1)]), [], groups: { id("d3mlabs:ai-flow") => nil })
+    absent = diff(fleet_plan(families: [agent_family(1)]), [], groups: { id("d3mlabs:ai-flow") => nil })
+    visibility = diff(fleet_plan(families: [agent_family(1)]), [],
+      groups: { id("d3mlabs:ai-flow") => github_agent_group(visibility: "all", workflows: [], repos: []) })
+    declared = diff(fleet_plan(families: [agent_family(1)]), [])
 
     Then
-    result.groups.first.changes == ["absent at d3mlabs — register creates it"]
-    result.groups.first.add == ["d3mlabs/dev", "d3mlabs/plans"]
+    absent.groups.first.drift == ["absent at d3mlabs"]
+    visibility.groups.first.drift == ["visibility all, not selected", "pinned to nothing, not #{AGENT_PIN}", "selection lacks d3mlabs/dev, d3mlabs/plans"]
+    declared.groups.first.as_declared?
+    declared.groups.first.to_s == "group d3mlabs:ai-flow as declared"
   end
 
   test "a group no family of this host sits in is not this host's to converge, whatever GitHub holds" do
@@ -359,7 +364,7 @@ class Dev::Fleet::DiffTest < Minitest::Test
     diff(fleet_plan, slots) != diff(fleet_plan, slots + [enrolled_snappy_slot])
   end
 
-  test "an enroll, a retire, another owner's family and a group change are values: equal by what they name" do
+  test "an enroll, a retire, another owner's family and a group state are values: equal by what they name" do
     Given
     slot = ->(n) { DIFF::Slot.new(id: id("d3mlabs:ai-flow:agent:#{n}"), name: "box-agent-#{n}", dir: "/home/runner/actions-runner-agent-#{n}", enrolled: true) }
 
@@ -371,8 +376,8 @@ class Dev::Fleet::DiffTest < Minitest::Test
     assert_value_semantics(DIFF::AnotherOwners.new(id: id("JPDuchesne/snappy:build-host")),
       equal_to: DIFF::AnotherOwners.new(id: id("JPDuchesne/snappy:build-host")),
       unequal_to: [DIFF::AnotherOwners.new(id: id("JPDuchesne/snappy:agent"))])
-    assert_value_semantics(DIFF::GroupChange.new(group: agent_group, add: ["d3mlabs/ai-flow"], remove: [], changes: []),
-      equal_to: DIFF::GroupChange.new(group: agent_group, add: ["d3mlabs/ai-flow"], remove: [], changes: []),
-      unequal_to: [DIFF::GroupChange.new(group: agent_group, add: [], remove: ["d3mlabs/ai-flow"], changes: [])])
+    assert_value_semantics(DIFF::GroupState.new(group: agent_group, fleet: FLEET, drift: ["absent at d3mlabs"]),
+      equal_to: DIFF::GroupState.new(group: agent_group, fleet: FLEET, drift: ["absent at d3mlabs"]),
+      unequal_to: [DIFF::GroupState.new(group: agent_group, fleet: FLEET, drift: [])])
   end
 end

@@ -12,11 +12,13 @@ module Dev
       # where, read from the deployment ledger on the forge —
       # per channel, its most recent GitHub Deployment: the track, the ref
       # it was made from, when, how it ended and the publisher's receipt,
-      # then the builds that shipped with their ids. With `--release V` the
-      # same per channel for the release's tag only — the checklist of which
-      # channels carry that release. A child of the `deploy` group beside
-      # the channels, which is why no channel may be named `status`
-      # (ChannelParser).
+      # then the builds that shipped with their ids, then what the channel's
+      # publisher reads back of that deploy at its destination
+      # (Publisher#status — one line per fact; nothing for most). With
+      # `--release V` the same per channel for the release's tag only — the
+      # checklist of which channels carry that release. A child of the
+      # `deploy` group beside the channels, which is why no channel may be
+      # named `status` (ChannelParser).
       #
       # Status is the channel's, not the release's: the release records
       # what the cut made, the ledger what each channel received; `dev
@@ -34,12 +36,20 @@ module Dev
 
         # @param channels [Array<Lifecycle::Channel>] the project's channels, in declaration order
         # @param deployments [Lifecycle::GithubDeployments] the ledger
+        # @param publishers [Hash{String => Lifecycle::Publisher}] each channel's publisher by the
+        #   channel's name, for what it reads back of a deploy; a channel absent here (faulted at load) is read from the ledger alone
         # @param out [IO, StringIO]
-        sig { params(channels: T::Array[Lifecycle::Channel], deployments: Lifecycle::GithubDeployments, out: T.any(IO, StringIO)).void }
-        def initialize(channels:, deployments:, out: $stdout)
+        sig do
+          params(
+            channels: T::Array[Lifecycle::Channel], deployments: Lifecycle::GithubDeployments,
+            publishers: T::Hash[String, Lifecycle::Publisher], out: T.any(IO, StringIO),
+          ).void
+        end
+        def initialize(channels:, deployments:, publishers: {}, out: $stdout)
           super()
           @channels = channels
           @deployments = deployments
+          @publishers = publishers
           @out = out
         end
 
@@ -80,6 +90,7 @@ module Dev
 
             @out.puts "#{channel.name.ljust(width)}  #{headline(latest)}"
             latest.record.builds.each { |shipped| @out.puts "#{" " * width}  #{shipped}" }
+            read_back(channel, latest).each { |line| @out.puts "#{" " * width}  #{line}" }
           end
         end
 
@@ -106,6 +117,18 @@ module Dev
           else
             "… #{state} #{provenance}"
           end
+        end
+
+        # What the channel's publisher reads back of the deploy at its
+        # destination; nothing for a channel with no publisher to ask.
+        #
+        # @param channel [Lifecycle::Channel]
+        # @param deployment [Lifecycle::Deployment]
+        # @return [Array<String>]
+        sig { params(channel: Lifecycle::Channel, deployment: Lifecycle::Deployment).returns(T::Array[String]) }
+        def read_back(channel, deployment)
+          publisher = @publishers[channel.name]
+          publisher ? publisher.status(deployment) : []
         end
       end
     end

@@ -4,9 +4,7 @@
 require "dev/fleet/diff"
 require "dev/fleet/host_verbs"
 require "dev/fleet/plan"
-require "dev/runner_family/id"
 require "dev/runner_role"
-require_relative "builtins/runner_grant_command"
 require_relative "builtins/runner_register_command"
 require_relative "builtins/runner_unregister_command"
 require_relative "execution_context"
@@ -17,18 +15,18 @@ require_relative "role_resolver"
 module Dev
   module Cli
     # Dev::Fleet::HostVerbs bound to plans#95's builtins: each transition
-    # `dev runner apply` performs is one `register`, `unregister` or
-    # `grant` run, spelled as an operator would type it and parsed
-    # through the verb's own flag vocabulary — so an apply does what the
-    # by-hand command does, refusals included. A family the plan
-    # declares enrolls whole (`register --role <address> --slots <n>`);
-    # a kept or added slot enrolls in its own dir under its own name
-    # (`--dir <dir> --name <name>`: an existing dir is re-enrolled in
-    # place, its `_work` kept); a slot the plan drops is `unregister
-    # <slot id> --yes`; a group's selection moves by `grant <repo>
-    # <org>:<group> [--revoke]`. `register` reads the family's role from
-    # the plan (PlanRoleResolver) — the pinned address is the plan's to
-    # answer, and the record written for the slot keeps it.
+    # `dev runner apply` performs is one `register` or `unregister` run,
+    # spelled as an operator would type it and parsed through the verb's
+    # own flag vocabulary — so an apply does what the by-hand command
+    # does, refusals included. A family the plan declares enrolls whole
+    # (`register --role <address> --slots <n>`); a kept or added slot
+    # enrolls in its own dir under its own name (`--dir <dir> --name
+    # <name>`: an existing dir is re-enrolled in place, its `_work`
+    # kept); a slot the plan drops is `unregister <slot id> --yes`.
+    # `register` reads the family's role from the plan (PlanRoleResolver)
+    # — the pinned address is the plan's to answer, and the record
+    # written for the slot keeps it. The runner groups are not a host's
+    # verb: `dev deploy runners` converges them at the fleet repo.
     #
     # A repo-scoped family is the repo's own lane (`--repo <owner/repo>`);
     # an org family's pinned role is its project's org's; a builtin role
@@ -45,20 +43,17 @@ module Dev
       # @param context [ExecutionContext] the apply's own: the Ui each verb speaks on, the project (if any) register derives a repo from
       # @param register_factory [RegisterFactory]
       # @param unregister [Builtins::RunnerUnregisterCommand]
-      # @param grant [Builtins::RunnerGrantCommand]
       # @param vocabulary [FlagVocabulary] parses each verb's words as the service would
       sig do
         params(
-          context: ExecutionContext, register_factory: RegisterFactory, unregister: Builtins::RunnerUnregisterCommand,
-          grant: Builtins::RunnerGrantCommand, vocabulary: FlagVocabulary,
+          context: ExecutionContext, register_factory: RegisterFactory, unregister: Builtins::RunnerUnregisterCommand, vocabulary: FlagVocabulary,
         ).void
       end
-      def initialize(context:, register_factory:, unregister:, grant:, vocabulary: FlagVocabulary.new)
+      def initialize(context:, register_factory:, unregister:, vocabulary: FlagVocabulary.new)
         super()
         @context = context
         @register_factory = register_factory
         @unregister = unregister
-        @grant = grant
         @vocabulary = vocabulary
       end
 
@@ -75,13 +70,6 @@ module Dev
       sig { override.params(slot: Dev::Fleet::Diff::Slot).void }
       def unregister(slot:)
         run(@unregister, ["unregister"], [slot.id.to_s, Builtins::RunnerUnregisterCommand::YES_FLAG])
-      end
-
-      sig { override.params(repo: String, group: RunnerFamily::Id, revoke: T::Boolean).void }
-      def grant(repo:, group:, revoke:)
-        words = [repo, group.to_s]
-        words << Builtins::RunnerGrantCommand::REVOKE_FLAG if revoke
-        run(@grant, ["grant"], words)
       end
 
       private
