@@ -69,6 +69,59 @@ class Dev::Plan::BoardTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  # plans#139, *driving is claiming* (dev#1300): the model derives under
+  # the record's identity as the pass does, and reads the board's standing
+  # to the plan off the same fact — the driver of the ref the build stands on.
+  test "BoardModel.derive under an identity — #{label}: the leaves derive as the pass derives them, and the standing reads the root's driver against the identity" do
+    Given "a plan of one ready leaf, assigned as given, pulled under a checkout"
+    dir = Pathname(Dir.mktmpdir("dev-plan-board-"))
+    pull_files(dir, leaf_plan(assignees: assignees))
+    reach = Dev::Plan::GraphReader.new(store: Dev::Plan::LocalStore.new(directory: Dev::Plan::Workspace.plans_dir_of(dir))).reach(ref("plans#1"))
+
+    When
+    model = Dev::Plan::BoardModel.derive(reach: reach, runs: {}, upstream: false, identity: Dev::Plan::DriverIdentity.new(login: "operator"))
+
+    Then
+    [model.row(ref("demo#10")).state, model.row(ref("demo#10")).reason] == [leaf_state, reason]
+    model.standing == Dev::Plan::BoardModel::Standing.new(driver: driver && Dev::Plan::DriverIdentity.new(login: driver), observing: observing)
+    model.standing.unowned? == driver.nil?
+    model.lull? == lull
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                                  | assignees    | leaf_state      | reason                                         | driver     | observing | lull
+    "the identity drives the plan"         | ["operator"] | State::Ready    | nil                                            | "operator" | false     | false
+    "another identity drives it: observed" | ["alice"]    | State::DrivenBy | "driven by `alice`"                            | "alice"    | true      | true
+    "nobody drives it: unowned"            | []           | State::DrivenBy | "no driver — not driven until one is assigned" | nil        | false     | true
+  end
+
+  test "a readback re-derives under the identity: a hold on an observed leaf reads held, its lift reads driven-by again; without an identity, or off the stream, there is no driver rule and no standing" do
+    Given
+    dir = Pathname(Dir.mktmpdir("dev-plan-board-"))
+    pull_files(dir, leaf_plan(assignees: ["alice"]))
+    reach = Dev::Plan::GraphReader.new(store: Dev::Plan::LocalStore.new(directory: Dev::Plan::Workspace.plans_dir_of(dir))).reach(ref("plans#1"))
+    model = Dev::Plan::BoardModel.derive(reach: reach, runs: {}, upstream: false, identity: Dev::Plan::DriverIdentity.new(login: "operator"))
+    unidentified = Dev::Plan::BoardModel.derive(reach: reach, runs: {}, upstream: false)
+
+    When
+    model.apply_labels(ref("demo#10"), ["held"])
+    held = model.row(ref("demo#10")).state
+    model.apply_labels(ref("demo#10"), [])
+    lifted = model.row(ref("demo#10")).state
+
+    Then
+    held == State::Held
+    lifted == State::DrivenBy
+    unidentified.row(ref("demo#10")).state == State::Ready
+    unidentified.standing.nil?
+    Dev::Plan::BoardModel.new(rows: stream_facts.rows).standing.nil?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   # The root is counted through its rows, never beside them (dev#1282).
   test "a board with the plans' rows counts as the same rows without them — #{label}: the lull, its count, a pass in flight and a plan's progress" do
     Given "the plan pulled under a checkout in the posture given"

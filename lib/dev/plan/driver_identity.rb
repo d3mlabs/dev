@@ -48,6 +48,10 @@ module Dev
       # constant, not a setting: a deployment that drives as another
       # identity still hands work to the org's agent.
       BUILD_USER_LOGIN = "d3mlabs-buildhost"
+      # What a surface says of a node nobody drives — no driving assignee
+      # on it or any ancestor — where it would name the driver (`caption`):
+      # `graph`'s rows and the board's footer say it in these words.
+      NO_DRIVER = "no driver"
       # Where the identity is declared, as a refusal names it.
       SETTING = T.let(
         "#{Dev::Settings::PLAN_DRIVER_KEY} (#{Dev::Settings::KNOWN_KEYS.fetch(Dev::Settings::PLAN_DRIVER_KEY)}, the user file, or the system file " \
@@ -132,6 +136,17 @@ module Dev
       sig { returns(String) }
       def to_s
         login
+      end
+
+      # How a surface names whose a node is (plans#139, *the driver is
+      # the assignee*): `graph`'s rows say it of every node (dev#1295),
+      # and the board's footer of the plan it observes (dev#1300) — one
+      # spelling, so a reader of either knows the other's.
+      #
+      # @return [String] `driver <login>`
+      sig { returns(String) }
+      def caption
+        "driver #{login}"
       end
 
       sig { override.returns(T::Array[T.anything]) }

@@ -1482,7 +1482,14 @@ module Dev
       # `b` lifts its flag; a check failure is a `✗` row on the board,
       # not a refusal, and the ref's marks are kept — a held plan opens
       # held, `r` on a node lifts its own, `dev plan resume <ref>` the
-      # plan's. `q` with nothing in flight ends the driver, nothing
+      # plan's. Opening is looking (plans#139, *driving is claiming*;
+      # dev#1300): the verb claims nothing — on a plan nobody drives the
+      # footer says `b` claims and drives; on a plan another identity
+      # drives the board is in observe mode, every node derived and
+      # drawn, that relay's runs listed by name, nothing dispatched on
+      # any pass, the footer naming the owner and `b` refused naming
+      # them, while `h` and `r` still write the label. `q` with nothing
+      # in flight ends the driver, nothing
       # dispatched and nothing written to GitHub, its tally printed; with
       # a pass in flight `q` detaches as on any build, the driver listed
       # by `dev plan watch`. A ref whose driver is already running on

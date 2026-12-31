@@ -2467,6 +2467,27 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  # dev#1300: the board's footer and `graph`'s rows name a plan's driver
+  # in one spelling, `DriverIdentity#caption`.
+  test "graph over a plan another identity drives names the owner on every row in the words the board's footer names them by" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    alice = Dev::Plan::DriverIdentity.new(login: "alice")
+
+    When
+    build_graph_env(dir, ui: ui, store: linear_plan_store(driver: "alice")).graph("1")
+
+    Then
+    alice.caption == "driver alice"
+    ui.rows.include?([:note, "🟢 ready       demo#10  Base — #{alice.caption}", 1])
+    ui.rows.include?([:note, "⛔ blocked     demo#11  Dependent — #{alice.caption}", 1])
+    Dev::Plan::FrameComposer::UNOWNED == "#{Dev::Plan::DriverIdentity::NO_DRIVER} — b claims and drives"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "graph --check reports each finding, then fails the verb on any failure with the typed error; exit is the Runner's" do
     Given "this repo's leaf, blocked by an issue the caller cannot read"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
@@ -3080,6 +3101,48 @@ class Dev::Plan::AccessorTest < Minitest::Test
     notes(ui).include?("{{i}} paused — every pass derives and reports, nothing dispatched")
     notes(ui).include?("{{i}} driving — the ready nodes dispatch")
     notes(ui).last == "tally — built: demo#10 · failed: demo#11"
+    !record.paused?
+    record.status == Dev::Plan::BuildRecord::Status::Finished
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  # plans#139, *driving is claiming* (dev#1300): the opener's driver over
+  # a plan another identity drives is in observe mode — no flag, but what
+  # every pass does when the plan's driver is not the identity.
+  test "the opener's driver over a plan another identity drives observes: every node derived and said, the pool's run listed by name from the executor, " \
+       "nothing dispatched on any pass — the flag lifted under it included — and the rows naming the owner" do
+    Given "alice's plan, its base's pass in flight on alice's relay — a run the executor lists by the node's name; the flag lifted as a hand would while it runs"
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    store = linear_plan_store(driver: "alice")
+    accessor, issues, executor = build_plan_env(dir, store, ui: ui, settings: FakePlanSettings.new(pools: false))
+    records = build_records(dir)
+    pull_request = PlanPullRequests.pull_request(url: "https://github.com/#{REPO}/pull/30", head: "ai/10-base")
+    executor
+      .seed(demo_ref(10), Dev::Plan::Run.new(status: Dev::Plan::Run::Status::InProgress, outcome: nil, url: "https://github.com/#{REPO}/actions/runs/7"))
+      .finish(demo_ref(10)) do
+        store.add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", pull_request: pull_request)
+        records.record("20261223T100000Z-ab12").unpause
+      end
+
+    When
+    accessor.drive("1", record: "20261223T100000Z-ab12", environment: {}, paused: true)
+    record = records.record("20261223T100000Z-ab12")
+
+    Then "the first pass lists alice's run; the pass after the lift reads the base built and the dependent driven by alice — never dispatched, nothing claimed"
+    executor.dispatches.empty?
+    issues.writes == []
+    states = record.events.select { |event| event.fetch("event") == "state" }.map { |event| event.values_at("ref", "state", "driver", "run") }
+    states == [
+      ["#{REPO}#10", "running", "alice", "https://github.com/#{REPO}/actions/runs/7"], ["#{REPO}#11", "blocked", "alice", nil],
+      ["#{REPO}#10", "built", "alice", "https://github.com/#{REPO}/actions/runs/7"], ["#{REPO}#11", "driven-by", "alice", nil],
+    ]
+    notes(ui).include?("🪪 driven-by   demo#11  Dependent")
+    notes(ui).include?("                        ↳ driven by `alice`")
+    notes(ui).last == "tally — built: demo#10 · driven by: demo#11"
+    record.driver.identity == Dev::Plan::DriverIdentity.new(login: OPERATOR)
     !record.paused?
     record.status == Dev::Plan::BuildRecord::Status::Finished
 

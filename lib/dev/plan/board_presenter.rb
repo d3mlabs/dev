@@ -85,6 +85,16 @@ module Dev
     # act's word the footer, no row changed by the key — the row reads
     # ⏳ from the run record once the driver dispatches, and the PR's
     # standing from GitHub after. Everything else is the record's.
+    #
+    # A board over a plan the driver does not drive is in observe mode
+    # (plans#139, *driving is claiming*; dev#1300) — no flag, but what
+    # every pass does when the plan's driver is not the identity: the
+    # model derives every node under the record's identity, so a leaf
+    # another identity drives is a `driven-by` row naming them, their
+    # runs listed by name off the records, and nothing dispatches; the
+    # footer names the owner, `b` is refused naming them, and `h`, `r`
+    # still write the label. Over a plan nobody drives the footer says
+    # `b` claims — `open` claimed nothing.
     class BoardPresenter
       extend T::Sig
 
@@ -229,9 +239,11 @@ module Dev
       # none is asked for, as `graph` asks none (plans#139) — and the
       # flag as the record reads it, under the rework rule the record
       # keeps (dev#1338), so a 💥/❌ PR reads `rework`, *cap spent* or
-      # *taken by* as the driver reads it. A ref the store cannot read —
-      # no file pulled for it — is a record from before the files: the
-      # stream's rows stand.
+      # *taken by* as the driver reads it, and under the identity the
+      # record keeps (dev#1300), so a leaf another identity drives reads
+      # `driven-by` naming them as the driver reads it. A ref the store
+      # cannot read — no file pulled for it — is a record from before the
+      # files: the stream's rows stand.
       #
       # @return [BoardModel]
       # @raise [BuildRecord::MalformedRunError] a run record on this machine of another shape
@@ -240,7 +252,10 @@ module Dev
         reach = @reader.reach(@record.driver.ref)
         runs = @records.latest_runs(reach.leaves)
         @pulled = true
-        BoardModel.derive(reach: reach, runs: runs, upstream: @record.driver.reach, paused: @record.paused?, rework: @record.driver.rework)
+        BoardModel.derive(
+          reach: reach, runs: runs, upstream: @record.driver.reach, paused: @record.paused?, rework: @record.driver.rework,
+          identity: @record.driver.identity,
+        )
       rescue Store::UnreadableError
         @pulled = false
         stream_model

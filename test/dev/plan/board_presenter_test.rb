@@ -973,6 +973,70 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  # plans#139, *driving is claiming* (dev#1300): `open` claims nothing —
+  # over another identity's plan the board observes, over nobody's the
+  # footer says `b` claims. Observe mode is no flag: the model derives
+  # under the record's identity, and the footer reads the same fact.
+  test "open over a plan another identity drives is observe mode: every node a driven-by row naming them, the footer naming the owner in graph's words, " \
+       "b refused naming them, h and r still the label's writes" do
+    Given "alice's plan, opened paused"
+    dir = Dir.mktmpdir("dev-plan-board-")
+    issues = FakeLabelStore.new
+    presenter, view, record = presenter_over(dir, plan: leaf_plan(assignees: ["alice"]), parent: [pause_event(true)], issues: issues, parent_runs: [])
+    record.pause
+    presenter.on_snapshot
+    opened = view.last_frame
+
+    When
+    presenter.on_key(Key::Build)
+    refused = view.last_frame
+    presenter.on_key(Key::Down)
+    moved = view.last_frame
+    presenter.on_key(Key::Hold)
+    held = view.last_frame
+    presenter.on_key(Key::Resume)
+    resumed = view.last_frame
+
+    Then "the rows derive as the driver's pass derives them; the footer is the owner until a key speaks, and again after"
+    listed(opened) == [["plans#1", State::DrivenBy, "The plan — 0 of 1"], ["demo#10", State::DrivenBy, "Base"]]
+    opened.rows.map(&:sublines) == [[self.class.subline("driven by `alice`")], [self.class.subline("driven by `alice`")]]
+    opened.footer == "observing — #{Dev::Plan::DriverIdentity.new(login: "alice").caption}, nothing dispatched here"
+    opened.footer == "observing — driver alice, nothing dispatched here"
+    opened.keys == PAUSED_PLAN_KEYS
+    refused.footer == "plans#1 is driven by `alice`"
+    moved.footer == opened.footer
+    held.rows.fetch(1).mark == State::Held
+    held.footer == "held demo#10"
+    resumed.rows.fetch(1).mark == State::DrivenBy
+    resumed.footer == "resumed demo#10 — lifted held"
+    issues.writes == HOLD_WRITE + LIFT_HELD
+    issues.assignees(ref("plans#1")) == []
+    record.paused?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "open over a plan nobody drives starts paused with the footer saying b claims and drives; the leaf a driven-by row of nobody's" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    presenter, view, record = presenter_over(dir, plan: leaf_plan(assignees: []), parent: [pause_event(true)], parent_runs: [])
+    record.pause
+
+    When
+    presenter.on_snapshot
+
+    Then
+    view.last_frame.footer == "no driver — b claims and drives"
+    view.last_frame.keys == PAUSED_PLAN_KEYS
+    listed(view.last_frame) == [["plans#1", State::DrivenBy, "The plan — 0 of 1"], ["demo#10", State::DrivenBy, "Base"]]
+    view.last_frame.rows.fetch(1).sublines == [self.class.subline(Dev::Plan::Derivation::Derived::NO_DRIVER)]
+    record.paused?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "b over a record from before the identity was kept has nothing to claim with, and says so; the flag standing" do
     Given
     dir = Dir.mktmpdir("dev-plan-board-")

@@ -6,6 +6,7 @@ require_relative "board"
 require_relative "board_model"
 require_relative "build_event"
 require_relative "build_record"
+require_relative "driver_identity"
 require_relative "frame"
 require_relative "issue_ref"
 require_relative "run"
@@ -24,7 +25,9 @@ module Dev
     # naming the driver and where it is, each row's caption and sublines
     # in `graph`'s words, the footer (the tally; where the driver is,
     # with what its last pass cost against the hour and the tick it is
-    # paced to, plans#136; a lull's count; or the notice the last key
+    # paced to, plans#136; a lull's count; whose the plan is when the
+    # driver observes another identity's or looks at nobody's, dev#1300;
+    # or the notice the last key
     # left), the keys line naming the keys that apply to the focused row
     # and the driver's state, a node's facts in full. Pure functions:
     # nothing here is kept between frames, and nothing here knows a
@@ -58,6 +61,14 @@ module Dev
       # lifts (`b` on the board, dev#1226).
       DRIVING = BuildEvent::Paused::DRIVING_WORD
       PAUSED = T.let("#{BuildEvent::Paused::PAUSED_WORD} — nothing dispatched until b".freeze, String)
+      # What the footer says over a plan nobody drives (plans#139,
+      # *driving is claiming*; dev#1300): the claim rides `b`, the act
+      # that starts driving — `open` claimed nothing.
+      UNOWNED = T.let("#{DriverIdentity::NO_DRIVER} — b claims and drives".freeze, String)
+      # What the footer opens with over a plan another identity drives
+      # (dev#1300): the board observes — every pass derives and draws the
+      # plan and its relays' runs, and starts nothing; `b` is theirs.
+      OBSERVING = "observing"
       # What the footer says of a driving driver at a lull (dev#1232):
       # nothing in flight, nothing ready, and what stands in the way,
       # counted by state from the rows.
@@ -336,11 +347,16 @@ module Dev
       # @param stream [StreamFacts]
       # @param paused [Boolean]
       # @return [String] where a live driver is — holding for GitHub's
-      #   reset, paused, driving, or driving at a lull
+      #   reset; observing a plan another identity drives, naming them,
+      #   or over one nobody drives, which `b` claims (dev#1300); paused,
+      #   driving, or driving at a lull
       sig { params(model: BoardModel, stream: StreamFacts, paused: T::Boolean).returns(String) }
       def posture(model, stream, paused)
         waiting = stream.waiting
         return "waiting until #{waiting.fetch("until")} — #{waiting.fetch("reason")}" if waiting
+
+        standing = model.standing
+        return standing_line(standing) if standing && (standing.observing || standing.unowned?)
         return PAUSED if paused
         return DRIVING unless model.lull?
 
@@ -348,6 +364,20 @@ module Dev
         return DRIVING if lull.empty?
 
         LULL + lull.map { |lull_state, count| "#{count} #{LULL_WORDS.fetch(lull_state).call(count)}" }.join(", ")
+      end
+
+      # The footer over a plan the board's driver does not drive
+      # (dev#1300): whose it is, in the words `graph` names a node's
+      # driver by, or that it is nobody's and `b` claims it.
+      #
+      # @param standing [BoardModel::Standing] observing, or unowned
+      # @return [String] `observing — driver alice, nothing dispatched here`, or `no driver — b claims and drives`
+      sig { params(standing: BoardModel::Standing).returns(String) }
+      def standing_line(standing)
+        driver = standing.driver
+        return UNOWNED if driver.nil?
+
+        "#{OBSERVING} — #{driver.caption}, nothing dispatched here"
       end
 
       # The board's keys line: what every row answers — move, Enter (the
