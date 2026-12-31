@@ -178,7 +178,7 @@ module Dev
         end
 
         view = TerminalBoardView.new(screen: screen)
-        presenter = BoardPresenter.new(view: view, record: record, acts: @acts, drivers: @drivers)
+        presenter = BoardPresenter.new(view: view, record: record, acts: @acts, records: @records, drivers: @drivers)
         session = BoardSession.new(
           presenter: presenter, view: view, records: @records, record: record, ui: @ui, ended: -> { @driver.exited? }, poll_interval: @poll_interval,
         )

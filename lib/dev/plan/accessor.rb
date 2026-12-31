@@ -1303,7 +1303,7 @@ module Dev
         sweep_records
         facts = BuildRecord::Driver.new(
           ref: issue, pid: Process.pid, command: build_command(issue, local: !dispatched, reach:, dry:, jobs:, model:, paused:),
-          started_at: Time.now, checkout: @project_root, attended: attended,
+          started_at: Time.now, checkout: @project_root, attended: attended, reach: reach,
         )
         written = build_records.create(id: record, driver: facts)
         written.pause if paused
@@ -2008,7 +2008,7 @@ module Dev
       sig { params(screen: Screen, record: BuildRecord).void }
       def sit_at_board(screen, record)
         view = TerminalBoardView.new(screen: screen)
-        presenter = BoardPresenter.new(view: view, record: record, acts: @board_acts, drivers: @drivers)
+        presenter = BoardPresenter.new(view: view, record: record, acts: @board_acts, records: build_records, drivers: @drivers)
         BoardSession.new(presenter: presenter, view: view, records: build_records, record: record, ui: @ui, poll_interval: @poll_interval).run
       end
 

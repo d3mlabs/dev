@@ -9,6 +9,7 @@ require_relative "../cache_ttl"
 require_relative "build_event"
 require_relative "issue_ref"
 require_relative "run"
+require_relative "workspace"
 
 module Dev
   module Plan
@@ -90,13 +91,24 @@ module Dev
         # `q` ends it, so the driver idles at a lull instead of ending
         # (dev#1232); a watcher that re-attaches reads which it is here.
         const :attended, T::Boolean, default: false
+        # Whether the build is a `--reach` one — the selection that
+        # follows blockers into other plans — so a board over the record
+        # lists the members the driver does (dev#1280).
+        const :reach, T::Boolean, default: false
+
+        # @return [Pathname] where the driver pulls and refreshes the
+        #   reach's plan files (plans#137): the checkout's `.cursor/plans/`
+        sig { returns(Pathname) }
+        def plans_dir
+          Workspace.plans_dir_of(checkout)
+        end
 
         # @return [Hash] JSON-ready
         sig { returns(T::Hash[String, T.untyped]) }
         def to_h
           {
             "ref" => ref.to_s, "pid" => pid, "command" => command,
-            "started_at" => started_at.utc.strftime(TIME_FORMAT), "checkout" => checkout.to_s, "attended" => attended,
+            "started_at" => started_at.utc.strftime(TIME_FORMAT), "checkout" => checkout.to_s, "attended" => attended, "reach" => reach,
           }
         end
 
@@ -116,6 +128,8 @@ module Dev
               checkout: Pathname(hash.fetch("checkout")),
               # A record from before dev#1232 carries no `attended`; its driver was not.
               attended: hash.fetch("attended", false) == true,
+              # A record from before dev#1280 carries no `reach`; its board lists the subtree.
+              reach: hash.fetch("reach", false) == true,
             )
           end
         end

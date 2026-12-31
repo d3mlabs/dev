@@ -63,7 +63,7 @@ class Dev::Plan::BuildRecordTest < Minitest::Test
     created.stream_path.read == ""
     JSON.parse((created.dir / "driver.json").read) == {
       "ref" => "#{REPO}#1", "pid" => Process.pid, "command" => "dev plan build #{REPO}#1 --local",
-      "started_at" => "2026-12-23T15:00:00Z", "checkout" => "/src/demo", "attended" => false,
+      "started_at" => "2026-12-23T15:00:00Z", "checkout" => "/src/demo", "attended" => false, "reach" => false,
     }
     opened.driver.to_h == driver.to_h
     opened.log_path(7) == Pathname(dir) / "builds" / ID / "7.log"
@@ -166,6 +166,33 @@ class Dev::Plan::BuildRecordTest < Minitest::Test
     JSON.parse((created.dir / "driver.json").read).fetch("attended") == true
     Dev::Plan::BuildRecord.open(created.dir).driver.attended == true
     Dev::Plan::BuildRecord.open(older).driver.attended == false
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "driver.json says whether the build is a `--reach` one, and the driver's pulled plan files are its checkout's `.cursor/plans/`; a record from before the field reads as a subtree's (dev#1280)" do
+    Given "a `--reach` driver's record, and a record written before `reach` was a fact"
+    dir = Dir.mktmpdir("dev-plan-record-")
+    records = Dev::Plan::BuildRecords.new(root: Pathname(dir))
+    reaching = Dev::Plan::BuildRecord::Driver.new(
+      ref: ref("demo#1"), pid: Process.pid, command: "dev plan build #{REPO}#1 --local --reach", started_at: Time.utc(2026, 12, 23, 15),
+      checkout: Pathname("/src/demo"), reach: true,
+    )
+    older = Pathname(dir) / "older"
+    older.mkpath
+    (older / "driver.json").write('{"ref":"d3mlabs/demo#1","pid":1,"command":"c","started_at":"2026-12-23T15:00:00Z","checkout":"/c"}')
+    (older / "stream.ndjson").write("")
+
+    When
+    created = records.create(id: ID, driver: reaching)
+
+    Then
+    JSON.parse((created.dir / "driver.json").read).fetch("reach") == true
+    Dev::Plan::BuildRecord.open(created.dir).driver.reach == true
+    Dev::Plan::BuildRecord.open(created.dir).driver.plans_dir == Pathname("/src/demo/.cursor/plans")
+    Dev::Plan::BuildRecord.open(older).driver.reach == false
+    Dev::Plan::BuildRecord.open(older).driver.plans_dir == Pathname("/c/.cursor/plans")
 
     Cleanup
     FileUtils.rm_rf(dir)

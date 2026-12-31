@@ -1,30 +1,73 @@
 # typed: false
 # frozen_string_literal: true
 
+require "fileutils"
+require "pathname"
 require "set"
+require "tmpdir"
 require "test_helper"
 require "dev/plan"
 require "support/board_stream_fixtures"
+require "support/pulled_plan_files"
 
-# The board's model and position (dev#1155): a recorded stream — the
-# `dev-plan-build/1` objects a driver writes — into a BoardState, a
-# scripted key sequence through Board, and the keys a terminal's bytes
-# parse to; no terminal, no lines. The renderer test draws these; the
-# presenter test presses the keys over a view.
+# The board's model and position (dev#1155; dev#1280): a BoardModel
+# derived over pulled plan files through the store port, or built from
+# a recorded stream's rows for a record from before the files; what a
+# StreamFacts keeps of the stream — the `dev-plan-build/1` objects a
+# driver writes; a scripted key sequence through Board; and the keys a
+# terminal's bytes parse to; no terminal, no lines. The renderer test
+# draws these; the presenter test presses the keys over a view.
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::BoardTest < Minitest::Test
   include BoardStreamFixtures
+  include PulledPlanFiles
 
   Key = Dev::Plan::Key
+  State = Dev::Plan::State
 
-  test "a BoardState keeps each node's last state event, the tree by `plan`, a sub-plan's driver by its dispatch, and the own driver's tally alone" do
-    Given
-    tree = board_state
+  test "BoardModel.derive: a row per member of the build in the reach's order, each node's state derived over the files and the runs; the blocker's tree under `upstream` alone" do
+    Given "the board's plan pulled under a checkout, the sub-plan's driver and demo#22's pass under way"
+    dir = Pathname(Dir.mktmpdir("dev-plan-board-"))
+    pull_files(dir, board_plan)
+    reach = Dev::Plan::GraphReader.new(store: Dev::Plan::LocalStore.new(directory: Dev::Plan::Workspace.plans_dir_of(dir))).reach(ref("plans#1"))
+    runs = { ref("plans#2") => run_record("plans#2", id: CHILD_ID).run, ref("demo#22") => run_record("demo#22", id: "20261223T100100Z-0022").run }
 
     When
-    tree.apply(tally(built: ["demo#99"]), own: false)
-    before = tree.tally
-    tree.apply(tally(built: ["demo#10"]), own: true)
+    whole = Dev::Plan::BoardModel.derive(reach: reach, runs: runs, upstream: true)
+    subtree = Dev::Plan::BoardModel.derive(reach: reach, runs: runs, upstream: false)
+
+    Then "the root is no row; demo#30 is a row of the `--reach` build alone, external, its plan no row"
+    whole.rows.map { |row| [row.ref.to_s, row.state, row.plan.to_s, row.external] } == [
+      ["#{REPO}#10", State::Built, "#{PLANS}#1", false], ["#{PLANS}#2", State::Running, "#{PLANS}#1", false],
+      ["#{REPO}#21", State::Built, "#{PLANS}#2", false], ["#{REPO}#22", State::Running, "#{PLANS}#2", false],
+      ["#{REPO}#30", State::Built, "#{PLANS}#3", true],
+    ]
+    subtree.rows.map { |row| row.ref.to_s } == ["#{REPO}#10", "#{PLANS}#2", "#{REPO}#21", "#{REPO}#22"]
+    whole.roots.map { |row| row.ref.to_s } == ["#{REPO}#10", "#{PLANS}#2", "#{REPO}#30"]
+    whole.children(ref("plans#2")).map { |row| row.ref.to_s } == ["#{REPO}#21", "#{REPO}#22"]
+    whole.progress(ref("plans#2")) == [1, 2]
+    whole.row(ref("plans#2")).run == "local:#{CHILD_ID}"
+    whole.row(ref("plans#2")).nodes == 2
+    whole.row(ref("demo#10")).pull_request.ref == ref("demo#110")
+    whole.row(ref("demo#10")).pr == "https://github.com/d3mlabs/demo/pull/110"
+    whole.row(ref("demo#22")).pull_request.nil?
+    whole.row(ref("demo#22")).run == "local:20261223T100100Z-0022"
+    whole.row(ref("demo#10")).page == "https://github.com/d3mlabs/demo/issues/10"
+    whole.in_flight?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a StreamFacts keeps each node's last state event as a row for a board without files, a sub-plan's driver by its dispatch, and the own driver's tally alone" do
+    Given
+    facts = stream_facts
+
+    When
+    facts.apply(tally(built: ["demo#99"]), own: false)
+    before = facts.tally
+    facts.apply(tally(built: ["demo#10"]), own: true)
+    tree = Dev::Plan::BoardModel.new(rows: facts.rows)
 
     Then "rows in first-seen order, demo#10's row its last event; roots are the rows whose plan is no row"
     tree.rows.map { |row| [row.ref.to_s, row.state.serialize] } ==
@@ -32,23 +75,21 @@ class Dev::Plan::BoardTest < Minitest::Test
     tree.roots.map { |row| row.ref.to_s } == ["#{REPO}#10", "#{PLANS}#2", "#{REPO}#30"]
     tree.children(ref("plans#2")).map { |row| row.ref.to_s } == ["#{REPO}#21", "#{REPO}#22"]
     tree.progress(ref("plans#2")) == [1, 2]
-    tree.sub_plan_dispatches == { ref("plans#2") => CHILD_ID }
-    tree.row(ref("demo#10")).page == "https://github.com/d3mlabs/demo/issues/10"
-    tree.row(ref("demo#22")).page == "https://github.com/d3mlabs/demo/issues/22"
+    facts.sub_plan_dispatches == { ref("plans#2") => CHILD_ID }
     tree.row(ref("demo#10")).pull_request.ref == ref("demo#110")
     tree.row(ref("demo#10")).pr == "https://github.com/d3mlabs/demo/pull/110"
     tree.row(ref("demo#22")).pull_request.nil?
     before.nil?
-    tree.tally.fetch("built") == ["#{REPO}#10"]
+    facts.tally.fetch("built") == ["#{REPO}#10"]
   end
 
-  test "a BoardState reads a pass in flight off any row's last state — #{label}: #{in_flight} (dev#1227)" do
+  test "a BoardModel reads a pass in flight off any row's state — #{label}: #{in_flight} (dev#1227)" do
     Given "the stream's state events, one per [ref, state] in order"
-    tree = Dev::Plan::BoardState.new
-    events.each { |ref_text, row_state| tree.apply(state(ref_text, row_state, plan: "plans#1"), own: true) }
+    facts = Dev::Plan::StreamFacts.new
+    events.each { |ref_text, row_state| facts.apply(state(ref_text, row_state, plan: "plans#1"), own: true) }
 
     Expect
-    tree.in_flight? == in_flight
+    Dev::Plan::BoardModel.new(rows: facts.rows).in_flight? == in_flight
 
     Where
     label                               | events                                                                                   | in_flight
@@ -66,7 +107,7 @@ class Dev::Plan::BoardTest < Minitest::Test
       state("demo#10", "done", plan: "plans#1", title: "Base", pr: "https://github.com/d3mlabs/demo/pull/110"),
       state("demo#11", "built", plan: "plans#1", title: "Next", pull_request: pull_request(111, title: "Next: the PR")),
     ]
-    tree = board_state(parent: stream, child: [])
+    tree, = stream_model(parent: stream, child: [])
 
     Expect
     Dev::Plan::Board.new.entries(tree).map { |entry| [entry.ref.to_s, entry.depth, entry.pull_request?] } ==
@@ -80,7 +121,7 @@ class Dev::Plan::BoardTest < Minitest::Test
       state("demo#21", "built", plan: "plans#2", title: "Green", pull_request: pull_request(121, title: "Green PR")),
       state("demo#22", "built", plan: "plans#2", title: "Red", pull_request: pull_request(122, title: "Red PR", checks: "failure", standing: "red", glyph: "❌")),
     ]
-    tree = board_state(parent: parent, child: child)
+    tree, = stream_model(parent: parent, child: child)
 
     Expect
     tree.progress(ref("plans#2")) == [1, 2]
@@ -92,7 +133,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     Given
     parent = [state("plans#2", "built", plan: "plans#1", title: "Sub-plan", sub_plan: true, nodes: 1)]
     child = [state("demo#21", "built", plan: "plans#2", title: "Green", pull_request: pull_request(121, title: "Green PR"))]
-    tree = board_state(parent: parent, child: child)
+    tree, = stream_model(parent: parent, child: child)
 
     Expect
     tree.progress(ref("plans#1")) == [1, 1]
@@ -100,7 +141,7 @@ class Dev::Plan::BoardTest < Minitest::Test
 
   test "keys: ↓ moves, → expands the sub-plan under the cursor (its nodes indented, in stream order), ← collapses, Space and Enter toggle, ← on a child goes to its plan; state keyed by ref" do
     Given
-    tree = board_state
+    tree, = stream_model
     fresh = Dev::Plan::Board.new
 
     When
@@ -138,7 +179,7 @@ class Dev::Plan::BoardTest < Minitest::Test
     Given "six leaves, the last one blocked, a page of three lines"
     stream = (1..5).map { |n| state("demo##{n}", "ready", plan: "plans#1", title: "N#{n}") }
     stream << state("demo#6", "blocked", plan: "plans#1", title: "N6", reason: "blocked by demo#5 (ready)")
-    tree = board_state(parent: stream, child: [])
+    tree, = stream_model(parent: stream, child: [])
     two_for_the_last = ->(entry) { entry.ref == ref("demo#6") ? 2 : 1 }
 
     When
@@ -181,9 +222,9 @@ class Dev::Plan::BoardTest < Minitest::Test
   end
 
   # The findings, as the board keeps the stream's `check` events (dev#1226).
-  test "a BoardState keeps the stream's check findings: a node's under its ref, the plan's and the graph's unplaced; a scope's next batch replaces its last whole" do
+  test "a StreamFacts keeps the stream's check findings: a node's under its ref, the plan's and the graph's unplaced; a scope's next batch replaces its last whole" do
     Given "a first batch under the plan; then a second, one finding fewer, as a re-deriving driver would write it"
-    tree = board_state(child: [])
+    tree, facts = stream_model(child: [])
     first = [
       check("failure", "depends on #demo#99, which is not a node of the plan", ref_text: "demo#10"),
       check("notice", "the PR is open", ref_text: "demo#10"),
@@ -193,32 +234,79 @@ class Dev::Plan::BoardTest < Minitest::Test
     second = [check("notice", "the PR is open", ref_text: "demo#10")]
 
     When
-    first.each { |event| tree.apply(event, own: true) }
-    after_first = [tree.findings.size, tree.failures, tree.findings_of(ref("demo#10")).map(&:message), tree.unplaced_findings.map(&:message)]
-    tree.apply(parent_stream.fetch(0), own: true)
-    second.each { |event| tree.apply(event, own: true) }
+    first.each { |event| facts.apply(event, own: true) }
+    after_first = [facts.findings.size, facts.failures, facts.findings_of(ref("demo#10")).map(&:message), facts.unplaced_findings(tree).map(&:message)]
+    facts.apply(parent_stream.fetch(0), own: true)
+    second.each { |event| facts.apply(event, own: true) }
 
     Then
     after_first == [
       4, 2, ["depends on #demo#99, which is not a node of the plan", "the PR is open"],
       ["a cycle: demo#10 → demo#11 → demo#10", "plan has no milestone"],
     ]
-    tree.findings.map(&:message) == ["the PR is open"]
-    tree.failures == 0
-    tree.findings_of(ref("demo#10")).fetch(0).glyph == "i"
-    tree.unplaced_findings == []
+    facts.findings.map(&:message) == ["the PR is open"]
+    facts.failures == 0
+    facts.findings_of(ref("demo#10")).fetch(0).glyph == "i"
+    facts.unplaced_findings(tree) == []
   end
 
   test "a sub-plan driver's findings live under its own scope: its batch leaves the parent's standing" do
     Given
-    tree = board_state
-    tree.apply(check("failure", "orphan dependency", ref_text: "demo#10"), own: true)
+    facts = stream_facts
+    facts.apply(check("failure", "orphan dependency", ref_text: "demo#10"), own: true)
 
     When
-    tree.apply(check("notice", "a note of the sub-plan's", ref_text: "demo#21", plan: "plans#2"), own: false)
+    facts.apply(check("notice", "a note of the sub-plan's", ref_text: "demo#21", plan: "plans#2"), own: false)
 
     Then
-    tree.findings.map(&:message) == ["orphan dependency", "a note of the sub-plan's"]
-    tree.failures == 1
+    facts.findings.map(&:message) == ["orphan dependency", "a note of the sub-plan's"]
+    facts.failures == 1
+  end
+
+  test "PulledFiles.moved?: the first look finds the files, a look after a write finds them moved, a look after nothing does not; a directory without files never moves" do
+    Given
+    dir = Pathname(Dir.mktmpdir("dev-plan-board-"))
+    plans_dir = Dev::Plan::Workspace.plans_dir_of(dir)
+    watched = Dev::Plan::PulledFiles.new(directory: plans_dir)
+    empty = Dev::Plan::PulledFiles.new(directory: plans_dir)
+
+    When
+    before_any = [empty.moved?, empty.moved?]
+    written = pull_files(dir, leaf_plan)
+    first = watched.moved?
+    still = watched.moved?
+    written.fetch(0).write("#{written.fetch(0).read}\nan edit\n")
+    after_write = watched.moved?
+    written.fetch(1).delete
+    after_removal = watched.moved?
+    quiet = watched.moved?
+
+    Then
+    before_any == [false, false]
+    [first, still, after_write, after_removal, quiet] == [true, false, true, true, false]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "PulledFiles.moved?: a plan file the listing finds but the stat cannot — gone between the two — is left for the next look, not a crash" do
+    Given "pulled files, looked at once"
+    dir = Pathname(Dir.mktmpdir("dev-plan-board-"))
+    plans_dir = Dev::Plan::Workspace.plans_dir_of(dir)
+    pull_files(dir, leaf_plan)
+    watched = Dev::Plan::PulledFiles.new(directory: plans_dir)
+    first = watched.moved?
+
+    When "a plan file that is a link to nothing appears — listed, yet no stat answers for it — and goes"
+    File.symlink(plans_dir / "gone.plan.md", plans_dir / "vanishing.plan.md")
+    with_link = watched.moved?
+    (plans_dir / "vanishing.plan.md").delete
+    without = watched.moved?
+
+    Then "the first look found the files; what cannot be stat-ed is no mark, so nothing moved"
+    [first, with_link, without] == [true, false, false]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
   end
 end

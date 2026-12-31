@@ -619,14 +619,11 @@ module Dev
 
       # @param reach [Reach]
       # @return [Array<IssueRef>] the subtree (a plan's own root excepted)
-      #   then, under `reach`, the upstream, in the reach's order
+      #   then, under `reach`, the upstream, in the reach's order — the
+      #   reach's own rule, which a board over the record shares
       sig { params(reach: Reach).returns(T::Array[IssueRef]) }
       def members_of(reach)
-        root = T.must(reach.root)
-        covered = reach.subtree.dup
-        covered.merge(reach.upstream) if @reach
-        covered.delete(root) unless leaf?(reach)
-        reach.nodes.keys.select { |ref| covered.include?(ref) }
+        reach.members(upstream: @reach)
       end
 
       # What this driver starts: the leaf itself or the plan's direct
@@ -637,7 +634,7 @@ module Dev
       sig { params(reach: Reach).returns(T::Array[IssueRef]) }
       def scheduled(reach)
         root = T.must(reach.root)
-        own = leaf?(reach) ? [root] : T.must(reach.plans[root]).nodes.map(&:ref)
+        own = reach.leaf? ? [root] : T.must(reach.plans[root]).nodes.map(&:ref)
         @reach ? own + upstream_scheduled(reach) : own
       end
 
@@ -671,14 +668,6 @@ module Dev
         derived.fetch(ref).state == State::Ready && runs[ref]&.outcome != Run::Outcome::Success
       end
 
-      # @param reach [Reach]
-      # @return [Boolean] whether the ref is built as one node
-      sig { params(reach: Reach).returns(T::Boolean) }
-      def leaf?(reach)
-        plan = reach.plans[T.must(reach.root)]
-        plan.nil? || plan.leaf?
-      end
-
       # A bare build of a leaf is the leaf on its blockers' open PRs: a
       # blocker with none is refused naming it and the selection that
       # builds it first — a `reach` build runs the blocker instead. A
@@ -692,7 +681,7 @@ module Dev
       # @raise [BlockedLeafError]
       sig { params(reach: Reach, derived: T::Hash[IssueRef, Derivation::Derived]).void }
       def refuse_blocked_leaf(reach, derived)
-        return if @reach || !leaf?(reach)
+        return if @reach || !reach.leaf?
 
         root = T.must(reach.root)
         state = derived.fetch(root)

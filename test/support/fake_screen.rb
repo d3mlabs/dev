@@ -12,8 +12,17 @@ require "dev/plan/screen"
 # drawn (nil by default: the board keeps ticking until something else
 # ends it). A tick without a key sleeps the timeout it was given, as a
 # real read would wait. `opened` is how many times the screen was entered
-# and `open?` whether it still is — the restoration check.
+# and `open?` whether it still is — the restoration check. A sitting that
+# idles `MAX_IDLE_TICKS` ticks in a row without a key is stuck — waiting
+# on a frame the board will never draw — and fails naming the last frame
+# rather than spinning the suite.
 class FakeScreen < Dev::Plan::Screen
+  # Ticks in a row without a key before the sitting is called stuck.
+  MAX_IDLE_TICKS = 1_000
+
+  # The board idled `MAX_IDLE_TICKS` ticks without a key.
+  class StuckError < RuntimeError; end
+
   attr_reader :frames, :urls, :opened
 
   # @param keys [Array<Dev::Plan::Key, Proc, nil>] one per tick
@@ -28,6 +37,7 @@ class FakeScreen < Dev::Plan::Screen
     @urls = []
     @opened = 0
     @open = false
+    @idle = 0
   end
 
   def open
@@ -54,7 +64,14 @@ class FakeScreen < Dev::Plan::Screen
   def read_key(timeout)
     key = @keys.empty? ? @then.call(self) : @keys.shift
     key = key.call(self) if key.respond_to?(:call)
-    sleep(timeout) if key.nil?
+    if key.nil?
+      @idle += 1
+      raise StuckError, "no key in #{MAX_IDLE_TICKS} ticks; the last frame:\n#{(@frames.last || ["(none drawn)"]).join("\n")}" if @idle >= MAX_IDLE_TICKS
+
+      sleep(timeout)
+    else
+      @idle = 0
+    end
     key
   end
 

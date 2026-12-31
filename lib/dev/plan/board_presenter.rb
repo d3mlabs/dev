@@ -1,35 +1,56 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "pathname"
 require_relative "board"
 require_relative "board_acts"
-require_relative "board_state"
+require_relative "board_model"
 require_relative "board_view"
 require_relative "build_event"
 require_relative "build_record"
+require_relative "build_records"
 require_relative "driver_process"
 require_relative "frame"
 require_relative "frame_composer"
+require_relative "graph_reader"
 require_relative "issue_ref"
 require_relative "key"
+require_relative "local_store"
 require_relative "run"
+require_relative "store"
+require_relative "stream_facts"
 
 module Dev
   module Plan
     # The board's presenter (plans#135, *MVP with a passive view*): it
-    # owns what the operator sees of a driver's record — the model the
-    # streams build (`BoardState`), the position on it (`Board`: folds,
-    # focus, scroll), which screen is up (the board, a node's details,
-    # a pass's log) and of which node, the flag as the last key set it,
-    # the notice the last key left — and every key's rule: the arrows,
-    # Space and Enter fold and move, Enter on a leaf opens its details
-    # and Escape closes them, `l` there opens the pass's log (Escape
-    # back to the details), `o` opens the row's page, `O` the PR's,
-    # `q` leaves. Each key handler and each tick ends by showing the
-    # view the whole frame, computed here; the view draws it and keeps
-    # nothing. The host (`BoardSession`) tails the streams into
-    # {#on_event}, ticks {#on_tick}, hands keys to {#on_key}, and
-    # returns the {Outcome} the presenter answers.
+    # owns what the operator sees of a driver's record — the model
+    # (`BoardModel`: the rows, derived over the plan files the driver
+    # pulls and refreshes and the runs the records hold), what the
+    # streams say of the driver (`StreamFacts`: its status, the sub-plan
+    # drivers' dispatch ids, the findings, the tally — never a row), the
+    # position on the model (`Board`: folds, focus, scroll), which screen
+    # is up (the board, a node's details, a pass's log) and of which
+    # node, the flag as the last key set it, the notice the last key left
+    # — and every key's rule: the arrows, Space and Enter fold and move,
+    # Enter on a leaf opens its details and Escape closes them, `l` there
+    # opens the pass's log (Escape back to the details), `o` opens the
+    # row's page, `O` the PR's, `q` leaves. Each key handler and each
+    # tick ends by showing the view the whole frame, computed here; the
+    # view draws it and keeps nothing. The host (`BoardSession`) tails
+    # the streams into {#on_event}, has the model derived again through
+    # {#on_snapshot} when the files moved, ticks {#on_tick}, hands keys
+    # to {#on_key}, and returns the {Outcome} the presenter answers.
+    #
+    # The model is the plan's pulled files behind the store port
+    # (dev#1280; plans#135): `LocalStore` over the directory the driver
+    # refreshes after each pass, read through the same `GraphReader` and
+    # `Derivation` the pass derives with, the runs from
+    # `BuildRecords#latest_runs` — so a board attaching late draws the
+    # rows from the files, never by replaying the stream. The model
+    # changes one way here: a refresh replaces it whole. No key and no
+    # event sets a row. A record whose driver predates the files — none
+    # for its ref under the directory — draws the stream's rows as the
+    # board did before, rebuilt from the stream each tick.
     #
     # `q` is two keys by what is in flight (dev#1227; plans#133): with a
     # pass under way it detaches, the driver building on; with none — a
@@ -78,16 +99,30 @@ module Dev
       # @param view [BoardView] what shows the frames and answers the keys
       # @param record [BuildRecord] the driver watched
       # @param acts [BoardActs] what `h`, `r`, `p` and `b` act through
+      # @param records [BuildRecords] where every node's latest run is read: the machine's run records
       # @param drivers [Class] what `q` stops the driver through, by its pid
+      # @param plans_dir [Pathname] the pulled plan files the model derives from: the driver's, unless told
       # @param composer [FrameComposer] the frames' words; the record's driver is what they name
-      sig { params(view: BoardView, record: BuildRecord, acts: BoardActs, drivers: Drivers, composer: FrameComposer).void }
-      def initialize(view:, record:, acts:, drivers: DriverProcess, composer: FrameComposer.new(ref: record.driver.ref, id: record.id))
+      sig do
+        params(
+          view: BoardView, record: BuildRecord, acts: BoardActs, records: BuildRecords, drivers: Drivers, plans_dir: Pathname, composer: FrameComposer,
+        ).void
+      end
+      def initialize(view:, record:, acts:, records:, drivers: DriverProcess, plans_dir: record.driver.plans_dir,
+        composer: FrameComposer.new(ref: record.driver.ref, id: record.id))
         @view = view
         @record = record
         @acts = acts
+        @records = records
         @drivers = drivers
         @composer = composer
-        @state = T.let(BoardState.new, BoardState)
+        @reader = T.let(GraphReader.new(store: LocalStore.new(directory: plans_dir)), GraphReader)
+        @stream = T.let(StreamFacts.new, StreamFacts)
+        # The rows: none until the first snapshot or tick.
+        @model = T.let(BoardModel.new(rows: []), BoardModel)
+        # Whether the model is derived over the pulled files; false while
+        # the driver's ref has no file there, the rows then the stream's.
+        @pulled = T.let(false, T::Boolean)
         @board = T.let(Board.new, Board)
         # Which screen is up, and — for the details and the log — whose node.
         @screen = T.let(Frame::Screen::Board, Frame::Screen)
@@ -113,13 +148,14 @@ module Dev
       # @return [Hash{IssueRef => String}] each sub-plan driver's dispatch id the streams have named: what the host tails
       sig { returns(T::Hash[IssueRef, String]) }
       def sub_plan_dispatches
-        @state.sub_plan_dispatches
+        @stream.sub_plan_dispatches
       end
 
-      # One event of a stream, onto the model. A `pause` that says what a
-      # key set ends the key's word. The stream comes in ticks — a whole
-      # backlog on attach — so the frame follows at the tick, not the
-      # event: the operator sees a board whole, never half a tick's.
+      # One event of a stream, onto what the board knows of the driver.
+      # A `pause` that says what a key set ends the key's word. The
+      # stream comes in ticks — a whole backlog on attach — so the frame
+      # follows at the tick, not the event: the operator sees a board
+      # whole, never half a tick's.
       #
       # @param event [Hash] one object of the stream
       # @param record [BuildRecord] whose stream: the board's own driver's, or a sub-plan driver's the host follows
@@ -127,8 +163,25 @@ module Dev
       sig { params(event: T::Hash[String, T.untyped], record: BuildRecord).void }
       def on_event(event, record:)
         @followed[record.id] = record
-        @state.apply(event, own: record.id == @record.id)
-        @pressed_paused = nil if @pressed_paused == @state.paused?
+        @stream.apply(event, own: record.id == @record.id)
+        @pressed_paused = nil if @pressed_paused == @stream.paused?
+      end
+
+      # The model replaced whole — the rows derived over the pulled files
+      # as they now stand and the runs the records hold — and the frame
+      # shown. The driver's pass refreshes the files after its events,
+      # and the host says so here when they moved: on attach, when the
+      # files are there, and after every pass. A details screen whose
+      # node the refresh dropped gives way to the board. A record whose
+      # driver predates the files keeps the stream's rows.
+      #
+      # @return [void]
+      sig { void }
+      def on_snapshot
+        @model = derive
+        node = @node
+        back_to_board if node && @model.row(node).nil?
+        show
       end
 
       # One tick: the frame shown, and whether the sitting is over.
@@ -138,8 +191,10 @@ module Dev
       #   ended when the driver is; nil while the sitting goes on
       sig { params(ended: T::Boolean).returns(T.nilable(Outcome)) }
       def on_tick(ended:)
+        # Without files to derive from, the rows are the stream's: the tick reads them as the stream now stands.
+        @model = stream_model unless @pulled
         show
-        return Outcome::Stopped if @stopping && (ended || @state.tally)
+        return Outcome::Stopped if @stopping && (ended || @stream.tally)
         return Outcome::Ended if ended
 
         nil
@@ -168,7 +223,7 @@ module Dev
       sig { params(outcome: Outcome, width: T.nilable(Integer)).returns(T::Array[String]) }
       def parting_lines(outcome, width:)
         case outcome
-        when Outcome::Detached then @state.tally ? [] : [detached_line]
+        when Outcome::Detached then @stream.tally ? [] : [detached_line]
         when Outcome::Stopped then stopped_lines(width)
         when Outcome::Ended then []
         else T.absurd(outcome)
@@ -176,6 +231,32 @@ module Dev
       end
 
       private
+
+      # The model over the pulled files: the driver's ref read through
+      # the store, the members of its build derived over the reach and
+      # the machine's latest run of each node — the plan's own root left
+      # out of the runs asked, as `graph` leaves it: its run is the
+      # driver's. A ref the store cannot read — no file pulled for it —
+      # is a record from before the files: the stream's rows stand.
+      #
+      # @return [BoardModel]
+      # @raise [BuildRecord::MalformedRunError] a run record on this machine of another shape
+      sig { returns(BoardModel) }
+      def derive
+        reach = @reader.reach(@record.driver.ref)
+        runs = @records.latest_runs(reach.nodes.keys - [reach.root].compact)
+        @pulled = true
+        BoardModel.derive(reach: reach, runs: runs, upstream: @record.driver.reach)
+      rescue Store::UnreadableError
+        @pulled = false
+        stream_model
+      end
+
+      # @return [BoardModel] the rows as the streams last described them
+      sig { returns(BoardModel) }
+      def stream_model
+        BoardModel.new(rows: @stream.rows)
+      end
 
       # @return [void]
       sig { void }
@@ -204,9 +285,9 @@ module Dev
       # @return [Frame]
       sig { params(width: Integer, height: Integer).returns(Frame) }
       def board_frame(width, height)
-        page = Frame.page_height(height, notes: @state.unplaced_findings.size)
-        @board = @board.scrolled_to_focus(@state, height: page, height_of: ->(entry) { @composer.row_height(@state, entry) })
-        @composer.board(@state, @board, status: status, paused: paused?, notice: @notice, width: width, height: height)
+        page = Frame.page_height(height, notes: @stream.unplaced_findings(@model).size)
+        @board = @board.scrolled_to_focus(@model, height: page, height_of: ->(entry) { @composer.row_height(@stream, entry) })
+        @composer.board(@model, @stream, @board, status: status, paused: paused?, notice: @notice, width: width, height: height)
       end
 
       # The node's details: its row, its run record from the record of
@@ -218,10 +299,10 @@ module Dev
       # @return [Frame]
       sig { params(ref: IssueRef, width: Integer, height: Integer).returns(Frame) }
       def details_frame(ref, width, height)
-        # The state keeps every row the stream ever named: a row Enter opened stays one.
-        row = T.must(@state.row(ref))
+        # Enter opened a row of the model, and a refresh that drops it closes the details: the row is there.
+        row = T.must(@model.row(ref))
         run = record_of(row).runs.find { |candidate| candidate.ref == ref }
-        @composer.details(@state, row, run: run, notice: @notice, width: width, height: height)
+        @composer.details(@stream, row, run: run, notice: @notice, width: width, height: height)
       end
 
       # @param ref [IssueRef] the leaf whose log is viewed
@@ -230,16 +311,16 @@ module Dev
       # @return [Frame]
       sig { params(ref: IssueRef, width: Integer, height: Integer).returns(Frame) }
       def log_frame(ref, width, height)
-        row = @state.row(ref)
+        row = @model.row(ref)
         path = record_of(row).log_path(ref.number)
         @composer.log(ref, row, path: path, text: path.file? ? path.read : "", width: width, height: height)
       end
 
-      # @param row [BoardState::Row, nil] a node's row
+      # @param row [BoardModel::Row, nil] a node's row
       # @return [BuildRecord] the record of the driver that dispatched it: its sub-plan's, else the board's own
-      sig { params(row: T.nilable(BoardState::Row)).returns(BuildRecord) }
+      sig { params(row: T.nilable(BoardModel::Row)).returns(BuildRecord) }
       def record_of(row)
-        id = row && @state.sub_plan_dispatches[row.plan]
+        id = row && @stream.sub_plan_dispatches[row.plan]
         (id && @followed[id]) || @record
       end
 
@@ -269,7 +350,7 @@ module Dev
       #   tick that reads the tally ending the sitting as stopped
       sig { returns(T.nilable(Outcome)) }
       def quit
-        return Outcome::Detached if @state.tally || @state.in_flight? || !@record.alive?
+        return Outcome::Detached if @stream.tally || @model.in_flight? || !@record.alive?
 
         @stopping = true
         @notice = "stopping the driver — nothing in flight; its tally follows"
@@ -285,7 +366,7 @@ module Dev
       # @return [void]
       sig { params(key: Key).void }
       def press_on_board(key)
-        entry = @board.current(@state)
+        entry = @board.current(@model)
         case key
         when Key::Enter then press_enter(entry, key)
         when Key::Open then open_page(entry)
@@ -293,7 +374,7 @@ module Dev
         when Key::Resume then resume(entry)
         when Key::Pause then pause
         when Key::Build then build
-        else @board = @board.press(key, @state)
+        else @board = @board.press(key, @model)
         end
       end
 
@@ -313,7 +394,7 @@ module Dev
         elsif pull_request
           @view.open(pull_request.detail_page)
         else
-          @board = @board.press(key, @state)
+          @board = @board.press(key, @model)
         end
       end
 
@@ -327,7 +408,7 @@ module Dev
       sig { params(key: Key).void }
       def press_in_details(key)
         ref = T.must(@node)
-        row = @state.row(ref)
+        row = @model.row(ref)
         case key
         when Key::Escape then back_to_board
         when Key::Log then open_log(ref, row)
@@ -344,9 +425,9 @@ module Dev
       end
 
       # @param ref [IssueRef] the node whose details are open
-      # @param row [BoardState::Row, nil] its row
+      # @param row [BoardModel::Row, nil] its row
       # @return [void]
-      sig { params(ref: IssueRef, row: T.nilable(BoardState::Row)).void }
+      sig { params(ref: IssueRef, row: T.nilable(BoardModel::Row)).void }
       def open_pull_request(ref, row)
         pr = row&.pr
         if pr
@@ -366,9 +447,9 @@ module Dev
       end
 
       # @param ref [IssueRef] the node whose details are open
-      # @param row [BoardState::Row, nil] its row
+      # @param row [BoardModel::Row, nil] its row
       # @return [void]
-      sig { params(ref: IssueRef, row: T.nilable(BoardState::Row)).void }
+      sig { params(ref: IssueRef, row: T.nilable(BoardModel::Row)).void }
       def open_log(ref, row)
         run = row&.run
         if run && Run.page?(run)
@@ -448,9 +529,9 @@ module Dev
       # @return [void]
       sig { void }
       def build
-        failures = @state.failures
+        failures = @stream.failures
         if failures.positive?
-          @notice = "cannot build — #{failures} failure#{failures == 1 ? "" : "s"}, #{BoardState::Finding::FAILURE_GLYPH} rows"
+          @notice = "cannot build — #{failures} failure#{failures == 1 ? "" : "s"}, #{StreamFacts::Finding::FAILURE_GLYPH} rows"
           return
         end
 
@@ -475,7 +556,7 @@ module Dev
       sig { returns(T::Boolean) }
       def paused?
         pressed = @pressed_paused
-        pressed.nil? ? @state.paused? : pressed
+        pressed.nil? ? @stream.paused? : pressed
       end
 
       # @return [String] "owner/repo" refs are shortened against: the driver's ref's
@@ -488,7 +569,7 @@ module Dev
       #   else running while the driver lives, abandoned when it does not
       sig { returns(BuildRecord::Status) }
       def status
-        return BuildRecord::Status::Finished if @state.tally
+        return BuildRecord::Status::Finished if @stream.tally
         return BuildRecord::Status::Running if @record.alive?
 
         BuildRecord::Status::Abandoned

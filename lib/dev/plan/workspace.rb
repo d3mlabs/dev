@@ -32,7 +32,7 @@ module Dev
       sig { params(project_root: Pathname, executor: CommandLine).void }
       def initialize(project_root:, executor: CommandLine.new)
         @project_root = project_root
-        @plans_dir = T.let(PLANS_SUBDIRS.reduce(project_root) { |path, segment| path / segment }, Pathname)
+        @plans_dir = T.let(self.class.plans_dir_of(project_root), Pathname)
         @executor = executor
       end
 
@@ -100,6 +100,17 @@ module Dev
 
       class << self
         extend T::Sig
+
+        # Where a checkout's plan files live — the one rule of the path,
+        # for a workspace over this checkout and for a reader of another
+        # checkout's (a board over a driver's record, dev#1280).
+        #
+        # @param project_root [Pathname] the checkout
+        # @return [Pathname] `<project_root>/.cursor/plans`
+        sig { params(project_root: Pathname).returns(Pathname) }
+        def plans_dir_of(project_root)
+          PLANS_SUBDIRS.reduce(project_root) { |path, segment| path / segment }
+        end
 
         # @param title [String]
         # @return [String] filesystem-safe slug (bounded length)

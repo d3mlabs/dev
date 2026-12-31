@@ -99,12 +99,37 @@ module BoardStreamFixtures
     ]
   end
 
-  # @return [Dev::Plan::BoardState] both streams applied, the parent's as the own driver's
-  def board_state(parent: parent_stream, child: child_stream)
-    Dev::Plan::BoardState.new.tap do |board_state|
-      parent.each { |event| board_state.apply(event, own: true) }
-      child.each { |event| board_state.apply(event, own: false) }
+  # @return [Dev::Plan::StreamFacts] both streams applied, the parent's as the own driver's
+  def stream_facts(parent: parent_stream, child: child_stream)
+    Dev::Plan::StreamFacts.new.tap do |facts|
+      parent.each { |event| facts.apply(event, own: true) }
+      child.each { |event| facts.apply(event, own: false) }
     end
+  end
+
+  # The model a board with no pulled files draws: the streams' rows.
+  #
+  # @return [Array(Dev::Plan::BoardModel, Dev::Plan::StreamFacts)]
+  def stream_model(parent: parent_stream, child: child_stream)
+    facts = stream_facts(parent: parent, child: child)
+    [Dev::Plan::BoardModel.new(rows: facts.rows), facts]
+  end
+
+  # A pass's run as the record that dispatched it holds it (dev#1179).
+  #
+  # @param ref_text [String] the node or sub-plan
+  # @param id [String] the dispatch id
+  # @param status [Dev::Plan::Run::Status]
+  # @param outcome [Dev::Plan::Run::Outcome, nil]
+  # @param dispatched_at [Time]
+  # @param log [Pathname, nil] the pass's log
+  # @return [Dev::Plan::BuildRecord::RunRecord]
+  def run_record(ref_text, id:, status: Dev::Plan::Run::Status::InProgress, outcome: nil, dispatched_at: Time.utc(2026, 12, 23, 10, 0, 0), log: nil)
+    ended = status == Dev::Plan::Run::Status::Completed
+    Dev::Plan::BuildRecord::RunRecord.new(
+      ref: ref(ref_text), dispatch_id: id, status: status, outcome: outcome, exit_status: ended ? 0 : nil, pid: ended ? nil : Process.pid,
+      dispatched_at: dispatched_at, ended_at: ended ? dispatched_at + 60 : nil, worktree: nil, log: log,
+    )
   end
 
   # A process standing for a record's driver: alive while the sitting
@@ -137,23 +162,31 @@ module BoardStreamFixtures
 
   # Real record files under `dir`: the parent's record holding `parent`
   # and, as `child`, the sub-plan driver's under the dispatch id the
-  # parent's stream names, its node's log written. The parent's driver
-  # is a stand-in process unless the test names one.
+  # parent's stream names, its node's log written. Each record holds the
+  # runs its stream speaks of — the parent's demo#10 pass over and its
+  # sub-plan's driver under way, the child's demo#22 pass under way — as
+  # the driver that dispatched them writes them (dev#1179). The parent's
+  # driver is a stand-in process unless the test names one; its checkout
+  # is `dir`, so its pulled files are `dir/.cursor/plans/`.
   #
+  # @param reach [Boolean] whether the parent's build is a `--reach` one
   # @return [Array(Dev::Plan::BuildRecords, Dev::Plan::BuildRecord)] the records, and the parent's
-  def records_of(dir, parent: parent_stream, child: child_stream, pid: stand_in_driver)
+  def records_of(dir, parent: parent_stream, child: child_stream, pid: stand_in_driver, reach: true)
     records = Dev::Plan::BuildRecords.new(root: Pathname(dir) / "builds")
     facts = Dev::Plan::BuildRecord::Driver.new(
-      ref: ref("plans#1"), pid: pid, command: "dev plan build #{PLANS}#1 --local", started_at: Time.now, checkout: Pathname(dir),
+      ref: ref("plans#1"), pid: pid, command: "dev plan build #{PLANS}#1 --local", started_at: Time.now, checkout: Pathname(dir), reach: reach,
     )
     record = records.create(id: PARENT_ID, driver: facts)
     parent.each { |event| record.stream_path.open("a") { |stream| stream.write("#{JSON.generate(event)}\n") } }
+    record.write_run(run_record("demo#10", id: "20261223T100000Z-0010", status: Dev::Plan::Run::Status::Completed, outcome: Dev::Plan::Run::Outcome::Success))
     if child
       sub = records.create(id: CHILD_ID, driver: Dev::Plan::BuildRecord::Driver.new(
         ref: ref("plans#2"), pid: Process.pid, command: "dev plan build #{PLANS}#2 --local", started_at: Time.now, checkout: Pathname(dir),
       ))
       child.each { |event| sub.stream_path.open("a") { |stream| stream.write("#{JSON.generate(event)}\n") } }
       sub.log_path(22).write("second pass begins\nstill going\n")
+      record.write_run(run_record("plans#2", id: CHILD_ID))
+      sub.write_run(run_record("demo#22", id: "20261223T100100Z-0022", dispatched_at: Time.utc(2026, 12, 23, 10, 1, 0), log: sub.log_path(22)))
     end
     [records, record]
   end

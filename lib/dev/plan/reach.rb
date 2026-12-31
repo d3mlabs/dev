@@ -116,6 +116,35 @@ module Dev
         !@subtree.include?(ref)
       end
 
+      # Whether the root is built as one node: a leaf, or a plan whose own
+      # read the store refused. False for `--org`, which stands on no ref.
+      #
+      # @return [Boolean]
+      sig { returns(T::Boolean) }
+      def leaf?
+        root = @root
+        return false if root.nil?
+
+        plan = @plans[root]
+        plan.nil? || plan.leaf?
+      end
+
+      # The nodes a build of the root drives, in load order — what its
+      # driver says a `state` for on every pass and what a board over it
+      # lists: the subtree, the root itself only when it is a leaf, and
+      # under `upstream` every node the reach followed out of it.
+      #
+      # @param upstream [Boolean] whether the build is a `--reach` one
+      # @return [Array<IssueRef>]
+      sig { params(upstream: T::Boolean).returns(T::Array[IssueRef]) }
+      def members(upstream:)
+        covered = @subtree.dup
+        covered.merge(@upstream) if upstream
+        root = @root
+        covered.delete(root) if root && !leaf?
+        @nodes.keys.select { |ref| covered.include?(ref) }
+      end
+
       # The root of the plan a node belongs to: its parent when it has one,
       # itself otherwise. Where the hold a dependent reads as *held by its
       # plan* lives.
