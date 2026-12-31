@@ -43,6 +43,9 @@ module Dev
       NODE_INPUT = "node"
       BASES_INPUT = "bases"
       REQUESTER_INPUT = "requester"
+      # The login the driver drives as (plans#139; Dev::Plan::DriverIdentity):
+      # beside the requester, so the pass records who started it.
+      DRIVER_INPUT = "driver"
       ID_INPUT = "id"
       MODEL_INPUT = "model"
       DRIVER_RUN_INPUT = "driver_run"
@@ -51,10 +54,14 @@ module Dev
       # its existing branch rather than a fresh one.
       REWORK_INPUT = "rework"
       INPUTS = T.let(
-        [PLAN_INPUT, NODE_INPUT, BASES_INPUT, REQUESTER_INPUT, ID_INPUT, MODEL_INPUT, DRIVER_RUN_INPUT, RUNNER_INPUT, REWORK_INPUT].freeze,
+        [
+          PLAN_INPUT, NODE_INPUT, BASES_INPUT, REQUESTER_INPUT, DRIVER_INPUT, ID_INPUT, MODEL_INPUT, DRIVER_RUN_INPUT, RUNNER_INPUT,
+          REWORK_INPUT,
+        ].freeze,
         T::Array[String],
       )
-      # GitHub's ceiling on `workflow_dispatch` input keys.
+      # GitHub's ceiling on `workflow_dispatch` input keys — met: the stub
+      # declares every one, so the next input retires one first.
       INPUT_LIMIT = 10
       # The one value the rework input takes when set. A string, as every
       # input is: the stub's `if` compares it by text.
@@ -67,6 +74,10 @@ module Dev
       NODE_ENV = "DEV_PLAN_NODE"
       BASES_ENV = "DEV_PLAN_BASES"
       REQUESTER_ENV = "DEV_PLAN_REQUESTER"
+      # The dispatch's driver, named apart from `DEV_PLAN_DRIVER` — the
+      # `plan.driver` setting's override, which is this machine's identity,
+      # not the one that dispatched the pass.
+      DISPATCH_DRIVER_ENV = "DEV_PLAN_DISPATCH_DRIVER"
       DISPATCH_ID_ENV = "DEV_PLAN_DISPATCH_ID"
       MODEL_ENV = "DEV_PLAN_MODEL"
       DRIVER_RUN_ENV = "DEV_PLAN_DRIVER_RUN"
@@ -78,6 +89,7 @@ module Dev
           NODE_INPUT => NODE_ENV,
           BASES_INPUT => BASES_ENV,
           REQUESTER_INPUT => REQUESTER_ENV,
+          DRIVER_INPUT => DISPATCH_DRIVER_ENV,
           ID_INPUT => DISPATCH_ID_ENV,
           MODEL_INPUT => MODEL_ENV,
           DRIVER_RUN_INPUT => DRIVER_RUN_ENV,

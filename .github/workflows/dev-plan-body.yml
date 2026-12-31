@@ -31,9 +31,13 @@
 # the pass on the node's existing PR branch, rebased onto its base and
 # pushed back under the same PR as the App — so the node's open PR is
 # that pass's input, and not the sign of work underway it is for a
-# build. Every other input rides the environment as `DEV_PLAN_*`
-# (Dev::Plan::DispatchWorkflow::INPUT_ENV); `runner` is the job's
-# placement, not the verb's, and is not exported.
+# build. `driver` (plans#139; dev#1293) is the identity the driver
+# drove as, recorded in the node's start comment beside the requester;
+# it is optional here for one release so a stub from before the input
+# can still call this body — the verb refuses an empty one, naming the
+# refresh (`dev plan init`). Every other input rides the environment as
+# `DEV_PLAN_*` (Dev::Plan::DispatchWorkflow::INPUT_ENV); `runner` is the
+# job's placement, not the verb's, and is not exported.
 #
 # Two identities. The job's own token reads and writes nothing: the
 # checkout and the already-underway step's two listings. What the verb
@@ -67,6 +71,11 @@ on:
         description: "login of the person who asked for the build (attribution on the PR and the node's start comment)"
         required: true
         type: string
+      driver:
+        description: "the GitHub login the driver drives as (`plan.driver`, or the token's login on a laptop), recorded in the node's start comment beside the requester; empty is a stub from before dev#1293, refused by the verb"
+        required: false
+        type: string
+        default: ""
       id:
         description: "the dispatch id the driver minted (`<utc instant>-<nonce>`); the run is named from it"
         required: true
@@ -185,6 +194,7 @@ jobs:
           DEV_PLAN_NODE: ${{ inputs.node }}
           DEV_PLAN_BASES: ${{ inputs.bases }}
           DEV_PLAN_REQUESTER: ${{ inputs.requester }}
+          DEV_PLAN_DISPATCH_DRIVER: ${{ inputs.driver }}
           DEV_PLAN_DISPATCH_ID: ${{ inputs.id }}
           DEV_PLAN_MODEL: ${{ inputs.model }}
           DEV_PLAN_DRIVER_RUN: ${{ inputs.driver_run }}

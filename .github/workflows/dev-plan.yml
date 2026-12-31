@@ -17,6 +17,9 @@
 # `dev cache gc`. `rework: true` (dev#1339) runs the verb as `build-node
 # --rework` — the pass on the node's existing PR branch, rebased onto its
 # base — for which the open PR is the input, not a sign of work underway.
+# `driver` (plans#139; dev#1293) is the identity the driver drives as —
+# its `plan.driver`, or its token's login — which the pass records in the
+# node's start comment beside the requester.
 #
 # `workflow_dispatch` returns no run id, so the run is named from the
 # inputs and the driver finds it by that name: `plan build-node <plan>
@@ -57,6 +60,10 @@ on:
         default: ""
       requester:
         description: "login of the person who asked for the build (attribution on the PR and the node's start comment)"
+        required: true
+        type: string
+      driver:
+        description: "the GitHub login the driver drives as (`plan.driver`, or the token's login on a laptop), recorded in the node's start comment beside the requester"
         required: true
         type: string
       id:
@@ -104,6 +111,7 @@ jobs:
       node: ${{ inputs.node }}
       bases: ${{ inputs.bases }}
       requester: ${{ inputs.requester }}
+      driver: ${{ inputs.driver }}
       id: ${{ inputs.id }}
       model: ${{ inputs.model }}
       driver_run: ${{ inputs.driver_run }}

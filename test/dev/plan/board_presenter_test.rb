@@ -620,7 +620,8 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     runs.each { |node, run| executor.seed(node, run) }
     events = []
     orchestrator = Dev::Plan::Orchestrator.new(
-      graph_reader: reader, executor: executor, listener: ->(event) { events << event }, requester: "operator", runner: "local",
+      graph_reader: reader, executor: executor, listener: ->(event) { events << event }, requester: "operator",
+      driver: Dev::Plan::DriverIdentity.new(login: "operator"), runner: "local",
       watch_tick: 1, reach: true, paused: -> { true }, refresh: ->(_reach) {},
     )
 

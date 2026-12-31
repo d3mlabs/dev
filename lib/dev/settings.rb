@@ -29,6 +29,7 @@ module Dev
   #   default_org: d3mlabs
   #   lifecycle.runner: ue-engine-hosted
   #   plan.runner: ai-build
+  #   plan.driver: d3mlabs-buildhost
   #   plan.jobs: 2
   #   plan.watch_tick: 30
   #   plan.split_hold: true
@@ -49,7 +50,10 @@ module Dev
   # the label `dev plan build` dispatches a node's pass to — the build
   # label of the `agent` role, shipped by the deployment that ships the
   # roles; a label names a role, and every pool of that role carries it
-  # whoever owns the repo. `plan.jobs` is this
+  # whoever owns the repo. `plan.driver` is the GitHub login a plan driver
+  # on this machine drives as — the identity every dispatch it makes
+  # carries (plans#139); unset, a laptop drives as its token's login,
+  # and a job, whose App token has none, is refused. `plan.jobs` is this
   # machine's cap on how many node passes `dev plan build --local` runs
   # at once; unset, every ready node runs. `plan.watch_tick` is the
   # seconds a watching driver on this machine waits between
@@ -113,6 +117,13 @@ module Dev
     # unused alias this release (DEPRECATED_KEYS), gone the next.
     PLAN_DRIVER_RUNNER_KEY = "plan.driver_runner"
 
+    # The GitHub login a plan driver on this machine drives as (plans#139,
+    # *identity is declared, with the login as the laptop's default*): a
+    # fact of the machine and its token, never a checkout's. Unset, the
+    # driver's token stands in — its login on a laptop; a job's App token
+    # has none and is refused (Dev::Plan::DriverIdentity).
+    PLAN_DRIVER_KEY = "plan.driver"
+
     # The machine's cap on concurrent local node passes: a fact of the
     # machine (what it can carry), so the user file's, never the
     # deployment's or a dev.yml's.
@@ -166,6 +177,7 @@ module Dev
         LIFECYCLE_RUNNER_KEY => "DEV_LIFECYCLE_RUNNER",
         PLAN_RUNNER_KEY => "DEV_PLAN_RUNNER",
         PLAN_DRIVER_RUNNER_KEY => "DEV_PLAN_DRIVER_RUNNER",
+        PLAN_DRIVER_KEY => "DEV_PLAN_DRIVER",
         PLAN_JOBS_KEY => "DEV_PLAN_JOBS",
         PLAN_WATCH_TICK_KEY => "DEV_PLAN_WATCH_TICK",
         PLAN_SPLIT_HOLD_KEY => "DEV_PLAN_SPLIT_HOLD",
@@ -278,6 +290,17 @@ module Dev
     sig { returns(String) }
     def plan_runner
       required_runner(PLAN_RUNNER_KEY)
+    end
+
+    # The login a plan driver on this machine drives as, as declared.
+    # Unset is a supported state: the driver's token stands in, where it
+    # can (Dev::Plan::DriverIdentity.resolve) — so the layers alone are
+    # read here, and what unset means is the driver's to say.
+    #
+    # @return [String, nil] the login, or nil
+    sig { returns(T.nilable(String)) }
+    def plan_driver
+      lookup(PLAN_DRIVER_KEY).first
     end
 
     # The retired keys set in some layer, each as a report: what `dev

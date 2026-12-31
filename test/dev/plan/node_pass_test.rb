@@ -429,9 +429,11 @@ class Dev::Plan::NodePassTest < Minitest::Test
       .add("d3mlabs/demo#13", title: "Third", parent: PLAN)
   end
 
+  DRIVER = Dev::Plan::DriverIdentity.new(login: "d3mlabs-buildhost")
+
   def job(bases: [BLOCKER_BRANCH], run_url: RUN, summary_path: nil, model: nil, rework: false)
     Dev::Plan::NodeJob.new(
-      plan: ref(PLAN), node: ref(NODE), bases: bases, requester: "JPDuchesne", dispatch_id: "20261219T091502Z-7f3a", model: model,
+      plan: ref(PLAN), node: ref(NODE), bases: bases, requester: "JPDuchesne", driver: DRIVER, dispatch_id: "20261219T091502Z-7f3a", model: model,
       driver_run: "https://github.com/d3mlabs/demo/actions/runs/700", run_url: run_url, summary_path: summary_path, rework: rework,
     )
   end
@@ -864,7 +866,10 @@ class Dev::Plan::NodePassTest < Minitest::Test
     issues = node_issues
     pull_requests = RecordingNodePullRequests.new
     agent = ScriptedAgent.new(write: { "x" => "x\n" })
-    local = Dev::Plan::NodeJob.local(plan: ref(PLAN), node: ref(NODE), requester: "me", driver_ref: "demo#12", dispatch_id: "20261219T091502Z-0001")
+    local = Dev::Plan::NodeJob.local(
+      plan: ref(PLAN), node: ref(NODE), requester: "me", driver: Dev::Plan::DriverIdentity.new(login: "me"), driver_ref: "demo#12",
+      dispatch_id: "20261219T091502Z-0001",
+    )
 
     When
     node_pass(store: store, issues: issues, pull_requests: pull_requests, agent: agent, checkout: checkout).call(local)
@@ -1090,7 +1095,8 @@ class Dev::Plan::NodePassTest < Minitest::Test
     worktree = standing_worktree(number: 7, branch: "ai/7-a-bug", base: "main")
     checkout = StandingCheckout.new(worktrees: @worktrees, standing: { 7 => worktree })
     leaf_job = Dev::Plan::NodeJob.new(
-      plan: ref("d3mlabs/demo#7"), node: ref("d3mlabs/demo#7"), bases: [], requester: "me", dispatch_id: "20261219T091502Z-0001", model: nil,
+      plan: ref("d3mlabs/demo#7"), node: ref("d3mlabs/demo#7"), bases: [], requester: "me", driver: DRIVER, dispatch_id: "20261219T091502Z-0001",
+      model: nil,
       driver_run: nil, run_url: nil, summary_path: nil,
     )
 
@@ -1442,7 +1448,7 @@ class Dev::Plan::NodePassTest < Minitest::Test
       agent = ScriptedAgent.new(write: { "#{node.number}.txt" => "#{node.number}\n" })
       pass = real_node_pass(pull_requests: pull_requests, agent: agent, clone: clone)
       job = Dev::Plan::NodeJob.new(
-        plan: ref(PLAN), node: node, bases: [], requester: "me", dispatch_id: "20261219T091502Z-000#{node.number}", model: nil,
+        plan: ref(PLAN), node: node, bases: [], requester: "me", driver: DRIVER, dispatch_id: "20261219T091502Z-000#{node.number}", model: nil,
         driver_run: nil, run_url: nil, summary_path: nil,
       )
       [pass, job, agent, pull_requests]

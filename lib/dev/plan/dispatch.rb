@@ -4,6 +4,7 @@
 require "securerandom"
 require "sorbet-runtime"
 require_relative "dispatch_workflow"
+require_relative "driver_identity"
 require_relative "issue_ref"
 
 module Dev
@@ -72,6 +73,10 @@ module Dev
       const :bases, T::Array[String], default: []
       # Login of the person who asked for the build.
       const :requester, String
+      # The identity the driver drives as (plans#139): what the pass
+      # records beside the requester, so a node started by a relay that is
+      # not its driver can be seen.
+      const :driver, DriverIdentity
       # The dispatch id the driver minted (`<utc instant>-<nonce>`).
       const :id, String
       # The agent model passed through from `--model`; nil leaves the node's own.
@@ -126,6 +131,7 @@ module Dev
           DispatchWorkflow::NODE_INPUT => node.to_s,
           DispatchWorkflow::BASES_INPUT => bases.join(BASES_SEPARATOR),
           DispatchWorkflow::REQUESTER_INPUT => requester,
+          DispatchWorkflow::DRIVER_INPUT => driver.login,
           DispatchWorkflow::ID_INPUT => id,
           DispatchWorkflow::MODEL_INPUT => model.to_s,
           DispatchWorkflow::DRIVER_RUN_INPUT => driver_run.to_s,

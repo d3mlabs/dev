@@ -1,0 +1,100 @@
+# typed: strict
+# frozen_string_literal: true
+
+require "dev/value_equality"
+require_relative "../settings"
+require_relative "issues"
+
+module Dev
+  module Plan
+    # The identity a relay drives as (plans#139, *the driver is the
+    # assignee*; *identity is declared, with the login as the laptop's
+    # default*): a GitHub login that can be a plan's assignee — the
+    # assignee a lead hands a plan to, the `driver` input every dispatch
+    # carries, and what a pass records in its mark beside the requester,
+    # so a node started by a relay that is not its driver can be seen.
+    #
+    # Where it comes from is `plan.driver` in dev's settings
+    # (`DEV_PLAN_DRIVER`, the user file, the system file the deployment
+    # installs): a fact of the machine and its token, never a checkout's.
+    # Unset, the token stands in — a laptop's `gh` login is the identity
+    # it already writes as; an App installation token (a job's) has no
+    # user login, and a bot's (`github-actions[bot]`) cannot be assigned,
+    # so both are refused naming the setting. The login is read once per
+    # driver at start, through the GitHub client the driver writes with,
+    # and cached nowhere.
+    class DriverIdentity
+      extend T::Sig
+      include Dev::ValueEquality::Derived
+
+      # The identity cannot be a plan's assignee: a bot's login, declared
+      # or the token's, or a token with no user login at all while
+      # `plan.driver` is unset.
+      class NotAssignableError < RuntimeError; end
+
+      # What GitHub appends to every App's and bot's login.
+      BOT_SUFFIX = "[bot]"
+      # Where the identity is declared, as a refusal names it.
+      SETTING = T.let(
+        "#{Dev::Settings::PLAN_DRIVER_KEY} (#{Dev::Settings::KNOWN_KEYS.fetch(Dev::Settings::PLAN_DRIVER_KEY)}, the user file, or the system file " \
+          "the deployment installs)".freeze,
+        String,
+      )
+
+      class << self
+        extend T::Sig
+
+        # The identity a driver drives as: the declared login, else the
+        # token's — asked of GitHub only when nothing is declared, so a
+        # laptop asks nothing it did not already ask for the requester,
+        # and a job told its identity asks nothing at all.
+        #
+        # @param declared [String, nil] `plan.driver` as the settings resolve it; nil for unset
+        # @yieldreturn [String] the token's login, as `gh api user` returns it
+        # @return [DriverIdentity]
+        # @raise [NotAssignableError] unset, and the token has no user login (an App installation's) or a bot's
+        sig { params(declared: T.nilable(String), token_login: T.proc.returns(String)).returns(DriverIdentity) }
+        def resolve(declared:, &token_login)
+          return new(login: declared) if declared
+
+          begin
+            login = yield
+          rescue Issues::Error => e
+            raise NotAssignableError,
+              "#{Dev::Settings::PLAN_DRIVER_KEY} is unset and the token has no user login to drive as (#{e.message}) — " \
+              "an App installation's token cannot be a plan's assignee; set #{SETTING}."
+          end
+          new(login: login)
+        end
+      end
+
+      # @return [String] the GitHub login
+      sig { returns(String) }
+      attr_reader :login
+
+      # @param login [String] a GitHub login
+      # @raise [NotAssignableError] a bot's login, which GitHub cannot assign
+      sig { params(login: String).void }
+      def initialize(login:)
+        if login.end_with?(BOT_SUFFIX)
+          raise NotAssignableError,
+            "`#{login}` is a bot's login and cannot be a plan's assignee, so nothing can drive as it — " \
+            "set #{SETTING} to the user the relay drives as."
+        end
+
+        @login = login
+      end
+
+      # @return [String] the login
+      sig { returns(String) }
+      def to_s
+        login
+      end
+
+      sig { override.returns(T::Array[T.anything]) }
+      def equality_members
+        [login]
+      end
+    end
+  end
+end

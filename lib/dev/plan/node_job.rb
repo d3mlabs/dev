@@ -5,21 +5,23 @@ require "pathname"
 require_relative "../actions_job_context"
 require_relative "dispatch"
 require_relative "dispatch_workflow"
+require_relative "driver_identity"
 require_relative "issue_ref"
 
 module Dev
   module Plan
     # The facts a node's pass has about the job it runs in: what the driver
-    # dispatched (the bases, the requester, the dispatch id, the model, the
-    # driver's run) and what the runner says of this run (its URL, the job
-    # summary file). Read once from the environment the stub's verbs step
-    # sets — or minted for a `--local` pass, where the operator is the
-    # requester, the id is fresh and there is no run.
+    # dispatched (the bases, the requester, the identity it drove as, the
+    # dispatch id, the model, the driver's run) and what the runner says of
+    # this run (its URL, the job summary file). Read once from the
+    # environment the stub's verbs step sets — or minted for a `--local`
+    # pass, where the operator is the requester, the id is fresh and there
+    # is no run.
     class NodeJob < T::Struct
       extend T::Sig
 
-      # The stub set the job up without a requester or a dispatch id: the
-      # pass cannot attribute or name itself.
+      # The stub set the job up without a requester, a driver or a dispatch
+      # id: the pass cannot attribute or name itself.
       class IncompleteDispatchError < RuntimeError; end
 
       STEP_SUMMARY_ENV = "GITHUB_STEP_SUMMARY"
@@ -30,6 +32,10 @@ module Dev
       # them from the blockers' open PRs (a `--local` pass).
       const :bases, T.nilable(T::Array[String])
       const :requester, String
+      # The identity the driver drove as when it started this pass
+      # (plans#139) — the dispatch's `driver` input, or the operator's own
+      # for a `--local` pass; recorded in the mark beside the requester.
+      const :driver, DriverIdentity
       const :dispatch_id, String
       # The model from `--model` (the dispatch input, or the flag); nil
       # leaves the node's own, then the verb's.
@@ -61,7 +67,8 @@ module Dev
         # @param rework [Boolean] `--rework` on the verb
         # @param env [Hash{String => String, nil}]
         # @return [NodeJob]
-        # @raise [IncompleteDispatchError] a requester or dispatch id the stub never set
+        # @raise [IncompleteDispatchError] a requester, driver or dispatch id the stub never set
+        # @raise [DriverIdentity::NotAssignableError] a driver that is a bot's login
         sig do
           params(
             plan: IssueRef, node: IssueRef, model: T.nilable(String), rework: T::Boolean, env: T::Hash[String, T.nilable(String)],
@@ -73,6 +80,7 @@ module Dev
             node: node,
             bases: env.fetch(DispatchWorkflow::BASES_ENV, "").to_s.split(Dispatch::BASES_SEPARATOR).map(&:strip).reject(&:empty?),
             requester: required(env, DispatchWorkflow::REQUESTER_ENV),
+            driver: DriverIdentity.new(login: required(env, DispatchWorkflow::DISPATCH_DRIVER_ENV)),
             dispatch_id: required(env, DispatchWorkflow::DISPATCH_ID_ENV),
             model: model || presence(env[DispatchWorkflow::MODEL_ENV]),
             driver_run: presence(env[DispatchWorkflow::DRIVER_RUN_ENV]),
@@ -82,13 +90,14 @@ module Dev
           )
         end
 
-        # A `--local` pass: no driver, so the operator is the requester, the
-        # id is minted here, and the ref they typed is what the start
-        # comment names.
+        # A `--local` pass: no driver process, so the operator is the
+        # requester and drives as this machine's identity, the id is minted
+        # here, and the ref they typed is what the start comment names.
         #
         # @param plan [IssueRef]
         # @param node [IssueRef]
         # @param requester [String] the operator's login
+        # @param driver [DriverIdentity] the identity this machine drives as
         # @param driver_ref [String] the ref as typed
         # @param model [String, nil] `--model`
         # @param rework [Boolean] `--rework`
@@ -96,13 +105,13 @@ module Dev
         # @return [NodeJob]
         sig do
           params(
-            plan: IssueRef, node: IssueRef, requester: String, driver_ref: String, model: T.nilable(String), rework: T::Boolean,
-            dispatch_id: String,
+            plan: IssueRef, node: IssueRef, requester: String, driver: DriverIdentity, driver_ref: String, model: T.nilable(String),
+            rework: T::Boolean, dispatch_id: String,
           ).returns(NodeJob)
         end
-        def local(plan:, node:, requester:, driver_ref:, model: nil, rework: false, dispatch_id: Dispatch.mint_id)
+        def local(plan:, node:, requester:, driver:, driver_ref:, model: nil, rework: false, dispatch_id: Dispatch.mint_id)
           new(
-            plan: plan, node: node, bases: nil, requester: requester, dispatch_id: dispatch_id, model: model,
+            plan: plan, node: node, bases: nil, requester: requester, driver: driver, dispatch_id: dispatch_id, model: model,
             driver_run: nil, run_url: nil, summary_path: nil, driver_ref: driver_ref, rework: rework,
           )
         end
@@ -117,7 +126,8 @@ module Dev
         def required(env, key)
           presence(env[key]) || raise(
             IncompleteDispatchError,
-            "#{key} is not set — the plan workflow stub sets it from the dispatch inputs; outside a job, run with --local",
+            "#{key} is not set — the plan workflow stub sets it from the dispatch inputs (`dev plan init` refreshes a stub from before " \
+              "the input); outside a job, run with --local",
           )
         end
 
