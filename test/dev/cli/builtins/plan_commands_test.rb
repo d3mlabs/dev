@@ -15,6 +15,7 @@ require "dev/cli/builtins/plan_open_command"
 require "dev/cli/builtins/plan_pull_command"
 require "dev/cli/builtins/plan_push_command"
 require "dev/cli/builtins/plan_resume_command"
+require "dev/cli/builtins/plan_rework_command"
 require "dev/cli/builtins/plan_split_command"
 require "dev/cli/builtins/plan_status_command"
 require "dev/cli/builtins/plan_stop_command"
@@ -45,6 +46,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     open: Dev::Cli::Builtins::PlanOpenCommand,
     hold: Dev::Cli::Builtins::PlanHoldCommand,
     resume: Dev::Cli::Builtins::PlanResumeCommand,
+    rework: Dev::Cli::Builtins::PlanReworkCommand,
     apply_workflows: Dev::Cli::Builtins::PlanApplyWorkflowsCommand,
     init: Dev::Cli::Builtins::PlanInitCommand,
     watch: Dev::Cli::Builtins::PlanWatchCommand,
@@ -78,6 +80,7 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:open] | false
     LEAVES[:hold] | false
     LEAVES[:resume] | false
+    LEAVES[:rework] | false
     LEAVES[:apply_workflows] | false
     LEAVES[:init]  | false
     LEAVES[:watch] | false
@@ -154,6 +157,8 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:open] | :open | ["plans#104", "--reach", "--local"] | ["plans#104"] | { reach: true, local: true }
     LEAVES[:hold] | :hold | ["104"] | ["104"] | {}
     LEAVES[:resume] | :resume | ["ai-flow#253"] | ["ai-flow#253"] | {}
+    LEAVES[:rework] | :rework | ["1281"] | ["1281"] | {}
+    LEAVES[:rework] | :rework | ["dev#1281"] | ["dev#1281"] | {}
     LEAVES[:apply_workflows] | :apply_workflows | ["1187"] | ["1187"] | { dry: false }
     LEAVES[:apply_workflows] | :apply_workflows | ["https://github.com/d3mlabs/dev/pull/1187", "--dry"] | ["https://github.com/d3mlabs/dev/pull/1187"] | { dry: true }
     LEAVES[:init] | :init | [] | [] | {}
@@ -205,6 +210,8 @@ class Dev::Cli::Builtins::PlanCommandsTest < Minitest::Test
     LEAVES[:hold] | ["1", "2"]             | "one ref only"
     LEAVES[:resume] | []                   | "a ref is required"
     LEAVES[:resume] | ["1", "2"]           | "one ref only"
+    LEAVES[:rework] | []                   | "a node is required"
+    LEAVES[:rework] | ["1", "2"]           | "one node only"
     LEAVES[:apply_workflows] | []          | "a PR is required"
     LEAVES[:apply_workflows] | ["1", "2"]  | "one PR only"
     LEAVES[:init] | ["extra"] | "init takes no arguments"

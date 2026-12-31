@@ -295,6 +295,44 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     "driving" | false  | "{{i}} driving — the ready nodes dispatch"
   end
 
+  test "a state event says whether the driver's record carries a rework request for the node — #{label} — false unless told (dev#1334)" do
+    Given
+    derived = Dev::Plan::Derivation::Derived.new(state: State::Built)
+    pull_request = PlanPullRequests.pull_request(url: "https://github.com/d3mlabs/dev/pull/9", head: "ai/7", checks: Dev::Plan::PullRequest::Checks::Failure)
+    told = Dev::Plan::BuildEvent::NodeState.new(node: node("dev#7", pull_request: pull_request), derived: derived, run: nil, external: false, rework_requested: requested)
+    untold = Dev::Plan::BuildEvent::NodeState.new(node: node("dev#7", pull_request: pull_request), derived: derived, run: nil, external: false)
+
+    Expect
+    JSON.parse(told.json).fetch("rework_requested") == requested
+    JSON.parse(untold.json).fetch("rework_requested") == false
+
+    Where
+    label       | requested
+    "asked"     | true
+    "not asked" | false
+  end
+
+  test "a rework event says the request dropped and why — #{label} — a glyph row with the node's ref and plan (dev#1334)" do
+    Given
+    event = Dev::Plan::BuildEvent::ReworkDropped.new(node: node("dev#7", pull_request: pull_request))
+
+    Expect
+    event.kind == "rework"
+    JSON.parse(event.json) == {
+      "schema" => "dev-plan-build/1", "event" => "rework", "ref" => "d3mlabs/dev#7", "plan" => "d3mlabs/plans#1", "dropped" => true,
+      "pr" => pr_url, "standing" => standing,
+    }
+    event.line(from: DEV) == line
+    event.row(from: DEV).indent == 2
+
+    Where
+    label           | pull_request | pr_url | standing | line
+    "a base"        | PlanPullRequests.pull_request(url: "https://github.com/d3mlabs/dev/pull/9", head: "ai/7") | "https://github.com/d3mlabs/dev/pull/9" | "mergeable" | "{{i}} rework of dev#7 dropped — its PR is mergeable — https://github.com/d3mlabs/dev/pull/9"
+    "a pending PR"  | PlanPullRequests.pull_request(url: "https://github.com/d3mlabs/dev/pull/9", head: "ai/7", checks: Dev::Plan::PullRequest::Checks::Pending) | "https://github.com/d3mlabs/dev/pull/9" | "pending" | "{{i}} rework of dev#7 dropped — its PR is pending — https://github.com/d3mlabs/dev/pull/9"
+    "a merged PR"   | PlanPullRequests.pull_request(url: "https://github.com/d3mlabs/dev/pull/9", head: "ai/7", merged: true) | nil | nil | "{{i}} rework of dev#7 dropped — it has no open PR"
+    "no PR"         | nil | nil | nil | "{{i}} rework of dev#7 dropped — it has no open PR"
+  end
+
   # plans#136: the pass's cost, the hour's remaining and reset on the
   # stream in UTC to the second, as `wait` says its instant; the caption
   # — the log's line and the board's footer — counts in thousands and

@@ -100,6 +100,11 @@ module Dev
       # it now stands, nil while nothing touched it — read at each pass's
       # start and asked again while the driver waits.
       Wake = T.type_alias { T.proc.returns(T.nilable(Time)) }
+      # Whether the driver's record carries a rework request for a node
+      # (dev#1334), asked per member per pass.
+      ReworkRequested = T.type_alias { T.proc.params(ref: IssueRef).returns(T::Boolean) }
+      # The node's rework request taken back: dispatched, or dropped.
+      ClearRework = T.type_alias { T.proc.params(ref: IssueRef).void }
       # The most ticks an idle loop stretches its wait to (dev#1222).
       IDLE_TICKS = 8
       # The clock and sleeper a driver runs on; a test hands its own.
@@ -109,6 +114,10 @@ module Dev
       DEFAULT_PAUSED = T.let(-> { false }, Paused)
       # A driver that leaves nothing of its reach — one in a job, a dry one.
       DEFAULT_REFRESH = T.let(->(_reach) {}, Refresh)
+      # A driver with no record to read requests from — one in a job, one
+      # without a record — is asked no rework, and has none to clear.
+      DEFAULT_REWORK_REQUESTED = T.let(->(_ref) { false }, ReworkRequested)
+      DEFAULT_CLEAR_REWORK = T.let(->(_ref) {}, ClearRework)
 
       # One reconcile's result: what was read, derived and started.
       class Pass
@@ -240,6 +249,11 @@ module Dev
       #   within a second of it moving, and the next pass is at once; nil
       #   for a driver nothing can wake — one in a job, one without a
       #   record — whose waits run whole
+      # @param rework_requested [Proc] whether the driver's record carries
+      #   a rework request for a node (dev#1334) — a local driver's
+      #   record's; a driver without a record is asked none
+      # @param clear_rework [Proc] the node's request taken back — as its
+      #   rework pass dispatches, or when its PR is no rework's anymore
       sig do
         params(
           graph_reader: GraphReader,
@@ -260,11 +274,14 @@ module Dev
           meter: ReadMeter,
           refresh: Refresh,
           wake: T.nilable(Wake),
+          rework_requested: ReworkRequested,
+          clear_rework: ClearRework,
         ).void
       end
       def initialize(graph_reader:, executor:, listener:, requester:, runner:, watch_tick:, reach: false, model: nil, dry: false,
         driver_run: nil, driver_runner: nil, clock: DEFAULT_CLOCK, sleeper: DEFAULT_SLEEPER, paused: DEFAULT_PAUSED, attended: false,
-        meter: ReadMeter.new, refresh: DEFAULT_REFRESH, wake: nil)
+        meter: ReadMeter.new, refresh: DEFAULT_REFRESH, wake: nil, rework_requested: DEFAULT_REWORK_REQUESTED,
+        clear_rework: DEFAULT_CLEAR_REWORK)
         @graph_reader = graph_reader
         @executor = executor
         @listener = listener
@@ -283,6 +300,8 @@ module Dev
         @meter = meter
         @refresh = refresh
         @wake = wake
+        @rework_requested = rework_requested
+        @clear_rework = clear_rework
         # The wake as the pass under way read it at its start: a wake
         # that differs after the pass is what ends the wait. Read once
         # per pass, so several touches during one pass are one more
@@ -322,7 +341,10 @@ module Dev
       # never the `ready` it was started from (dev#1162). Last, the reach
       # is handed to the refresh (plans#137). The wake is read first
       # (dev#1281): what touches it from here on wakes the driver after
-      # this pass.
+      # this pass. A rework request (dev#1334) on a node whose PR is no
+      # rework's anymore — a base, merged, gone — is dropped before the
+      # states are said, and said itself; one on a 💥 or ❌ PR makes the
+      # built node startable, as a rework.
       #
       # @param plan [IssueRef] the ref the build stands on
       # @return [Pass]
@@ -339,9 +361,10 @@ module Dev
         refuse_blocked_leaf(reach, derived)
         paused = @paused.call
         say_paused(reach, paused)
+        drop_stale_reworks(reach, derived) unless paused || @dry
         members.each { |ref| emit_state(reach, ref, derived.fetch(ref), runs[ref]) }
-        ready = paused ? [] : scheduled(reach).select { |ref| startable?(ref, derived, runs) }
-        started = ready.to_h { |ref| [ref, start(reach, ref)] }
+        ready = paused ? [] : scheduled(reach).select { |ref| startable?(reach, ref, derived, runs) }
+        started = ready.to_h { |ref| [ref, start(reach, ref, rework: derived.fetch(ref).state == State::Built)] }
         report_started(reach, runs, started.transform_values(&:last).compact)
         say_budget(reach)
         @refresh.call(reach)
@@ -626,7 +649,9 @@ module Dev
       # @return [void]
       sig { params(reach: Reach, ref: IssueRef, derived: Derivation::Derived, run: T.nilable(Run)).void }
       def emit_state(reach, ref, derived, run)
-        emit(BuildEvent::NodeState.new(node: reach.node(ref), derived: derived, run: run, external: reach.external?(ref)))
+        emit(BuildEvent::NodeState.new(
+          node: reach.node(ref), derived: derived, run: run, external: reach.external?(ref), rework_requested: @rework_requested.call(ref),
+        ))
       end
 
       # The nodes this pass started, derived again over the runs the
@@ -717,15 +742,58 @@ module Dev
       # Ready, and not already run to success by this executor: a pass
       # that succeeded left its mark on GitHub — a PR, a completed
       # closure — and the store shows it on the next read; starting the
-      # node again in the gap would run it twice.
+      # node again in the gap would run it twice. Or built on a 💥 or ❌
+      # PR with a rework asked of this driver (dev#1334) and no pass of
+      # the node in flight: the rework is its pass.
       #
+      # @param reach [Reach]
       # @param ref [IssueRef]
       # @param derived [Hash{IssueRef => Derivation::Derived}]
       # @param runs [Hash{IssueRef => Run}]
       # @return [Boolean]
-      sig { params(ref: IssueRef, derived: T::Hash[IssueRef, Derivation::Derived], runs: T::Hash[IssueRef, Run]).returns(T::Boolean) }
-      def startable?(ref, derived, runs)
-        derived.fetch(ref).state == State::Ready && runs[ref]&.outcome != Run::Outcome::Success
+      sig do
+        params(reach: Reach, ref: IssueRef, derived: T::Hash[IssueRef, Derivation::Derived], runs: T::Hash[IssueRef, Run]).returns(T::Boolean)
+      end
+      def startable?(reach, ref, derived, runs)
+        run = runs[ref]
+        state = derived.fetch(ref).state
+        return run&.outcome != Run::Outcome::Success if state == State::Ready
+
+        reworkable?(reach, ref, derived) && @rework_requested.call(ref) && !(run&.in_flight?)
+      end
+
+      # Whether a rework pass mends the node as it stands (dev#1334):
+      # built on an open PR that is 💥 conflicting or ❌ red. A base, a
+      # merged PR, a node with none is no rework's.
+      #
+      # @param reach [Reach]
+      # @param ref [IssueRef]
+      # @param derived [Hash{IssueRef => Derivation::Derived}]
+      # @return [Boolean]
+      sig { params(reach: Reach, ref: IssueRef, derived: T::Hash[IssueRef, Derivation::Derived]).returns(T::Boolean) }
+      def reworkable?(reach, ref, derived)
+        return false unless derived.fetch(ref).state == State::Built
+
+        pull_request = reach.node(ref).pull_request
+        !pull_request.nil? && !pull_request.merged? && pull_request.standing.reworkable?
+      end
+
+      # The rework requests this driver's nodes carry that no rework mends
+      # anymore (dev#1334) — the PR became a base, merged or went since the
+      # ask — taken back undispatched and said: one request is one pass or
+      # none, never a pass on a PR nobody needs reworked.
+      #
+      # @param reach [Reach]
+      # @param derived [Hash{IssueRef => Derivation::Derived}]
+      # @return [void]
+      sig { params(reach: Reach, derived: T::Hash[IssueRef, Derivation::Derived]).void }
+      def drop_stale_reworks(reach, derived)
+        scheduled(reach).each do |ref|
+          next unless @rework_requested.call(ref) && !reworkable?(reach, ref, derived)
+
+          @clear_rework.call(ref)
+          emit(BuildEvent::ReworkDropped.new(node: reach.node(ref)))
+        end
       end
 
       # A bare build of a leaf is the leaf on its blockers' open PRs: a
@@ -757,33 +825,38 @@ module Dev
       end
 
       # Start one ready node through the executor — its pass for a leaf,
-      # its driver for a sub-plan — and say so.
+      # its driver for a sub-plan — and say so. A rework's request is
+      # cleared as it dispatches (dev#1334): one request is one pass. A
+      # dry run dispatches nothing and so clears nothing.
       #
       # @param reach [Reach]
       # @param ref [IssueRef]
+      # @param rework [Boolean] whether the pass reworks the node's PR
       # @return [Array(Dispatch, Run | nil)] the dispatch and the run the
       #   executor answered; no run under `dry`
-      sig { params(reach: Reach, ref: IssueRef).returns([Dispatch, T.nilable(Run)]) }
-      def start(reach, ref)
-        dispatch = dispatch_of(reach, reach.node(ref))
+      sig { params(reach: Reach, ref: IssueRef, rework: T::Boolean).returns([Dispatch, T.nilable(Run)]) }
+      def start(reach, ref, rework:)
+        dispatch = dispatch_of(reach, reach.node(ref), rework: rework)
         run = @dry ? nil : @executor.dispatch(dispatch)
+        @clear_rework.call(ref) if rework && !@dry
         emit(BuildEvent::Dispatched.new(dispatch: dispatch, run: run, dry: @dry))
         [dispatch, run]
       end
 
       # @param reach [Reach]
       # @param node [Node]
+      # @param rework [Boolean] whether the pass reworks the node's PR
       # @return [Dispatch] a driver for a sub-plan; the node's pass, on its
       #   blockers' open PRs, otherwise
-      sig { params(reach: Reach, node: Node).returns(Dispatch) }
-      def dispatch_of(reach, node)
+      sig { params(reach: Reach, node: Node, rework: T::Boolean).returns(Dispatch) }
+      def dispatch_of(reach, node, rework:)
         if node.plan?
           Dispatch.new(plan: node.ref, node: nil, requester: @requester, id: Dispatch.mint_id, model: @model,
             driver_run: @driver_run, runner: @driver_runner, title: node.title)
         else
           Dispatch.new(
             plan: node.parent || node.ref, node: node.ref, bases: bases_of(reach, node), requester: @requester,
-            id: Dispatch.mint_id, model: @model, driver_run: @driver_run, runner: @runner, title: node.title,
+            id: Dispatch.mint_id, model: @model, driver_run: @driver_run, runner: @runner, title: node.title, rework: rework,
           )
         end
       end

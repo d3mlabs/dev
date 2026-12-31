@@ -31,6 +31,7 @@ require "dev/cli/builtins/plan_open_command"
 require "dev/cli/builtins/plan_pull_command"
 require "dev/cli/builtins/plan_push_command"
 require "dev/cli/builtins/plan_resume_command"
+require "dev/cli/builtins/plan_rework_command"
 require "dev/cli/builtins/plan_split_command"
 require "dev/cli/builtins/plan_status_command"
 require "dev/cli/builtins/plan_stop_command"
@@ -195,6 +196,7 @@ module Dev
               "stop" => Builtins::PlanStopCommand.new,
               "hold" => Builtins::PlanHoldCommand.new,
               "resume" => Builtins::PlanResumeCommand.new,
+              "rework" => Builtins::PlanReworkCommand.new,
               "apply-workflows" => Builtins::PlanApplyWorkflowsCommand.new,
               "init" => Builtins::PlanInitCommand.new,
               "hook-after-edit" => Builtins::PlanHookAfterEditCommand.new,

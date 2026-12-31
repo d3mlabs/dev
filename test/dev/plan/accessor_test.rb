@@ -4980,17 +4980,107 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "hold, resume and build refuse a malformed ref as a usage error" do
+  test "hold, resume, rework and build refuse a malformed ref as a usage error" do
     Given
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     accessor, _issues, _executor = build_plan_env(dir, linear_plan_store)
 
     Expect
-    [:hold, :resume, :build].all? do |verb|
+    [:hold, :resume, :rework, :build].all? do |verb|
       assert_raises(Dev::Plan::Accessor::UsageError) { accessor.public_send(verb, "nope") }.is_a?(Dev::Plan::Accessor::UsageError)
     end
 
     Cleanup
     FileUtils.rm_rf(dir)
+  end
+
+  # dev#1334: `dev plan rework <node>` renders `BoardActs#rework` over the
+  # record of the node's plan's local driver, found as `watch <ref>` finds one.
+
+  # The linear plan with its base built on a PR in the standing given.
+  def built_plan_store(mergeable: Dev::Plan::PullRequest::Mergeability::Mergeable, checks: Dev::Plan::PullRequest::Checks::Success)
+    pull_request = PlanPullRequests.pull_request(url: "https://github.com/#{REPO}/pull/110", head: "ai/10-base", mergeable: mergeable, checks: checks)
+    linear_plan_store.add("#{REPO}#10", title: "Base", parent: "#{REPO}#1", pull_request: pull_request)
+  end
+
+  # A driver's record of the plan under `dir`: a running local one unless told otherwise.
+  def driver_record(dir, id: "20261230T100000Z-0001", local: true, pid: Process.pid)
+    facts = Dev::Plan::BuildRecord::Driver.new(
+      ref: demo_ref(1), pid: pid, command: "dev plan open #{REPO}#1#{" --local" if local}", started_at: Time.utc(2026, 12, 30, 10),
+      checkout: Pathname("/src/demo"), local: local,
+    )
+    build_records(dir).create(id: id, driver: facts)
+  end
+
+  test "rework writes the request into the plan's running local driver's record, wakes it and says the row follows; nothing reaches GitHub" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ui = RecordingUi.new
+    accessor, issues, _executor = build_plan_env(dir, built_plan_store(checks: Dev::Plan::PullRequest::Checks::Failure), ui: ui)
+    record = driver_record(dir)
+
+    When
+    accessor.rework("10")
+
+    Then
+    record.rework_requested?(demo_ref(10))
+    record.woken_at.is_a?(Time)
+    issues.writes == []
+    ui.rows == [
+      [:frame, "Asking a rework of #{REPO}#10", 0],
+      [:spin, "Reading #{REPO}#10", 1],
+      [:spin, "Asking the driver of #{REPO}#1 (20261230T100000Z-0001) for a rework of #{REPO}#10", 1],
+      [:note, "{{v}} rework asked for #{REPO}#10 — the row follows at the driver's next pass.", 1],
+    ]
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a rework the act refuses is the typed error with the act's line: #{label}" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    store = pull_request ? built_plan_store(mergeable: pull_request) : linear_plan_store
+    accessor, _issues, _executor = build_plan_env(dir, store)
+    record = driver_record(dir, local: local)
+
+    When
+    error = assert_raises(Dev::Plan::Accessor::HoldError) { accessor.rework("10") }
+
+    Then
+    error.message == "#{REPO}#10 #{reason}"
+    !record.rework_requested?(demo_ref(10))
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    label                            | pull_request                                      | local | reason
+    "the PR is a base"               | Dev::Plan::PullRequest::Mergeability::Mergeable   | true  | "has a PR whose standing is mergeable, not conflicting or red — nothing to rework"
+    "the node has no PR"             | nil                                               | true  | "has no open PR to rework"
+    "the driver is a dispatched one" | Dev::Plan::PullRequest::Mergeability::Conflicting | false | "is built by a dispatched driver (build 20261230T100000Z-0001) — a rework runs under a local one: `dev plan open d3mlabs/demo#1 --local`"
+  end
+
+  test "rework with no record of the plan's driver on this machine is refused naming `dev plan open <plan> --local`; a record whose driver is not running, naming the build and the same" do
+    Given
+    dir = Dir.mktmpdir("ai-flow-acc-test-")
+    without, _issues, _executor = build_plan_env(dir, built_plan_store(checks: Dev::Plan::PullRequest::Checks::Failure))
+    ended_dir = Dir.mktmpdir("ai-flow-acc-test-")
+    ended, _issues, _executor = build_plan_env(ended_dir, built_plan_store(checks: Dev::Plan::PullRequest::Checks::Failure))
+    record = driver_record(ended_dir)
+    record.append(Dev::Plan::BuildEvent::Tally.new(plan: "#{REPO}#1", states: { demo_ref(10) => Dev::Plan::State::Built }))
+
+    When
+    none = assert_raises(Dev::Plan::Accessor::NoBuildError) { without.rework("10") }
+    finished = assert_raises(Dev::Plan::Accessor::DriverNotRunningError) { ended.rework("10") }
+
+    Then
+    none.message == "no local driver of #{REPO}#1 has a record on this machine — `dev plan open #{REPO}#1 --local` starts one"
+    finished.message == "no driver of #{REPO}#1 is running — build 20261230T100000Z-0001 is finished; `dev plan open #{REPO}#1 --local` starts one"
+    !record.rework_requested?(demo_ref(10))
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+    FileUtils.rm_rf(ended_dir)
   end
 end

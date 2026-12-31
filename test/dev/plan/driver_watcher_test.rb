@@ -10,6 +10,7 @@ require "stringio"
 require "test_helper"
 require "dev/plan"
 require "support/fake_plan_issues"
+require "support/fake_plan_store"
 require "support/fake_screen"
 require "support/recording_ui"
 
@@ -66,7 +67,7 @@ class Dev::Plan::DriverWatcherTest < Minitest::Test
     streams = { out: StringIO.new, err: StringIO.new }
     watcher = Dev::Plan::DriverWatcher.new(
       driver: driver, records: Dev::Plan::BuildRecords.new(root: Pathname(dir) / "plan-builds"), id: "20261224T100000Z-0009",
-      acts: Dev::Plan::BoardActs.new(issues: FakePlanIssues.new), ui: RecordingUi.new, out: streams.fetch(:out), err: streams.fetch(:err), screen: screen, json: json,
+      acts: Dev::Plan::BoardActs.new(issues: FakePlanIssues.new, store: FakePlanStore.new), ui: RecordingUi.new, out: streams.fetch(:out), err: streams.fetch(:err), screen: screen, json: json,
       poll_interval: 0.25, sleeper: sleeper,
     )
 

@@ -73,10 +73,10 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     Dev::Plan::IssueRef.parse(text, default_repo: REPO)
   end
 
-  def dispatch(node: "demo#7", plan: "demo#1", bases: [], model: nil, title: nil)
+  def dispatch(node: "demo#7", plan: "demo#1", bases: [], model: nil, title: nil, rework: false)
     Dev::Plan::Dispatch.new(
       plan: ref(plan), node: node && ref(node), bases: bases, requester: "operator", id: Dev::Plan::Dispatch.mint_id,
-      model: model, runner: "local", title: title,
+      model: model, runner: "local", title: title, rework: rework,
     )
   end
 
@@ -760,6 +760,18 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
     child.argv == ["dev", "plan", "build-driver", "d3mlabs/demo#4", "--record", dispatched.id, "--jobs", "3", "--model", "opus"]
     child.chdir == project
     child.env.fetch("DEV_PLAN_MODEL") == "opus"
+  end
+
+  test "a rework dispatch runs the node's pass as `dev plan build-node <plan> <node> --rework`, the model after it (dev#1334)" do
+    Given
+    executor = build_env
+    dispatched = dispatch(node: "demo#7", model: "opus", rework: true)
+
+    When
+    executor.dispatch(dispatched)
+
+    Then
+    @children.of(dispatched).argv == ["dev", "plan", "build-node", "d3mlabs/demo#1", "d3mlabs/demo#7", "--rework", "--model", "opus"]
   end
 
   test "a sub-plan's driver started with no cap in effect receives no --jobs: it runs its own frontier whole (dev#1153)" do

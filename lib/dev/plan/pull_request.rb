@@ -98,6 +98,16 @@ module Dev
           end
         end
 
+        # Whether a rework pass mends what the PR waits on (dev#1334): a
+        # 💥 rebase or a ❌ fix on the branch. A patch, a wait and a hand
+        # to merge are nobody's pass.
+        #
+        # @return [Boolean]
+        sig { returns(T::Boolean) }
+        def reworkable?
+          self == Conflicting || self == Red
+        end
+
         # @return [String] the standing's glyph: 🧩 a patch to push, ⏳ wait,
         #   💥 a rebase, ❌ a fix on the branch, ✋ a hand to merge — exhaustive
         #   by `T.absurd`

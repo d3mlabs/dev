@@ -86,6 +86,11 @@ module Dev
       # terminal's nested frame, dev#1152). nil for a dispatch read back
       # from a run's name.
       const :title, T.nilable(String), default: nil
+      # Whether the pass reworks the node's existing PR on its branch
+      # (dev#1334) rather than building the node afresh — a local
+      # driver's `build-node --rework`. Not an input of the workflow: a
+      # dispatched pass cannot rework, and the Actions executor refuses one.
+      const :rework, T::Boolean, default: false
 
       # @return [Boolean] whether this dispatch runs a node's pass (else a driver)
       sig { returns(T::Boolean) }

@@ -21,14 +21,15 @@ module Dev
     # everywhere for free*): what `dev plan build` says as it goes, as one
     # NDJSON line under `--json` — every line carrying `schema` — and as
     # one terminal row otherwise, wrapped under its title column when the
-    # terminal is narrower (`TerminalRow`, dev#1152). Eight kinds: `check`
+    # terminal is narrower (`TerminalRow`, dev#1152). Nine kinds: `check`
     # (a finding of the validity rules), `dispatch` (a node's run started,
     # with its id and the driver's run when known), `state` (a node's
     # derived state with its `glyph`, and its `plan`), `wait` (the driver
     # holding until an instant, dev#1222), `pause` (the driver's paused
     # flag changed, dev#1225), `budget` (what the pass cost against the
     # hour, plans#136), `paced` (the tick stretched to what the hour's
-    # remainder affords, plans#136), `tally` (what the driver ends on). A surface
+    # remainder affords, plans#136), `rework` (a rework request dropped
+    # undispatched, dev#1334), `tally` (what the driver ends on). A surface
     # refuses a schema it does not know rather than guessing, and ignores
     # a kind it does not know under a schema it does: a board older than
     # its driver draws the rest.
@@ -54,7 +55,7 @@ module Dev
       # hour and minute, since it is read against the clock, not the calendar.
       RESET_FORMAT = "%H:%M"
 
-      # @return [String] the event's kind: `check`, `dispatch`, `state`, `wait`, `pause`, `budget`, `paced`, `tally`
+      # @return [String] the event's kind: `check`, `dispatch`, `state`, `wait`, `pause`, `budget`, `paced`, `rework`, `tally`
       sig { abstract.returns(String) }
       def kind; end
 
@@ -251,6 +252,51 @@ module Dev
         end
       end
 
+      # A rework request the driver dropped undispatched (dev#1334): the
+      # node's PR became a base — or went — between the ask and the pass,
+      # so there is nothing to rework, and a request is one pass or none.
+      class ReworkDropped < BuildEvent
+        # @param node [Node] the node whose request was dropped
+        sig { params(node: Node).void }
+        def initialize(node:)
+          super()
+          @node = node
+        end
+
+        sig { override.returns(String) }
+        def kind
+          "rework"
+        end
+
+        sig { override.returns(T::Hash[String, T.untyped]) }
+        def fields
+          open = open_pull_request
+          {
+            "ref" => @node.ref.to_s,
+            "plan" => (@node.parent || @node.ref).to_s,
+            "dropped" => true,
+            "pr" => open&.url,
+            "standing" => open&.standing&.serialize,
+          }
+        end
+
+        sig { override.params(from: String).returns(TerminalRow) }
+        def row(from:)
+          open = open_pull_request
+          why = open ? "its PR is #{open.standing.serialize} — #{open.url}" : "it has no open PR"
+          TerminalRow.new(text: "{{i}} rework of #{@node.ref.relative_to(from)} dropped — #{why}", indent: GLYPH_INDENT)
+        end
+
+        private
+
+        # @return [PullRequest, nil] the node's open PR; nil without one, or once it merged
+        sig { returns(T.nilable(PullRequest)) }
+        def open_pull_request
+          pull_request = @node.pull_request
+          pull_request && !pull_request.merged? ? pull_request : nil
+        end
+      end
+
       # What the pass cost against the login's hour (plans#136, *the meter
       # is the query's own `rateLimit`, tallied per pass*): the points its
       # reads spent, what the last answer said is left, and when the hour
@@ -420,13 +466,16 @@ module Dev
         # sub-plan's nodes are on the board.
         PULL_REQUEST_INDENT = "  "
 
-        sig { params(node: Node, derived: Derivation::Derived, run: T.nilable(Run), external: T::Boolean).void }
-        def initialize(node:, derived:, run:, external:)
+        # @param rework_requested [Boolean] whether the driver's record
+        #   carries a rework request for the node (dev#1334)
+        sig { params(node: Node, derived: Derivation::Derived, run: T.nilable(Run), external: T::Boolean, rework_requested: T::Boolean).void }
+        def initialize(node:, derived:, run:, external:, rework_requested: false)
           super()
           @node = node
           @derived = derived
           @run = run
           @external = external
+          @rework_requested = rework_requested
         end
 
         sig { override.returns(String) }
@@ -456,6 +505,7 @@ module Dev
             # The sub-plan's node count as the store shows it — what the
             # board counts by until the sub-plan's own driver speaks (dev#1155).
             "nodes" => @node.sub_issue_count,
+            "rework_requested" => @rework_requested,
           }
         end
 

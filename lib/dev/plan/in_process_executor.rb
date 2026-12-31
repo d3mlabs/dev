@@ -604,7 +604,8 @@ module Dev
       end
 
       # @param dispatch [Dispatch]
-      # @return [Array<String>] `dev plan build-node <plan> <node>`, or
+      # @return [Array<String>] `dev plan build-node <plan> <node>
+      #   [--rework]` — the flag for a rework dispatch (dev#1334) — or
       #   `dev plan build-driver <plan> --record <id> [--jobs N]` for a
       #   driver — the one way a local driver starts (dev#1161), its
       #   record under the id it is dispatched by, the cap carried only
@@ -618,7 +619,7 @@ module Dev
         model = dispatch.model
         cap = @jobs
         verb = if node
-          ["build-node", dispatch.plan.to_s, node.to_s]
+          ["build-node", dispatch.plan.to_s, node.to_s, *(dispatch.rework ? ["--rework"] : [])]
         else
           ["build-driver", dispatch.plan.to_s, "--record", dispatch.id, *(cap ? ["--jobs", cap.to_s] : [])]
         end

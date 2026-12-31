@@ -83,6 +83,9 @@ module Dev
       # pass removes its worktree with a PR or a closure, and keeps it on a
       # failure (dev#1234).
       REMOVED_WORKTREE = T.let("#{NONE} — removed by the pass".freeze, String)
+      # What the details' `rework` fact says while the driver's record
+      # carries a request for the node (dev#1334).
+      REWORK_REQUESTED = "requested — the driver's next pass reworks the PR"
 
       # @param ref [IssueRef] the driver's ref: what every ref is shortened against — its own row
       #   names it on the board (plans#135, *the plan's root is a row*), so the title does not
@@ -147,18 +150,22 @@ module Dev
       # @param notice [String, nil] what the last key left for the footer
       # @param width [Integer]
       # @param height [Integer]
+      # @param rework_requested [Boolean] whether the driver's record carries a rework request for the node (dev#1334)
       # @return [Frame]
       sig do
-        params(stream: StreamFacts, row: BoardModel::Row, run: T.nilable(BuildRecord::RunRecord), notice: T.nilable(String), width: Integer, height: Integer)
-          .returns(Frame)
+        params(
+          stream: StreamFacts, row: BoardModel::Row, run: T.nilable(BuildRecord::RunRecord), notice: T.nilable(String), width: Integer, height: Integer,
+          rework_requested: T::Boolean,
+        ).returns(Frame)
       end
-      def details(stream, row, run:, notice:, width:, height:)
+      def details(stream, row, run:, notice:, width:, height:, rework_requested: false)
         findings = stream.findings_of(row.ref)
         facts = [
           Frame::Fact.new(label: "state", text: [@state_column.cell(row.state).rstrip, row.reason].compact.join(" — ")),
           Frame::Fact.new(label: "plan", text: row.plan.relative_to(@from)),
           *pull_request_facts(row),
           *run_facts(row, run),
+          Frame::Fact.new(label: "rework", text: rework_requested ? REWORK_REQUESTED : NONE),
           Frame::Fact.new(label: "findings", text: findings_summary(findings)),
         ]
         Frame.new(

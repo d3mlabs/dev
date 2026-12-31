@@ -8,6 +8,7 @@ require_relative "issue_ref"
 require_relative "issues"
 require_relative "node"
 require_relative "resumable_mark"
+require_relative "store"
 
 module Dev
   module Plan
@@ -32,10 +33,15 @@ module Dev
     # facts. A `Refused` changes neither; an act that wrote nothing
     # touches nothing. A verb has no board and no driver to wake: it
     # hands neither, and the act is the write and its verdict alone.
+    #
+    # A rework (dev#1334) is asked of the local driver: the request is a
+    # file in its record, written here and read back, that the driver's
+    # next pass turns into a `build-node --rework` of a built node whose
+    # PR is 💥 conflicting or ❌ red. Nothing of it goes to GitHub.
     class BoardActs
       extend T::Sig
 
-      # The four acts, each one write and its readback.
+      # The five acts, each one write and its readback.
       class Act < T::Enum
         enums do
           # `held` onto an issue: `dev plan hold`, the board's `h`.
@@ -46,6 +52,8 @@ module Dev
           Pause = new("pause")
           # The driver's `paused` flag lifted: the board's `b`.
           Drive = new("drive")
+          # A rework request into the driver's record: `dev plan rework`.
+          Rework = new("rework")
         end
       end
 
@@ -59,6 +67,7 @@ module Dev
         {
           Act::Hold => "could not be held", Act::Resume => "could not be resumed",
           Act::Pause => "could not be paused", Act::Drive => "could not be set driving",
+          Act::Rework => "could not be asked to rework",
         }.freeze,
         T::Hash[Act, String],
       )
@@ -80,7 +89,9 @@ module Dev
         # What the readback says: `held demo#10`, `demo#10 is already
         # held`, `resumed demo#10 — lifted held and cleared failed`,
         # `demo#10 is neither held nor failed`, `paused the driver of
-        # plans#1`, `set the driver of plans#1 driving`.
+        # plans#1`, `set the driver of plans#1 driving`, `rework asked for
+        # demo#10 — the row follows at the driver's next pass`, `a rework
+        # of demo#10 is already asked`.
         #
         # @param from [String, nil] "owner/repo" the ref is shortened against; nil spells it whole
         # @return [String]
@@ -93,6 +104,7 @@ module Dev
           when Act::Resume then written ? "resumed #{subject} — #{lifted.map(&:resumed).join(" and ")}" : "#{subject} is neither held nor failed"
           when Act::Pause then "paused #{subject}"
           when Act::Drive then "set #{subject} driving"
+          when Act::Rework then written ? "rework asked for #{subject} — the row follows at the driver's next pass" : "a rework of #{subject} is already asked"
           else T.absurd(kind)
           end
         end
@@ -151,9 +163,11 @@ module Dev
       end
 
       # @param issues [Issues] the port the label writes and their readbacks go through
-      sig { params(issues: Issues).void }
-      def initialize(issues:)
+      # @param store [Store] the port a rework reads the node's PR through
+      sig { params(issues: Issues, store: Store).void }
+      def initialize(issues:, store:)
         @issues = issues
+        @store = store
       end
 
       # `held` onto an issue — nothing written when its labels already
@@ -239,7 +253,59 @@ module Dev
         Refused.new(act: Act::Drive, ref: record.driver.ref, reason: not_done(Act::Drive, e))
       end
 
+      # A rework of a node asked of its local driver (dev#1334): the
+      # request written into the record and read back, the driver woken
+      # to pick it up. Refused, nothing written, when the node has no
+      # open PR, when its PR is a base (a 🧩 patch, ⏳ pending or ✋
+      # mergeable one: a rework is for a 💥 conflicting or ❌ red PR),
+      # when a pass of the node is in flight in the record, or when the
+      # record is a dispatched driver's — a dispatched pass cannot rework.
+      # Nothing written when the request already stands.
+      #
+      # @param ref [IssueRef] the node
+      # @param record [BuildRecord] the driver's record the request goes into
+      # @return [Acted, Refused]
+      sig { params(ref: IssueRef, record: BuildRecord).returns(Result) }
+      def rework(ref, record:)
+        refusal = rework_refusal(ref, record)
+        return Refused.new(act: Act::Rework, ref: ref, reason: refusal) if refusal
+        return Acted.new(act: Act::Rework, ref: ref, written: false) if record.rework_requested?(ref)
+
+        record.request_rework(ref)
+        return Refused.new(act: Act::Rework, ref: ref, reason: "does not carry a rework request after the write") unless record.rework_requested?(ref)
+
+        record.wake
+        Acted.new(act: Act::Rework, ref: ref, written: true)
+      rescue Store::UnreadableError, Store::RateLimitedError, SystemCallError => e
+        Refused.new(act: Act::Rework, ref: ref, reason: not_done(Act::Rework, e))
+      end
+
       private
+
+      # Why a rework of the node is not to be asked, if it is not.
+      #
+      # @param ref [IssueRef] the node
+      # @param record [BuildRecord] the driver's record
+      # @return [String, nil] the reason, said of the node; nil when a rework may be asked
+      # @raise [Store::UnreadableError, Store::RateLimitedError] the store's refusal of the node's read
+      sig { params(ref: IssueRef, record: BuildRecord).returns(T.nilable(String)) }
+      def rework_refusal(ref, record)
+        unless record.driver.local
+          return "is built by a dispatched driver (build #{record.id}) — a rework runs under a local one: " \
+            "`dev plan open #{record.driver.ref} --local`"
+        end
+
+        pull_request = @store.fetch_leaf(ref).pull_request
+        return "has no open PR to rework" if pull_request.nil? || pull_request.merged?
+
+        standing = pull_request.standing
+        return "has a PR whose standing is #{standing.serialize}, not conflicting or red — nothing to rework" unless standing.reworkable?
+
+        in_flight = record.runs.find { |run| run.ref == ref && !run.completed? }
+        return "has a pass in flight (#{in_flight.dispatch_id}) — ask again once it ends" if in_flight
+
+        nil
+      end
 
       # A written label act landed on the board (dev#1281): the store's
       # readback onto the model, the driver woken.
