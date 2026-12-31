@@ -62,10 +62,11 @@ module PulledPlanFiles
   # @param blocked_by [Array<String>] refs the leaf waits on
   # @param pull_request [Dev::Plan::PullRequest, nil]
   # @param plan_labels [Array<String>] the plan's own labels — its root's row shows them (dev#1282)
+  # @param assignees [Array<String>] the plan's assignees — the driver by default; none for a plan nobody drives (dev#1296)
   # @return [FakePlanStore]
-  def leaf_plan(labels: [], blocked_by: [], pull_request: nil, plan_labels: [])
+  def leaf_plan(labels: [], blocked_by: [], pull_request: nil, plan_labels: [], assignees: [DRIVER_LOGIN])
     FakePlanStore.new
-      .add("plans#1", title: "The plan", labels: plan_labels, assignees: [DRIVER_LOGIN])
+      .add("plans#1", title: "The plan", labels: plan_labels, assignees: assignees)
       .add("demo#10", title: "Base", parent: "plans#1", labels: labels, blocked_by: blocked_by, pull_request: pull_request)
   end
 

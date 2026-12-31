@@ -471,13 +471,13 @@ class Dev::Plan::GithubIssuesTest < Minitest::Test
     "an element has no id"               | [[JSON.generate([[{ "number" => 2, "repository_url" => "x/repos/d3mlabs/demo" }]]), "", true]] | "unexpected gh api response"
   end
 
-  test "assign POSTs the logins and answers the assignees read back" do
+  test "assign POSTs the one login and answers the assignees read back, the ones already there beside it" do
     Given
     executor = RecordingPlanExecutor.new([[JSON.generate({ "assignees" => [{ "login" => "jp" }, { "login" => "al" }] }), "", true]])
     ref = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5)
 
     When
-    logins = Dev::Plan::GithubIssues.new(executor: executor).assign(ref, ["al"])
+    logins = Dev::Plan::GithubIssues.new(executor: executor).assign(ref, "al")
 
     Then
     logins == ["jp", "al"]
@@ -485,23 +485,42 @@ class Dev::Plan::GithubIssuesTest < Minitest::Test
     JSON.parse(executor.calls.fetch(0)[:stdin]) == { "assignees" => ["al"] }
   end
 
-  test "assign raises the typed error when #{label}" do
+  # plans#139, *driving is claiming* (dev#1296): the release is the same
+  # endpoint's DELETE, read back the same way.
+  test "unassign DELETEs the one login and answers the assignees left" do
+    Given
+    executor = RecordingPlanExecutor.new([[JSON.generate({ "assignees" => [{ "login" => "jp" }] }), "", true]])
+    ref = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5)
+
+    When
+    logins = Dev::Plan::GithubIssues.new(executor: executor).unassign(ref, "al")
+
+    Then
+    logins == ["jp"]
+    executor.calls.fetch(0)[:argv] == ["gh", "api", "-X", "DELETE", "--input", "-", "repos/d3mlabs/demo/issues/5/assignees"]
+    JSON.parse(executor.calls.fetch(0)[:stdin]) == { "assignees" => ["al"] }
+  end
+
+  test "#{verb} raises #{error.name.split("::").last} when #{label}" do
     Given
     executor = RecordingPlanExecutor.new([[response, err, ok]])
     ref = Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/demo", number: 5)
 
     When
-    Dev::Plan::GithubIssues.new(executor: executor).assign(ref, ["al"])
+    Dev::Plan::GithubIssues.new(executor: executor).public_send(verb, ref, "al")
 
     Then
-    e = raises Dev::Plan::GithubIssues::Error
+    e = raises error
     e.message.include?(fragment)
 
     Where
-    label                          | response                                                  | err                        | ok    | fragment
-    "the write fails"              | ""                                                        | "gh: Not Found (HTTP 404)" | false | "assignees failed"
-    "the login was not assignable" | JSON.generate({ "assignees" => [{ "login" => "jp" }] })   | ""                         | true  | "al could not be assigned"
-    "the response is not an issue" | "[]"                                                      | ""                         | true  | "unexpected gh api response"
+    verb      | label                                   | response                                                | err                        | ok    | error                                     | fragment
+    :assign   | "the write fails"                       | ""                                                      | "gh: Not Found (HTTP 404)" | false | Dev::Plan::GithubIssues::Error            | "assignees failed"
+    :assign   | "the login is not among the readback"   | JSON.generate({ "assignees" => [{ "login" => "jp" }] }) | ""                         | true  | Dev::Plan::Issues::AssigneeUnchangedError | "al could not be assigned to d3mlabs/demo#5: not among its assignees after the write"
+    :assign   | "the response is not an issue"          | "[]"                                                    | ""                         | true  | Dev::Plan::GithubIssues::Error            | "unexpected gh api response"
+    :unassign | "the write fails"                       | ""                                                      | "gh: Not Found (HTTP 404)" | false | Dev::Plan::GithubIssues::Error            | "assignees failed"
+    :unassign | "the login is still among the readback" | JSON.generate({ "assignees" => [{ "login" => "al" }] }) | ""                         | true  | Dev::Plan::Issues::AssigneeUnchangedError | "al could not be unassigned from d3mlabs/demo#5: still among its assignees after the write"
+    :unassign | "the response is not an issue"          | "[]"                                                    | ""                         | true  | Dev::Plan::GithubIssues::Error            | "unexpected gh api response"
   end
 
   test "remove_label DELETEs the one label and answers what is left" do

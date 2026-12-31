@@ -214,6 +214,11 @@ module Dev
       sig { returns(T::Boolean) }
       attr_reader :paused
 
+      # @return [Reach, nil] the graph the rows derive from, every readback
+      #   applied; nil for rows read off the stream, which carry no graph
+      sig { returns(T.nilable(Reach)) }
+      attr_reader :reach
+
       # @param rows [Array<Row>] every row, in the order the board lists them
       # @param paused [Boolean] the driver's flag, as its record reads it
       # @param reach [Reach, nil] the graph the rows derive from; nil for rows read off the stream, which a readback cannot re-derive
@@ -251,6 +256,25 @@ module Dev
         return if reach.nil? || !reach.include?(ref)
 
         applied = reach.with_node(reach.node(ref).with_labels(labels))
+        @reach = applied
+        @rows = index(self.class.rows_of(applied, @runs, @upstream, @rework))
+      end
+
+      # The store's readback of a node's assignees applied (plans#139,
+      # *driving is claiming*): the node carries them in the reach, and
+      # every row is derived again over it, so the board's driver column
+      # reads the claim as the driver's next pass will. Nothing changes
+      # for a ref the rows do not derive over.
+      #
+      # @param ref [IssueRef] the node written
+      # @param assignees [Array<String>] the assignees the store answered after the write
+      # @return [void]
+      sig { params(ref: IssueRef, assignees: T::Array[String]).void }
+      def apply_assignees(ref, assignees)
+        reach = @reach
+        return if reach.nil? || !reach.include?(ref)
+
+        applied = reach.with_node(reach.node(ref).with_assignees(assignees))
         @reach = applied
         @rows = index(self.class.rows_of(applied, @runs, @upstream, @rework))
       end

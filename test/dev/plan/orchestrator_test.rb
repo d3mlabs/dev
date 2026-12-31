@@ -118,6 +118,17 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     events.map { |event| [event.kind, event.fields["ref"], event.fields["state"]] }
   end
 
+  # What a `--reach` build does in one plan beyond the subtree.
+  def departure(runs: [], waits_on: {})
+    Dev::Plan::Orchestrator::Departure.new(runs: runs, waits_on: waits_on)
+  end
+
+  # A claim through the fake port: each assignee write recorded, the
+  # assignees read back answered (plans#139, *driving is claiming*).
+  def claim_through(issues)
+    ->(ref, identity) { issues.assign(ref, identity.login) }
+  end
+
   test "one pass reports every node of the plan and starts the ready ones, as nodes of their plan" do
     Given
     executor = FakePlanExecutor.new
@@ -1003,7 +1014,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
 
     Then "the departure names 105 and the node it runs there; the pass covers 95's nodes then 252, " \
          "dispatching 231 for 95 and 252 for 105"
-    departures == { ref("plans#105") => refs("ai-flow#252") }
+    departures == { ref("plans#105") => departure(runs: refs("ai-flow#252")) }
     pass.members == refs("ai-flow#231", "ai-flow#253", "ai-flow#252")
     executor.dispatches.map { |dispatch| [dispatch.node, dispatch.plan] } ==
       [[ref("ai-flow#231"), ref("plans#95")], [ref("ai-flow#252"), ref("plans#105")]]
@@ -1119,7 +1130,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     pass = orchestrator.reconcile(ref("plans#95"))
 
     Then
-    departures == { ref("plans#105") => refs("ai-flow#252") }
+    departures == { ref("plans#105") => departure(runs: refs("ai-flow#252")) }
     executor.dispatches.empty?
     pass.state(ref("ai-flow#252")) == State::Built
     pass.state(ref("ai-flow#253")) == State::Blocked
@@ -1154,6 +1165,120 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     pass.members == refs("ai-flow#253", "ai-flow#231", "ai-flow#252")
     dispatched_refs(executor) == refs("ai-flow#231", "ai-flow#252")
     pass.state(ref("ai-flow#253")) == State::Blocked
+  end
+
+  # plans#139, *driving is claiming* (dev#1296): a blocker the reach
+  # follows into a plan nobody drives is claimed the moment the pass would
+  # start it; one another identity drives is theirs — waited on, never
+  # started here.
+  test "--reach claims a blocker outside the subtree nobody drives as it starts it: assigned, read back onto the pass, dispatched with the login on its state" do
+    Given "95 driven by this identity, 105 handed to nobody: its leaf would be ready and has no driver"
+    issues = FakePlanIssues.new
+    store = FakePlanStore.new
+      .add("plans#95", title: "Carve ai-flow", assignees: DRIVEN)
+      .add("plans#105", title: "The executor")
+      .add("ai-flow#231", title: "Build node", parent: "plans#95")
+      .add("ai-flow#253", title: "Drive", parent: "plans#95", blocked_by: ["ai-flow#231", "ai-flow#252"])
+      .add("ai-flow#252", title: "Executor port", parent: "plans#105")
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(store, executor, reach: true, claim: claim_through(issues))
+
+    When
+    departures = orchestrator.departures(ref("plans#95"))
+    pass = orchestrator.reconcile(ref("plans#95"))
+
+    Then "one claim, of the leaf; its state and dispatch carry this driver; the departure counted it as run there"
+    issues.writes == [[:assign, "d3mlabs/ai-flow#252", DRIVER.login]]
+    departures == { ref("plans#105") => departure(runs: refs("ai-flow#252")) }
+    dispatched_refs(executor) == refs("ai-flow#231", "ai-flow#252")
+    pass.state(ref("ai-flow#252")) == State::Ready
+    pass.reach.driver_of(ref("ai-flow#252")) == DRIVER
+    states_of(events).fetch("d3mlabs/ai-flow#252") == "running"
+    claimed = events.find { |event| event.kind == "state" && event.fields.fetch("ref") == "d3mlabs/ai-flow#252" }
+    claimed.fields.values_at("state", "driver", "external") == ["ready", DRIVER.login, true]
+  end
+
+  test "--reach never claims a blocker another identity drives: it is an external blocker the build waits on, its state naming them, and the departure says so" do
+    Given "105 handed to alice"
+    issues = FakePlanIssues.new
+    store = FakePlanStore.new
+      .add("plans#95", title: "Carve ai-flow", assignees: DRIVEN)
+      .add("plans#105", title: "The executor", assignees: ["alice"])
+      .add("ai-flow#231", title: "Build node", parent: "plans#95")
+      .add("ai-flow#253", title: "Drive", parent: "plans#95", blocked_by: ["ai-flow#231", "ai-flow#252"])
+      .add("ai-flow#252", title: "Executor port", parent: "plans#105")
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(store, executor, reach: true, claim: claim_through(issues))
+
+    When
+    departures = orchestrator.departures(ref("plans#95"))
+    pass = orchestrator.reconcile(ref("plans#95"))
+
+    Then
+    issues.writes == []
+    departures == { ref("plans#105") => departure(waits_on: { ref("ai-flow#252") => Dev::Plan::DriverIdentity.new(login: "alice") }) }
+    dispatched_refs(executor) == refs("ai-flow#231")
+    pass.state(ref("ai-flow#252")) == State::DrivenBy
+    theirs = events.find { |event| event.kind == "state" && event.fields.fetch("ref") == "d3mlabs/ai-flow#252" }
+    theirs.fields.values_at("state", "driver", "external", "reason") == ["driven-by", "alice", true, "driven by `alice`"]
+    waiting = events.find { |event| event.kind == "state" && event.fields.fetch("ref") == "d3mlabs/ai-flow#253" }
+    waiting.fields.fetch("reason") == "blocked by d3mlabs/ai-flow#231 (ready), d3mlabs/ai-flow#252 (driven-by)"
+  end
+
+  test "a claim whose readback names another relay — one that claimed first — leaves the blocker theirs: driven-by them, never started here" do
+    Given "carol's laptop drives 95; bob's claimed 252 between the read and the write, and GitHub lists the earlier assignee first"
+    carol = Dev::Plan::DriverIdentity.new(login: "carol")
+    issues = FakePlanIssues.new
+    issues.seed_assignee(ref("ai-flow#252"), "bob")
+    store = FakePlanStore.new
+      .add("plans#95", title: "Carve ai-flow", assignees: ["carol"])
+      .add("plans#105", title: "The executor")
+      .add("ai-flow#231", title: "Build node", parent: "plans#95")
+      .add("ai-flow#252", title: "Executor port", parent: "plans#105")
+      .add("ai-flow#253", title: "Drive", parent: "plans#95", blocked_by: ["ai-flow#231", "ai-flow#252"])
+    executor = FakePlanExecutor.new
+    events = []
+    orchestrator = Dev::Plan::Orchestrator.new(
+      graph_reader: Dev::Plan::GraphReader.new(store: store), executor: executor, listener: ->(event) { events << event },
+      requester: "carol", driver: carol, runner: "local", watch_tick: TICK, reach: true, claim: claim_through(issues),
+    )
+
+    When
+    pass = orchestrator.reconcile(ref("plans#95"))
+
+    Then
+    issues.writes == [[:assign, "d3mlabs/ai-flow#252", "carol"]]
+    issues.assignees(ref("ai-flow#252")) == ["bob", "carol"]
+    dispatched_refs(executor) == refs("ai-flow#231")
+    pass.state(ref("ai-flow#252")) == State::DrivenBy
+    states_of(events).fetch("d3mlabs/ai-flow#252") == "driven-by"
+    events.find { |event| event.kind == "state" && event.fields.fetch("ref") == "d3mlabs/ai-flow#252" }.fields.fetch("driver") == "bob"
+  end
+
+  test "without a claim to make — a dry or a bare driver — a blocker nobody drives stays driven-by nobody: #{label}" do
+    Given
+    store = FakePlanStore.new
+      .add("plans#95", title: "Carve ai-flow", assignees: DRIVEN)
+      .add("plans#105", title: "The executor")
+      .add("ai-flow#231", title: "Build node", parent: "plans#95")
+      .add("ai-flow#253", title: "Drive", parent: "plans#95", blocked_by: ["ai-flow#231", "ai-flow#252"])
+      .add("ai-flow#252", title: "Executor port", parent: "plans#105")
+    issues = FakePlanIssues.new
+    executor = FakePlanExecutor.new
+    orchestrator, _events = build(store, executor, **options.merge(claim: claim_through(issues)))
+
+    When
+    pass = orchestrator.reconcile(ref("plans#95"))
+
+    Then
+    issues.writes == []
+    pass.state(ref("ai-flow#252")) == State::DrivenBy
+    dispatched_refs(executor) == dispatched.map { |text| ref(text) }
+
+    Where
+    label          | options                    | dispatched
+    "dry --reach"  | { reach: true, dry: true } | []
+    "a bare build" | { reach: false }           | ["ai-flow#231"]
   end
 
   test "under --reach a sub-plan blocker runs through its leaves, started here for their plan; the sub-plan itself is never a dispatch (plans#139)" do

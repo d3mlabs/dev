@@ -7,6 +7,7 @@ require "pathname"
 require "time"
 require_relative "../cache_ttl"
 require_relative "build_event"
+require_relative "driver_identity"
 require_relative "issue_ref"
 require_relative "rework_rule"
 require_relative "run"
@@ -114,6 +115,12 @@ module Dev
         # board over the record derives the verdict the driver does; nil
         # for a driver without one (a dispatched driver's record).
         const :rework, T.nilable(ReworkRule), default: nil
+        # The identity the driver drives as (plans#139, *driving is
+        # claiming*; dev#1296) — what the board's `b` claims an unowned
+        # plan for, through the same act `dev plan build` claims by; nil
+        # for a record from before the identity was kept, whose `b` can
+        # claim nothing.
+        const :identity, T.nilable(DriverIdentity), default: nil
 
         # @return [Pathname] where the driver pulls and refreshes the
         #   reach's plan files (plans#137): the checkout's `.cursor/plans/`
@@ -128,7 +135,7 @@ module Dev
           {
             "ref" => ref.to_s, "pid" => pid, "command" => command,
             "started_at" => started_at.utc.strftime(TIME_FORMAT), "checkout" => checkout.to_s, "attended" => attended, "reach" => reach,
-            "local" => local, "rework" => rework&.to_h,
+            "local" => local, "rework" => rework&.to_h, "identity" => identity&.login,
           }
         end
 
@@ -138,6 +145,7 @@ module Dev
           # @param hash [Hash] as {#to_h} wrote it
           # @return [Driver]
           # @raise [KeyError, ArgumentError, IssueRef::MalformedError] on a hash of another shape
+          # @raise [DriverIdentity::NotAssignableError] an `identity` that is a bot's login
           sig { params(hash: T::Hash[String, T.untyped]).returns(Driver) }
           def from_h(hash)
             new(
@@ -154,6 +162,8 @@ module Dev
               local: hash.fetch("local") { hash.fetch("command").to_s.split.include?("--local") } == true,
               # A record from before dev#1338 carries no `rework`; its driver derived none.
               rework: hash["rework"].nil? ? nil : ReworkRule.from_h(hash.fetch("rework")),
+              # A record from before dev#1296 carries no `identity`; its board's `b` claims nothing.
+              identity: hash["identity"].nil? ? nil : DriverIdentity.new(login: hash.fetch("identity").to_s),
             )
           end
         end
