@@ -175,11 +175,12 @@ class Dev::Fleet::PublisherTest < Minitest::Test
       ["workflow", "run", "dev-fleet.yml", "-R", FLEET, "-f", "host=mac1", "-f", "generation=2.4.0", "-f", "verb=apply", "-f", "asset=fleet-2.4.0.zip", "-f", "id=20261231T120000Z-e723"],
       ["workflow", "run", "dev-fleet.yml", "-R", FLEET, "-f", "host=mac2", "-f", "generation=2.4.0", "-f", "verb=apply", "-f", "asset=fleet-2.4.0.zip", "-f", "id=20261231T120000Z-e723"],
     ]
-    # The watch slept once; the receipt is one line and its facts the runs per host.
+    # The watch slept once; the receipt is one line and its facts the
+    # inventory (fleet, generation, pools) and the runs per host.
     @slept == [Dev::Fleet::HostRuns::POLL_INTERVAL_SECONDS]
     receipt.summary == "d3mlabs/fleet@2.4.0: applied on mac1, mac2"
     receipt.facts == {
-      "fleet" => FLEET, "generation" => "2.4.0",
+      "fleet" => FLEET, "generation" => "2.4.0", "pools" => agent_pools_fact,
       "hosts" => {
         "mac1" => { "run" => 41, "url" => "#{RUNS}/41", "status" => "completed", "conclusion" => "success", "dispatched_at" => "2026-12-31T12:00:00Z" },
         "mac2" => { "run" => 42, "url" => "#{RUNS}/42", "status" => "completed", "conclusion" => "success", "dispatched_at" => "2026-12-31T12:00:00Z" },

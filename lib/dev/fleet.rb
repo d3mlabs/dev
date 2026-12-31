@@ -26,7 +26,12 @@ require_relative "fleet/deploy_workflow"
 require_relative "fleet/wait_window"
 require_relative "fleet/group_deployer"
 require_relative "fleet/host_runs"
+require_relative "fleet/inventory"
 require_relative "fleet/publisher"
+require_relative "fleet/inventory_reader"
+require_relative "fleet/role_declarations"
+require_relative "fleet/workflow_demands"
+require_relative "fleet/runs_on_lint"
 
 module Dev
   # A fleet (plans#105): the runner pools an owner runs, declared in one
@@ -50,7 +55,12 @@ module Dev
   # Deps::Registry): the plan's runner groups converged at GitHub
   # (GroupDeployer), then one dispatch of the fleet repo's mirrored
   # workflow (DeployWorkflow, written by `dev fleet init`) per joined
-  # host (HostRuns), watched for a WaitWindow.
+  # host (HostRuns), watched for a WaitWindow. The deploy record carries
+  # the fleet's Inventory — its pools, their labels and reach — which an
+  # adopter's `dev ci lint` reads off `<owner>/fleet` (InventoryReader)
+  # to hold its workflows' `runs-on` (WorkflowDemands, a reusable
+  # workflow's roles through RoleDeclarations) against the pools
+  # reaching it (RunsOnLint, dev#1085).
   module Fleet
   end
 end

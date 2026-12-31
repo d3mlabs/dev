@@ -22,6 +22,7 @@ require_relative "enrolled"
 require_relative "group_deployer"
 require_relative "host_name"
 require_relative "host_runs"
+require_relative "inventory"
 require_relative "management"
 require_relative "plan"
 require_relative "plan_archive"
@@ -83,9 +84,10 @@ module Dev
       PLAIN_GLYPHS = T.let({ applied: "✓", failed: "✗", pending: "…" }.freeze, Glyphs)
 
       # The facts' keys: what the deployment's payload carries — the fleet,
-      # the generation, and per host its run or that it had not joined.
-      FLEET_FACT = "fleet"
-      GENERATION_FACT = "generation"
+      # the generation and the pools (the Inventory's own keys), and per
+      # host its run or that it had not joined.
+      FLEET_FACT = Inventory::FLEET_FACT
+      GENERATION_FACT = Inventory::GENERATION_FACT
       HOSTS_FACT = "hosts"
       RUN_FACT = "run"
       URL_FACT = "url"
@@ -408,9 +410,11 @@ module Dev
         parts.join("; ")
       end
 
-      # The deployment's facts: the fleet, the generation, and per host
-      # its run — id, page, status and conclusion as last read, when it
-      # was dispatched — or that it had not joined.
+      # The deployment's facts: the fleet's inventory — the fleet, the
+      # generation and the pools the plan puts on the hosts, which an
+      # adopter's `dev ci lint` reads (Inventory) — and per host its run
+      # — id, page, status and conclusion as last read, when it was
+      # dispatched — or that it had not joined.
       #
       # @param plan [Plan]
       # @param watched [Array<HostRuns::Dispatched>]
@@ -428,7 +432,7 @@ module Dev
           ]
         end
         unjoined.each { |host| hosts[host.to_s] = { JOINED_FACT => false } }
-        { FLEET_FACT => plan.generation.fleet, GENERATION_FACT => plan.generation.version, HOSTS_FACT => hosts }
+        Inventory.of(plan).to_facts.merge(HOSTS_FACT => hosts)
       end
     end
   end

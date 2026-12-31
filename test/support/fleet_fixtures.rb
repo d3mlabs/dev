@@ -74,6 +74,16 @@ module FleetFixtures
     )
   end
 
+  # The `pools` fact a deploy of a plan over the agent family alone writes
+  # (Dev::Fleet::Inventory), as the publisher's receipt and an adopter's
+  # lint read it.
+  #
+  # @param repos [Array<String>] the agent group's selection
+  # @return [Hash{String => Hash}]
+  def agent_pools_fact(repos: ["d3mlabs/dev", "d3mlabs/plans"])
+    { "d3mlabs:ai-flow:agent" => { "labels" => AGENT_LABELS.dup, "visibility" => "selected", "repos" => repos } }
+  end
+
   # The record `register --role ai-flow:agent` writes for a slot read from
   # the plan, stamped or not.
   #
