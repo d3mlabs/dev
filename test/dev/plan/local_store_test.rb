@@ -209,6 +209,25 @@ class Dev::Plan::LocalStoreTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "blocking is the files whose blockers name the ref, across plans, the same over both stores; a ref with no file is unreadable" do
+    Given "the fixture: dev#2 blocks dev#3, plans#70 of the other plan blocks dev#3 too, nothing names dev#4"
+    dir = Pathname.new(Dir.mktmpdir("local-store-test-"))
+    write_files(dir, fixture)
+    local = Dev::Plan::LocalStore.new(directory: dir)
+    github = github_store(fixture)
+
+    Expect
+    local.blocking(ref("dev#2")) == [ref("dev#3")]
+    local.blocking(ref("plans#70")) == [ref("dev#3")]
+    local.blocking(ref("dev#4")) == []
+    github.blocking(ref("dev#2")) == local.blocking(ref("dev#2"))
+    github.blocking(ref("plans#70")) == local.blocking(ref("plans#70"))
+    assert_raises(Dev::Plan::Store::UnreadableError) { local.blocking(ref("plans#11")) }.message == "d3mlabs/plans#11 has no plan file under #{dir}"
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
   test "a ref with no file is unreadable, naming the directory" do
     Given
     dir = Pathname.new(Dir.mktmpdir("local-store-test-"))

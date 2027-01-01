@@ -154,6 +154,11 @@ class IssuesPlanStore < Dev::Plan::Store
   def open_plans(_owner_repo)
     []
   end
+
+  def blocking(ref)
+    @issues.blocked_by_adds.select { |_, blocker| blocker == ref.to_s }
+      .map { |blocked, _| Dev::Plan::IssueRef.parse(blocked, default_repo: ref.owner_repo) }
+  end
 end unless defined?(IssuesPlanStore)
 
 transform!(RSpock::AST::Transformation)
@@ -4165,8 +4170,12 @@ class Dev::Plan::AccessorTest < Minitest::Test
     record.driver.pid == Process.pid
     record.driver.command == "dev plan build #{REPO}#1 --local"
     record.driver.checkout == Pathname(project)
-    record.events.map { |event| event.fetch("event") } ==
-      ["check", "check", "check", "state", "state", "dispatch", "state", "state", "state", "dispatch", "state", "state", "state", "tally"]
+    # Every pass says the run's findings first — the plan's three opaque nodes (plans#121).
+    record.events.map { |event| event.fetch("event") } == [
+      "check", "check", "check", "state", "state", "dispatch", "state",
+      "check", "check", "check", "state", "state", "dispatch", "state",
+      "check", "check", "check", "state", "state", "tally",
+    ]
     # The dispatched node is said again right after its dispatch, as its run is (dev#1162).
     record.events.fetch(6).values_at("event", "ref", "state") == ["state", "#{REPO}#10", "running"]
     record.tally.fetch("built") == ["#{REPO}#10", "#{REPO}#11"]
@@ -4201,10 +4210,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
     When
     accessor.drive("1", record: "20261223T100000Z-ab12", dispatched: true, watch: true, environment: {})
 
-    Then "every stream line is an event of the schema — the check notices first, then states, dispatch, the dispatched node's state, tally"
+    Then "every stream line is an event of the schema — each pass's check notices first, then states, dispatch, the dispatched node's state, tally"
     events = build_records(dir).record("20261223T100000Z-ab12").stream_path.readlines.map { |line| JSON.parse(line) }
     events.all? { |event| event.fetch("schema") == "dev-plan-build/1" }
-    events.map { |event| event.fetch("event") } == ["check", "check", "check", "state", "state", "dispatch", "state", "state", "state", "tally"]
+    events.map { |event| event.fetch("event") } ==
+      ["check", "check", "check", "state", "state", "dispatch", "state", "check", "check", "check", "state", "state", "tally"]
     events.fetch(0).values_at("level", "ref") == ["notice", "#{REPO}#1"]
     events.last.fetch("failed") == ["#{REPO}#10"]
     out.string.include?("Building #{REPO}#1 (the subtree)")

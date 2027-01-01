@@ -2130,6 +2130,41 @@ stores use; it is not the executor. The driver's identity is
 hands `Plan::BoardActs` over `Plan::Issues#assign`/`#unassign`, the
 tick lock `Plan::IssueLocks`.
 
+The orchestrator's two operations are the relays' contract
+([plans#121](https://github.com/d3mlabs/plans/issues/121#tldr)).
+`reconcile(plan)` is one pass over a plan: `graph --check`'s rules over
+the reach, each finding said as a `check` event before the pass's
+states — the run's findings replace the last pass's on the stream
+whole — then every node derived, every ready leaf this identity drives
+dispatched, the `Pass` answered with its `states` and `checks`; a plan
+with a check failure is derived and said and starts nothing
+(`Pass#buildable?`). `dev plan build --watch`'s loop body is
+`reconcile` and nothing else derives. `handle(event)` is the same pass
+told where to look: a `Plan::Event` is a sealed set naming one node —
+`NodeClosed`, `NodeReopened`, `PullRequestOpened`, `PullRequestMerged`,
+`EdgeChanged`, `SubIssueChanged`, `HoldSet`, `HoldLifted`, `Assigned`,
+`Unassigned`, `BodyEdited` off the store's marks; `RunQueued`,
+`RunStarted`, `RunFinished(conclusion)` off the executor, each with the
+`dispatch_id` — or the synthetic `Reconcile(owner_repo)`.
+`affected_plans(event)` resolves what the event reaches through
+`GraphReader#reached_roots`: the root of the node's parent chain and
+the root of every plan with a node blocked by the node or by a plan
+above it, read through `Store#blocking` (GitHub's `blocking`
+connection; a local store's inverse of its files' `blocked_by`); a
+`Reconcile` is every active plan of the repo for the driver identity —
+open, assigned to it, not held. Each affected plan is passed over under
+its tick lock, the states said and the dispatches made confined to the
+node, its chain and, transitively while readiness changes, what they
+block; the `Handled` answers each plan's pass, the `states` and the
+`dispatched`. Nothing of the event is believed beyond the ref and
+nothing is kept between calls: the same event handled twice derives
+the node running the second time and dispatches once, a held plan's
+event dispatches nothing, a node another identity drives is said and
+never started, and a run that finished after its driver exited is
+found done by the next tick. Parsing GitHub's payloads into events,
+the verb that hands them in and the relays are plans#121's later
+nodes.
+
 **A laptop driver and the pool.** One model, two relays — what differs
 is who, where and whose
 ([plans#139](https://github.com/d3mlabs/plans/issues/139#tldr); the

@@ -1754,11 +1754,14 @@ module Dev
         raise LabelError, "#{pull} still carries `#{label}` after the write" if after.include?(label)
       end
 
-      # The validity rules before anything runs, each finding an event of
-      # the stream; a failure ends the verb before the first derivation —
-      # unless the caller dispatches nothing anyway (the opener's paused
-      # driver, dev#1227), where the failure is said once and the findings
-      # stand on the board, which refuses `b` while one does.
+      # The validity rules before anything runs; a failure ends the verb
+      # before the first derivation, each finding said as an event of the
+      # stream first — unless the caller dispatches nothing anyway (the
+      # opener's paused driver, dev#1227), where the failure is said once
+      # and the findings stand on the board, which refuses `b` while one
+      # does. A verb that goes on says no finding here: every pass of the
+      # driver says the run's findings itself (plans#121), so they would
+      # only be said twice.
       #
       # @param issue [IssueRef]
       # @param listener [Proc]
@@ -1770,16 +1773,18 @@ module Dev
       def check_before_build(issue, listener, ui, refuse: true)
         reach = ui.spin(graph_reading(issue)) { @graph_reader.reach(issue) }
         checks = Checks.new(reach: reach).call
-        checks.each { |check| listener.call(BuildEvent::CheckFinding.new(check: check, plan: reach.scope)) }
         failures = checks.count(&:failure?)
         return reach if failures.zero?
 
         plural = failures == 1 ? "" : "s"
         verdict = "#{reach.scope}: #{failures} check failure#{plural} — the plan does not build until fixed"
-        raise ChecksFailedError, verdict if refuse
+        unless refuse
+          ui.note("{{x}} #{verdict}; the board refuses `b` while a failure stands")
+          return reach
+        end
 
-        ui.note("{{x}} #{verdict}; the board refuses `b` while a failure stands")
-        reach
+        checks.each { |check| listener.call(BuildEvent::CheckFinding.new(check: check, plan: reach.scope)) }
+        raise ChecksFailedError, verdict
       end
 
       # A laptop driver of a plan GitHub is already driving would only

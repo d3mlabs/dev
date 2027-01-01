@@ -243,8 +243,6 @@ module Dev
         @shown.flat_map { |ref| node(ref).edges.select { |edge| shown_set.include?(edge.to) } }
       end
 
-      private
-
       # The node, then each ancestor the reach loaded, nearest first —
       # the walk `plan_root_of` makes one step of: one parent at a time,
       # stopping at the first the reach never loaded.
@@ -259,6 +257,30 @@ module Dev
           nodes << node(parent)
         end
         nodes
+      end
+
+      # The loaded nodes whose `blocked_by` names the ref — the other end
+      # of each edge into it, in load order: what a change at the ref
+      # reaches first (plans#121).
+      #
+      # @param ref [IssueRef]
+      # @return [Array<IssueRef>]
+      sig { params(ref: IssueRef).returns(T::Array[IssueRef]) }
+      def dependents(ref)
+        @nodes.values.select { |node| node.blocked_by.include?(ref) }.map(&:ref)
+      end
+
+      # Every node beneath a loaded plan's root, depth first — the nodes
+      # a plan's hold, assignee or closure is read down to.
+      #
+      # @param ref [IssueRef] a loaded node; a leaf has none
+      # @return [Array<IssueRef>]
+      sig { params(ref: IssueRef).returns(T::Array[IssueRef]) }
+      def descendants(ref)
+        plan = @plans[ref]
+        return [] if plan.nil?
+
+        plan.nodes.flat_map { |node| [node.ref, *descendants(node.ref)] }
       end
     end
   end

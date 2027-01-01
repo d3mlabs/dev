@@ -142,9 +142,12 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     When
     events.each { |event| tree.apply(JSON.parse(event.json)) }
 
-    Then "the row is the node's last state, running with its run, the driver's login in the column; nothing the board inferred from the dispatch"
+    Then "the row is the node's last state, running with its run, the driver's login in the column; nothing the board inferred from the dispatch; " \
+         "the pass's findings stand above it (plans#121)"
     model_of(tree).row(ref("demo#10")).state == Dev::Plan::State::Running
-    lines(tree, Dev::Plan::Board.new).fetch(1) == "❯   ⏳ running     operator  demo#10  Base — fake:#{executor.dispatches.fetch(0).id}"
+    board_lines = lines(tree, Dev::Plan::Board.new)
+    board_lines.include?("❯   ⏳ running     operator  demo#10  Base — fake:#{executor.dispatches.fetch(0).id}")
+    board_lines.any? { |line| line.include?("plans#1 is opaque") }
   end
 
   test "the board renders the rows in graph's columns — the driver beside the state, `—` for a node nobody drives, blank on a PR row — a sub-plan collapsed with `N of M`, the footer where the build is, every line within the width" do

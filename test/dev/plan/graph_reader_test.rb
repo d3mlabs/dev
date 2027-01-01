@@ -317,4 +317,44 @@ class Dev::Plan::GraphReaderTest < Minitest::Test
     store.fetched == refs("dev#1")
     reach.unreadable == { ref("other/private#3") => "other/private#3 cannot be read" }
   end
+
+  test "lineage is the node's parent chain, node first, each a leaf read; reached_roots is its root and the root of every plan a node of which waits on the chain" do
+    Given "the org: ai-flow#252 under plans#105 under plans#106; ai-flow#253 of plans#95 waits on it, and an unrelated plan's node waits on plans#105 itself"
+    store = org_store.add("plans#8", title: "A chore", parent: "plans#7", blocked_by: ["plans#105"])
+    reader = Dev::Plan::GraphReader.new(store: store)
+
+    When
+    lineage = reader.lineage(ref("ai-flow#252"))
+    roots = reader.reached_roots(ref("ai-flow#252"))
+
+    Then "the chain is read as leaves, and each reached plan's root is named once, the node's own first"
+    lineage.map(&:ref) == refs("ai-flow#252", "plans#105", "plans#106")
+    roots == refs("plans#106", "plans#7")
+    store.fetched == []
+    store.leaf_fetched.first(3) == refs("ai-flow#252", "plans#105", "plans#106")
+  end
+
+  test "reached_roots of a node nothing depends on is its own root alone, and a node the store cannot read is the reader's refusal" do
+    Given
+    reader = Dev::Plan::GraphReader.new(store: org_store)
+
+    Expect
+    reader.reached_roots(ref("plans#8")) == refs("plans#7")
+    reader.reached_roots(ref("plans#7")) == refs("plans#7")
+    assert_raises(Dev::Plan::Store::UnreadableError) { reader.reached_roots(ref("plans#404")) }.message == "d3mlabs/plans#404 cannot be read"
+  end
+
+  test "open_roots reads a repo's open, parentless plans as leaves, with the assignees and labels a Reconcile picks by" do
+    Given
+    store = org_store.add("plans#9", title: "Held plan", labels: ["held"], assignees: ["d3mlabs-buildhost"])
+
+    When
+    roots = Dev::Plan::GraphReader.new(store: store).open_roots("d3mlabs/plans")
+
+    Then
+    roots.map(&:ref) == refs("plans#106", "plans#7", "plans#9")
+    roots.last.held?
+    roots.last.assignees == ["d3mlabs-buildhost"]
+    store.fetched == []
+  end
 end

@@ -22,8 +22,10 @@ module Dev
     # The Store over GitHub, through the authenticated `gh` CLI's GraphQL
     # endpoint: one query loads a plan whole — the issue, its sub-issues,
     # each one's labels, assignees, parent, `blockedBy` edges, sub-issue
-    # count and the PRs that reference it for closing. The query rides
-    # stdin (`--input -`) so a body never hits argv.
+    # count and the PRs that reference it for closing; `blocking` reads
+    # the other end of a node's edges on its own, when an event names the
+    # node (plans#121). The query rides stdin (`--input -`) so a body
+    # never hits argv.
     #
     # The PR a node's pass left is read from the issue's closing
     # references: the one on the node's `ai/<n>-…` branch when there is
@@ -175,6 +177,20 @@ module Dev
         }
       GRAPHQL
 
+      # The issues the ref blocks (`blocking`), a page at a time — the
+      # first page asked with a null `after`, each next one from where
+      # the one before ended: `blocking`'s one read, never part of a node's.
+      BLOCKING_QUERY = T.let(<<~GRAPHQL.freeze, String)
+        query($owner: String!, $name: String!, $number: Int!, $after: String) {
+          #{RATE_LIMIT_FIELDS}
+          repository(owner: $owner, name: $name) {
+            issue(number: $number) {
+              blocking(first: #{PAGE}, after: $after) { #{PAGE_INFO} nodes { #{BLOCKER_FIELDS} } }
+            }
+          }
+        }
+      GRAPHQL
+
       PULL_REQUESTS_QUERY = T.let(<<~GRAPHQL.freeze, String)
         query($owner: String!, $name: String!, $number: Int!, $after: String!) {
           #{RATE_LIMIT_FIELDS}
@@ -221,6 +237,7 @@ module Dev
       # Where each sized connection sits in its follow query's `data`.
       SUB_ISSUES_PATH = T.let(%w[repository issue subIssues].freeze, T::Array[String])
       BLOCKERS_PATH = T.let(%w[repository issue blockedBy].freeze, T::Array[String])
+      BLOCKING_PATH = T.let(%w[repository issue blocking].freeze, T::Array[String])
       PULL_REQUESTS_PATH = T.let(%w[repository issue closedByPullRequestsReferences].freeze, T::Array[String])
       PULL_REQUEST_LABELS_PATH = T.let(%w[repository pullRequest labels].freeze, T::Array[String])
 
@@ -259,6 +276,19 @@ module Dev
       sig { override.params(ref: IssueRef).returns(Node) }
       def fetch_leaf(ref)
         to_node(issue_of(LEAF_QUERY, ref))
+      rescue KeyError, TypeError => e
+        raise Error, "unexpected gh api response for #{ref}: #{e.message}"
+      end
+
+      # The issues the ref blocks, every page read: a dependent the
+      # caller cannot see is null in GitHub's answer and left out.
+      sig { override.params(ref: IssueRef).returns(T::Array[IssueRef]) }
+      def blocking(ref)
+        data = graphql(BLOCKING_QUERY, variables(ref).merge("after" => nil))
+        raise Store::UnreadableError, "#{ref} cannot be read" if data.dig("repository", "issue").nil?
+
+        dependents = every_node(connection_at(data, BLOCKING_PATH), BLOCKING_QUERY, ref, BLOCKING_PATH)
+        dependents.compact.map { |dependent| ref_of(dependent) }
       rescue KeyError, TypeError => e
         raise Error, "unexpected gh api response for #{ref}: #{e.message}"
       end

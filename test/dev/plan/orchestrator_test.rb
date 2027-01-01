@@ -19,6 +19,7 @@ transform!(RSpock::AST::Transformation)
 class Dev::Plan::OrchestratorTest < Minitest::Test
   State = Dev::Plan::State
   Run = Dev::Plan::Run
+  Event = Dev::Plan::Event
   PLANS = "d3mlabs/plans"
 
   def ref(text)
@@ -117,8 +118,20 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
   end
 
   # The stream's order: each event's kind, ref and (for a state) state.
+  # The `check` findings every pass says first are left out — the
+  # fixtures' opaque nodes are notices on every pass — so a sequence
+  # reads the pass's derivation alone; a test of the findings reads
+  # them by kind.
   def sequence_of(events)
-    events.map { |event| [event.kind, event.fields["ref"], event.fields["state"]] }
+    without_checks(events).map { |event| [event.kind, event.fields["ref"], event.fields["state"]] }
+  end
+
+  def without_checks(events)
+    events.reject { |event| event.kind == "check" }
+  end
+
+  def kinds_of(events)
+    without_checks(events).map(&:kind)
   end
 
   # What a `--reach` build does in one plan beyond the subtree.
@@ -1413,7 +1426,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
 
     Then "nothing started, so nothing is said a second time: one state per node, the would-be dispatch, the tally"
     executor.dispatches.empty?
-    events.map(&:kind) == ["state", "state", "dispatch", "tally"]
+    kinds_of(events) == ["state", "state", "dispatch", "tally"]
     would = events.find { |event| event.kind == "dispatch" }
     would.fields.fetch("dry") == true
     would.fields.fetch("run").nil?
@@ -1472,12 +1485,13 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     When
     orchestrator.run(ref("plans#1"), watch: false)
 
-    Then
+    Then "the pass's findings first — the fixture's three opaque nodes — then its derivation"
     lines = events.map(&:json)
     lines.all? { |line| line.end_with?("\n") && line.count("\n") == 1 }
     parsed = lines.map { |line| JSON.parse(line) }
     parsed.all? { |object| object.fetch("schema") == "dev-plan-build/1" }
-    parsed.map { |object| object.fetch("event") } == ["state", "state", "dispatch", "state", "tally"]
+    parsed.map { |object| object.fetch("event") } == ["check", "check", "check", "state", "state", "dispatch", "state", "tally"]
+    parsed = parsed.reject { |object| object.fetch("event") == "check" }
     parsed.fetch(0).keys == [
       "schema", "event", "ref", "plan", "title", "state", "glyph", "reason", "pr", "pull_request", "run", "external", "sub_plan", "nodes",
       "marks", "rework_requested", "rework", "driver",
@@ -1560,7 +1574,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     unmetered.run(ref("plans#1"), watch: false)
 
     Then
-    metered_events.map(&:kind) == ["state", "dispatch", "state", "budget", "state", "budget", "tally"]
+    kinds_of(metered_events) == ["state", "dispatch", "state", "budget", "state", "budget", "tally"]
     metered_events.select { |event| event.kind == "budget" }.map { |event| event.fields.values_at("cost", "remaining") } == [[44, 4956], [44, 4912]]
     unmetered_events.none? { |event| event.kind == "budget" }
   end
@@ -1583,13 +1597,15 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     orchestrator.run(ref("plans#1"), watch: true)
     bare.reconcile(ref("plans#1"))
 
-    Then "three passes, three reaches: each is what that pass read, handed after every event of the pass and before the next pass's first"
+    Then "three passes, three reaches: each is what that pass read, handed after every event of the pass — its findings included: three opaque nodes, " \
+         "then the closed node without a PR — and before the next pass's first"
     refreshed.size == 3
     refreshed.map { |reach, _at| reach.node(ref("dev#10")).pull_request&.merged? } == [nil, true, true]
     refreshed.map { |reach, _at| reach.node(ref("dev#11")).open? } == [true, true, false]
-    refreshed.map { |_reach, at| at } == [4, 8, 10]
-    events.map(&:kind) == ["state", "state", "dispatch", "state", "state", "state", "dispatch", "state", "state", "state", "tally"]
-    bare_events.map(&:kind) == ["state", "state", "dispatch", "state"]
+    refreshed.map { |_reach, at| at } == [7, 14, 20]
+    events.map(&:kind).count("check") == 10
+    kinds_of(events) == ["state", "state", "dispatch", "state", "state", "state", "dispatch", "state", "state", "state", "tally"]
+    kinds_of(bare_events) == ["state", "state", "dispatch", "state"]
   end
 
   # plans#136, *pacing moves the next pass, never changes the pass*: the
@@ -1625,8 +1641,8 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
       { "plan" => "d3mlabs/plans#1", "tick" => 100, "resets_at" => "2026-12-28T11:40:00Z" },
     ]
     paced.fetch(0).line(from: PLANS) == "{{i}} paced 2 m 30 s — until the reset at #{(T0 + 600).getlocal.strftime("%H:%M")}"
-    events.map(&:kind).first(5) == ["state", "dispatch", "state", "budget", "paced"]
-    events.map(&:kind).each_cons(2).none? { |before, after| after == "paced" && before != "budget" }
+    kinds_of(events).first(5) == ["state", "dispatch", "state", "budget", "paced"]
+    kinds_of(events).each_cons(2).none? { |before, after| after == "paced" && before != "budget" }
     events.select { |event| event.kind == "budget" }.map { |event| event.fields.fetch("remaining") } == [256, 212, 168, 124, 80, 4956, 4912]
     tally.refs(State::Built) == refs("dev#10")
     events.last.equal?(tally)
@@ -2159,5 +2175,208 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
   # The state event of the node on the stream, its fields.
   def states(events, text)
     events.find { |event| event.kind == "state" && event.fields.fetch("ref") == ref(text).to_s }.fields
+  end
+
+  # --- handle / affected_plans / Reconcile (plans#121; dev#1305) ---
+
+  # The org store with a second plan rooted in another repo: dev#500's
+  # node dev#501 waits on ai-flow#231, a node of plans#95 under plans#106.
+  def two_repo_store
+    org_store
+      .add("dev#500", title: "A dev plan", assignees: DRIVEN)
+      .add("dev#501", title: "Adopt the node", parent: "dev#500", blocked_by: ["ai-flow#231"])
+      .add("dev#502", title: "Unrelated", parent: "dev#500")
+  end
+
+  # The linear plan with its base done: the dependent is ready.
+  def base_done_store(root_labels: [], root_assignees: DRIVEN)
+    FakePlanStore.new
+      .add("plans#1", title: "Plan", assignees: root_assignees, labels: root_labels)
+      .add("dev#10", title: "Base", parent: "plans#1", closure: Dev::Plan::Closure::Completed)
+      .add("dev#11", title: "Dependent", parent: "plans#1", blocked_by: ["dev#10"])
+  end
+
+  test "affected_plans of a node event is the root of the node's chain and the root of every plan with a node waiting on it — two plans in two repos" do
+    Given
+    orchestrator, _events = build(two_repo_store, FakePlanExecutor.new)
+
+    Expect "ai-flow#231's own plan first, then the dev plan whose node waits on it; a node nothing waits on names its own plan alone"
+    orchestrator.affected_plans(Event::NodeClosed.new(node_ref: ref("ai-flow#231"))) == refs("plans#106", "dev#500")
+    orchestrator.affected_plans(Event::PullRequestOpened.new(node_ref: ref("dev#502"))) == refs("dev#500")
+    orchestrator.affected_plans(Event::RunFinished.new(node_ref: ref("ai-flow#252"), dispatch_id: "d1", conclusion: Run::Outcome::Success)) == refs("plans#106")
+  end
+
+  test "affected_plans of a Reconcile is every active plan of the repo for this identity: open, assigned to it, not held" do
+    Given "five open plans: one active, one held, one another's, one nobody's; and a closed one"
+    store = FakePlanStore.new
+      .add("plans#1", title: "Active", assignees: DRIVEN)
+      .add("plans#2", title: "Held", assignees: DRIVEN, labels: ["held"])
+      .add("plans#3", title: "Alice's", assignees: ["alice"])
+      .add("plans#4", title: "Nobody's")
+      .add("plans#5", title: "Shipped", assignees: DRIVEN, closure: Dev::Plan::Closure::Completed)
+      .add("plans#6", title: "Active too", assignees: ["alice", *DRIVEN])
+    orchestrator, _events = build(store, FakePlanExecutor.new)
+
+    Expect "the build user among a plan's assignees is its driver, humans beside it notwithstanding (plans#139)"
+    orchestrator.affected_plans(Event::Reconcile.new(owner_repo: PLANS)) == refs("plans#1", "plans#6")
+    orchestrator.affected_plans(Event::Reconcile.new(owner_repo: "d3mlabs/dev")) == []
+  end
+
+  test "handle derives the event's node, its plan chain and what they block, says those states alone, and dispatches what became ready" do
+    Given "the org plan: ai-flow#231 closed by hand, its sibling 253 waiting on it and on 252"
+    store = org_store.add("ai-flow#231", title: "Build node", parent: "plans#95", closure: Dev::Plan::Closure::Completed)
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(store, executor)
+
+    When
+    handled = orchestrator.handle(Event::NodeClosed.new(node_ref: ref("ai-flow#231")))
+
+    Then "the sub-plan above the node, the node and its dependent are said — 105 and 252 are not, nothing there moved — and 253 stays blocked on 252"
+    handled.plans == refs("plans#106")
+    handled.states == { ref("plans#95") => State::Ready, ref("ai-flow#231") => State::Done, ref("ai-flow#253") => State::Blocked }
+    sequence_of(events) == [
+      ["state", "d3mlabs/plans#95", "ready"],
+      ["state", "d3mlabs/ai-flow#231", "done"],
+      ["state", "d3mlabs/ai-flow#253", "blocked"],
+    ]
+    handled.dispatched == []
+    executor.dispatches.empty?
+  end
+
+  test "handling the same event twice against the same store and executor dispatches once: the second pass derives the node running" do
+    Given
+    store = base_done_store
+    executor = FakePlanExecutor.new
+    orchestrator, _events = build(store, executor)
+    event = Event::NodeClosed.new(node_ref: ref("dev#10"))
+
+    When
+    first = orchestrator.handle(event)
+    second = orchestrator.handle(event)
+
+    Then
+    first.states == { ref("dev#10") => State::Done, ref("dev#11") => State::Ready }
+    first.dispatched.map(&:node) == refs("dev#11")
+    second.states == { ref("dev#10") => State::Done, ref("dev#11") => State::Running }
+    second.dispatched == []
+    dispatched_refs(executor) == refs("dev#11")
+  end
+
+  test "a held plan receives an event and dispatches nothing: its ready node derives held and is said so" do
+    Given
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(base_done_store(root_labels: ["held"]), executor)
+
+    When
+    handled = orchestrator.handle(Event::NodeClosed.new(node_ref: ref("dev#10")))
+
+    Then
+    handled.states == { ref("dev#10") => State::Done, ref("dev#11") => State::Held }
+    states(events, "dev#11").fetch("state") == "held"
+    executor.dispatches.empty?
+  end
+
+  test "a node assigned to another identity is derived and reported, never dispatched (plans#139)" do
+    Given
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(base_done_store(root_assignees: ["alice"]), executor)
+
+    When
+    handled = orchestrator.handle(Event::NodeClosed.new(node_ref: ref("dev#10")))
+
+    Then
+    handled.states == { ref("dev#10") => State::Done, ref("dev#11") => State::Ready }
+    states(events, "dev#11").values_at("state", "driver") == ["ready", "alice"]
+    executor.dispatches.empty?
+  end
+
+  test "a run that finished after its dispatching driver exited is found done by the next tick, and its dependents dispatch" do
+    Given "a driver that dispatched the base and ended; the run finished and its PR is on GitHub; a fresh driver over the same executor"
+    store = linear_store
+    executor = FakePlanExecutor.new
+    first, _first_events = build(store, executor)
+    first.reconcile(ref("plans#1"))
+    dispatch = executor.dispatches.fetch(0)
+    executor.finish(ref("dev#10")) { store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pr("ai/10-base")) }
+    executor.wait(timeout: 0)
+    second, events = build(store, executor)
+
+    When
+    handled = second.handle(Event::RunFinished.new(node_ref: ref("dev#10"), dispatch_id: dispatch.id, conclusion: Run::Outcome::Success))
+
+    Then "nothing of the event is believed: the base reads built off the store and the listing, and the dependent is started on its PR"
+    handled.states == { ref("dev#10") => State::Built, ref("dev#11") => State::Ready }
+    handled.dispatched.map { |started| [started.node, started.bases] } == [[ref("dev#11"), ["ai/10-base"]]]
+    dispatched_refs(executor) == refs("dev#10", "dev#11")
+    sequence_of(events).last == ["state", "d3mlabs/dev#11", "running"]
+  end
+
+  test "an event at a node another plan's node waits on passes over both plans, each under its own tick lock, and dispatches the dependent there" do
+    Given
+    store = two_repo_store.add("ai-flow#231", title: "Build node", parent: "plans#95", closure: Dev::Plan::Closure::Completed)
+    executor = FakePlanExecutor.new
+    locked = []
+    orchestrator, _events = build(store, executor, tick_lock: lambda { |plan, pass|
+      locked << [plan, :in]
+      pass.call.tap { locked << [plan, :out] }
+    })
+
+    When
+    handled = orchestrator.handle(Event::NodeClosed.new(node_ref: ref("ai-flow#231")))
+
+    Then "the dev plan's node is said and started; its unrelated sibling is not said — nothing there moved"
+    handled.plans == refs("plans#106", "dev#500")
+    handled.passes.fetch(ref("dev#500")).states == { ref("dev#501") => State::Ready }
+    handled.dispatched.map(&:node) == refs("dev#501")
+    locked == [[ref("plans#106"), :in], [ref("plans#106"), :out], [ref("dev#500"), :in], [ref("dev#500"), :out]]
+  end
+
+  test "a Reconcile derives every active plan of the identity whole and dispatches each one's ready leaves; a held plan and another's are left alone" do
+    Given
+    store = FakePlanStore.new
+      .add("plans#1", title: "Active", assignees: DRIVEN)
+      .add("dev#10", title: "Base", parent: "plans#1")
+      .add("dev#11", title: "Dependent", parent: "plans#1", blocked_by: ["dev#10"])
+      .add("plans#2", title: "Held", assignees: DRIVEN, labels: ["held"])
+      .add("dev#20", title: "Held base", parent: "plans#2")
+      .add("plans#3", title: "Alice's", assignees: ["alice"])
+      .add("dev#30", title: "Alice's base", parent: "plans#3")
+    executor = FakePlanExecutor.new
+    orchestrator, _events = build(store, executor)
+
+    When
+    handled = orchestrator.handle(Event::Reconcile.new(owner_repo: PLANS))
+
+    Then
+    handled.plans == refs("plans#1")
+    handled.states == { ref("dev#10") => State::Ready, ref("dev#11") => State::Blocked }
+    dispatched_refs(executor) == refs("dev#10")
+  end
+
+  test "a pass says the run's findings first and a plan with a check failure is derived and said but starts nothing, through #{verb}" do
+    Given "the linear plan whose root carries a staged, unapplied split"
+    store = linear_store.add(
+      "plans#1", title: "Plan", assignees: DRIVEN,
+      body: "# Plan\n\n## Subtasks\n<!-- dev-plan:subtasks staged -->\n- a: A — repo d3mlabs/dev\n",
+    )
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(store, executor)
+
+    When
+    pass = event ? orchestrator.handle(event).passes.fetch(ref("plans#1")) : orchestrator.reconcile(ref("plans#1"))
+
+    Then
+    !pass.buildable?
+    pass.checks.count(&:failure?) == 1
+    kinds_of(events) == ["state", "state"]
+    events.take_while { |event| event.kind == "check" }.size == events.count { |event| event.kind == "check" }
+    events.fetch(0).fields.values_at("level", "ref") == ["failure", "d3mlabs/plans#1"]
+    pass.states == { ref("dev#10") => State::Ready, ref("dev#11") => State::Blocked }
+    executor.dispatches.empty?
+
+    Where
+    verb         | event
+    "reconcile"  | nil
+    "handle"     | Event::HoldLifted.new(node_ref: Dev::Plan::IssueRef.new(owner_repo: PLANS, number: 1))
   end
 end
