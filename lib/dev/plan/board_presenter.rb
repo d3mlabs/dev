@@ -80,16 +80,17 @@ module Dev
     # refused, is the footer until the next key — the act's result
     # rendered, a refused write that footer line and no row changed,
     # never a crash. `f` touches the wake alone: the driver passes again
-    # and the files follow. `x` asks the driver that builds the focused
-    # node — its row or its PR row — for a rework of its 💥/❌ PR
-    # (dev#1335): `BoardActs#rework` into that driver's record, the
-    # act's word the footer, no row changed by the key — the row reads
-    # ⏳ from the run record once the driver dispatches, and the PR's
-    # standing from GitHub after. `a` hands the focused node to the
-    # org's build user and `u` releases its driver (plans#139, dev#1299):
-    # `BoardActs#assign` and `#release`, the assignee writes and their
-    # readbacks onto the model, the act's word the footer, no hold
-    # touched. Everything else is the record's.
+    # and the files follow. `x` asks a rework of the focused node — its
+    # row or its PR row — on its 💥/❌ PR (dev#1335; plans#128):
+    # `BoardActs#rework` puts the `rework` label on the node as `h` puts
+    # `held`, the act's word the footer, the row reading 🔁 *rework
+    # asked* from the readback — then ⏳ from the run record once a
+    # driver dispatches, and the PR's standing from GitHub after. `a`
+    # hands the focused node to the org's build user and `u` releases
+    # its driver (plans#139, dev#1299): `BoardActs#assign` and
+    # `#release`, the assignee writes and their readbacks onto the
+    # model, the act's word the footer, no hold touched. Everything else
+    # is the record's.
     #
     # A board over a plan the driver does not drive is in observe mode
     # (plans#139, *driving is claiming*; dev#1300) — no flag, but what
@@ -317,7 +318,7 @@ module Dev
         # Enter opened a row of the model, and a refresh that drops it closes the details: the row is there.
         row = T.must(@model.row(ref))
         run = @record.runs.find { |candidate| candidate.ref == ref }
-        @composer.details(@stream, row, run: run, notice: @notice, width: width, height: height, rework_requested: @record.rework_requested?(ref))
+        @composer.details(@stream, row, run: run, notice: @notice, width: width, height: height)
       end
 
       # @param ref [IssueRef] the leaf whose log is viewed
@@ -571,14 +572,14 @@ module Dev
       end
 
       # `x`: a rework of the focused node — the node's own row or its PR
-      # row — asked of the board's driver, which builds every leaf of
-      # the tree (dev#1335): the act writes the request into its record,
-      # and its word is the footer — the `Acted` line, or why it refused
-      # (no open PR, a PR that is a base, a plan's row, a pass in flight,
-      # a store that would not answer). No row changes here: the row
-      # follows at the driver's next pass. A driver that ended has no
-      # next pass, so nothing is written into its record and the footer
-      # says what starts one.
+      # row — asked with the `rework` label on the node (plans#128): the
+      # act puts it there as `h` puts `held`, and its word is the footer
+      # — the `Acted` line, or why it refused (no open PR, a PR that is a
+      # base, a plan's row, a store that would not answer). The row reads
+      # the readback at once — 🔁 *rework asked* — and the driver that
+      # next derives the node, this board's or any other's, dispatches
+      # the pass; a board over a driver that ended still asks, the label
+      # waiting for the next.
       #
       # @param entry [Board::Entry, nil] the focused row
       # @return [void]
@@ -586,14 +587,7 @@ module Dev
       def rework(entry)
         return if entry.nil?
 
-        status = @record.status
-        unless status == BuildRecord::Status::Running
-          plan = @record.driver.ref.relative_to(from)
-          @notice = "no driver of #{plan} is running — build #{@record.id} is #{status.serialize}; `dev plan open #{plan} --local` starts one"
-          return
-        end
-
-        @notice = @acts.rework(entry.row.ref, record: @record).line(from: from)
+        @notice = @acts.rework(entry.row.ref, model: @model, record: @record).line(from: from)
       end
 
       # `a`: the focused node's issue — a plan's root, a sub-plan's, a

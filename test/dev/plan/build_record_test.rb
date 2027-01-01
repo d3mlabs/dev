@@ -355,46 +355,22 @@ class Dev::Plan::BuildRecordTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "a rework request is the `rework/<node number>` file (dev#1334): absent until asked — a record from before the requests has none — present and empty once asked, read by another process, gone once cleared, clearing twice harmless; the status is running throughout" do
-    Given "a record of this process, and the same record opened as a driver would"
-    dir = Dir.mktmpdir("dev-plan-record-")
-    records = Dev::Plan::BuildRecords.new(root: Pathname(dir))
-    record = records.create(id: ID, driver: driver)
-    reader = Dev::Plan::BuildRecord.open(record.dir)
-
-    When
-    before = [record.rework_requested?(ref("demo#10")), reader.rework_requested?(ref("demo#10"))]
-    record.request_rework(ref("demo#10"))
-    while_asked = [record.rework_requested?(ref("demo#10")), reader.rework_requested?(ref("demo#10")), reader.rework_requested?(ref("demo#11"))]
-    record.clear_rework(ref("demo#10"))
-    record.clear_rework(ref("demo#10"))
-
-    Then "one file per node asked, under `rework/`, empty; the other node's absent; the record's files otherwise untouched"
-    before == [false, false]
-    while_asked == [true, true, false]
-    record.rework_path(ref("demo#10")) == record.dir / "rework" / "10"
-    !record.rework_requested?(ref("demo#10"))
-    !reader.rework_requested?(ref("demo#10"))
-    record.status == Dev::Plan::BuildRecord::Status::Running
-    record.dir.children.map { |path| path.basename.to_s }.sort == ["driver.json", "rework", "stream.ndjson"]
-    (record.dir / "rework").children.empty?
-
-    Cleanup
-    FileUtils.rm_rf(dir)
-  end
-
-  test "a rework request's file is empty, and a request asked twice is one file (dev#1334)" do
-    Given
+  test "a record carries no rework request (plans#128): the ask is the `rework` label on the node, and a record from dev#1334 that still holds a `rework/` directory opens and reads as any record does" do
+    Given "a record with the retired directory left in it"
     dir = Dir.mktmpdir("dev-plan-record-")
     record = Dev::Plan::BuildRecords.new(root: Pathname(dir)).create(id: ID, driver: driver)
+    FileUtils.mkdir_p(record.dir / "rework")
+    FileUtils.touch(record.dir / "rework" / "10")
 
     When
-    record.request_rework(ref("demo#10"))
-    record.request_rework(ref("demo#10"))
+    reader = Dev::Plan::BuildRecord.open(record.dir)
 
     Then
-    (record.dir / "rework").children.map { |path| path.basename.to_s } == ["10"]
-    record.rework_path(ref("demo#10")).size.zero?
+    !reader.respond_to?(:rework_requested?)
+    !reader.respond_to?(:request_rework)
+    !reader.respond_to?(:clear_rework)
+    reader.status == Dev::Plan::BuildRecord::Status::Running
+    reader.runs.empty?
 
     Cleanup
     FileUtils.rm_rf(dir)

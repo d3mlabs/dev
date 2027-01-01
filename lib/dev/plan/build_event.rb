@@ -29,8 +29,8 @@ module Dev
     # holding until an instant, dev#1222), `pause` (the driver's paused
     # flag changed, dev#1225), `budget` (what the pass cost against the
     # hour, plans#136), `paced` (the tick stretched to what the hour's
-    # remainder affords, plans#136), `rework` (a rework request dropped
-    # undispatched, dev#1334), `tally` (what the driver ends on). A surface
+    # remainder affords, plans#136), `rework` (a hand's `rework` label
+    # lifted undispatched, dev#1351), `tally` (what the driver ends on). A surface
     # refuses a schema it does not know rather than guessing, and ignores
     # a kind it does not know under a schema it does: a board older than
     # its driver draws the rest.
@@ -246,11 +246,13 @@ module Dev
         end
       end
 
-      # A rework request the driver dropped undispatched (dev#1334): the
-      # node's PR became a base — or went — between the ask and the pass,
-      # so there is nothing to rework, and a request is one pass or none.
+      # A hand's `rework` label the driver lifted undispatched (dev#1334,
+      # dev#1351): the node's PR became a base — or went — between the
+      # ask and the pass, so there is nothing to rework, and an ask is one
+      # pass or none.
       class ReworkDropped < BuildEvent
-        # @param node [Node] the node whose request was dropped
+        # @param node [Node] the node whose ask was dropped, its labels as
+        #   the lift left them
         sig { params(node: Node).void }
         def initialize(node:)
           super()
@@ -448,33 +450,30 @@ module Dev
       # A merged PR is the node's `done`: no object. A node the
       # rework rule judged (dev#1338) carries the verdict as `rework` —
       # the outcome, the passes spent, the cap, who took the PR — null
-      # for any other. Every node carries its `driver` (plans#139, *the
-      # driver is the assignee*; dev#1295): the login of the identity
-      # that drives it, read from its assignees and its ancestors', null
-      # when nobody does — so the stream says whose each node is, and a
-      # `driven-by` state is the driver's refusal to start another's.
+      # for any other. The marks the node carries (plans#133: `held`,
+      # `failed`, and plans#128's `rework`, the hand's ask) are listed
+      # as `marks`, and `rework_requested` says whether the ask is among
+      # them. Every node carries its `driver` (plans#139, *the driver is
+      # the assignee*; dev#1295): the login of the identity that drives
+      # it, read from its assignees and its ancestors', null when nobody
+      # does — so the stream says whose each node is, and a `driven-by`
+      # state is the driver's refusal to start another's.
       class NodeState < BuildEvent
         # What a PR's line under its node is set in by: one level, as a
         # sub-plan's nodes are on the board.
         PULL_REQUEST_INDENT = "  "
 
-        # @param rework_requested [Boolean] whether the driver's record
-        #   carries a rework request for the node (dev#1334)
         # @param driver [DriverIdentity, nil] the identity driving the
         #   node, nil when none is assigned to it or any ancestor
         sig do
-          params(
-            node: Node, derived: Derivation::Derived, run: T.nilable(Run), external: T::Boolean, rework_requested: T::Boolean,
-            driver: T.nilable(DriverIdentity),
-          ).void
+          params(node: Node, derived: Derivation::Derived, run: T.nilable(Run), external: T::Boolean, driver: T.nilable(DriverIdentity)).void
         end
-        def initialize(node:, derived:, run:, external:, rework_requested: false, driver: nil)
+        def initialize(node:, derived:, run:, external:, driver: nil)
           super()
           @node = node
           @derived = derived
           @run = run
           @external = external
-          @rework_requested = rework_requested
           @driver = driver
         end
 
@@ -505,7 +504,8 @@ module Dev
             # The sub-plan's node count as the store shows it — what the
             # board counts by until the sub-plan's own driver speaks (dev#1155).
             "nodes" => @node.sub_issue_count,
-            "rework_requested" => @rework_requested,
+            "marks" => @node.marks,
+            "rework_requested" => @node.rework_requested?,
             "rework" => @derived.rework&.to_h,
             "driver" => @driver&.login,
           }

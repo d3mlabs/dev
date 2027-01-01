@@ -123,7 +123,7 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
 
   # @return [Array] a row's every field, for two rows to be compared by
   def row_facts(row)
-    [row.ref, row.plan, row.title, row.state, row.reason, row.pr, row.pull_request, row.run, row.external, row.nodes]
+    [row.ref, row.plan, row.title, row.state, row.reason, row.pr, row.pull_request, row.run, row.external, row.nodes, row.marks]
   end
 
   test "#{label}: #{key.inspect} on the #{setup.empty? ? "board" : "screen after #{setup.map(&:serialize).join(", ")}"}" do
@@ -312,7 +312,7 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     details.facts.map { |fact| [fact.label, fact.text] } == [
       ["state", "⏳ running"], ["plan", "plans#2"], ["pr", "none"],
       ["run", "in_progress · local:20261223T100100Z-0022"], ["", "dispatched 2026-12-23T10:01:00Z"],
-      ["log", (Pathname(dir) / "builds" / PARENT_ID / "22.log").to_s], ["worktree", "none"], ["rework", "none"], ["findings", "none"],
+      ["log", (Pathname(dir) / "builds" / PARENT_ID / "22.log").to_s], ["worktree", "none"], ["marks", "none"], ["findings", "none"],
     ]
     details.keys == "l log · o open issue · esc back · q detach"
     log.screen == Screen::Log
@@ -429,36 +429,36 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     "bare"     | false | [["plans#1", 0], ["demo#10", 1], ["demo#110", 2], ["plans#2", 1]]
   end
 
-  test "a node's details list the rework request the record carries for it — the one driver's record at every depth (plans#139) — #{label} (dev#1334)" do
-    Given "a request for the node named in the driver's record"
+  test "a node's details list the marks the node carries — #{label} — the hand's `rework` ask among them, read off the node and no record (plans#128)" do
+    Given "demo#10 carrying the labels named, red"
     dir = Dir.mktmpdir("dev-plan-board-")
-    presenter, view, record = presenter_over(dir)
-    asked.each { |ref_text| record.request_rework(ref(ref_text)) }
+    presenter, view, = presenter_over(dir, plan: plan_with_pull_request(:red, labels: labels), parent: [])
 
     When
-    keys.each { |key| presenter.on_key(key) }
+    (TO_LEAF + [Key::Enter]).each { |key| presenter.on_key(key) }
 
     Then
     view.last_frame.screen == Screen::Details
-    view.last_frame.facts.find { |fact| fact.label == "rework" }.text == text
+    view.last_frame.facts.find { |fact| fact.label == "marks" }.text == text
+    view.last_frame.facts.none? { |fact| fact.label == "rework" }
 
     Cleanup
     FileUtils.rm_rf(dir)
 
     Where
-    label                              | keys                                                                    | asked       | text
-    "demo#10, asked"                   | TO_LEAF + [Key::Enter]                                                  | ["demo#10"] | "requested — the driver's next pass reworks the PR"
-    "demo#10, not asked"               | TO_LEAF + [Key::Enter]                                                  | ["demo#22"] | "none"
-    "demo#22, the sub-plan's, asked"   | TO_SUB_PLAN + [Key::Right, Key::Down, Key::Down, Key::Down, Key::Enter] | ["demo#22"] | "requested — the driver's next pass reworks the PR"
-    "demo#22, not asked"               | TO_SUB_PLAN + [Key::Right, Key::Down, Key::Down, Key::Down, Key::Enter] | ["demo#10"] | "none"
+    label                    | labels               | text
+    "no mark"                | []                   | "none"
+    "the ask"                | ["rework"]           | "rework"
+    "held and the ask"       | ["rework", "held"]   | "held, rework"
+    "failed"                 | ["failed"]           | "failed"
   end
 
-  # dev#1335: `x` asks the driver for a rework through `BoardActs#rework`
-  # — the footer says what the act came to, and no row changes from the
-  # key: the row follows at the driver's next pass.
+  # dev#1335, plans#128: `x` asks a rework through `BoardActs#rework` —
+  # the `rework` label on the node, the footer the act's word, the row
+  # reading the readback as `h`'s does.
 
   # A plan of one leaf, demo#10, built on PR 110 in the standing named — 💥 conflicting, ❌ red, ✋ mergeable — or with no PR for nil.
-  def plan_with_pull_request(standing)
+  def plan_with_pull_request(standing, labels: [])
     pull_request = case standing
     when nil then nil
     when :conflicting then demo_pull_request(110, title: "Base: the PR", mergeable: Dev::Plan::PullRequest::Mergeability::Conflicting)
@@ -466,13 +466,14 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     when :mergeable then demo_pull_request(110, title: "Base: the PR")
     else raise ArgumentError, standing.inspect
     end
-    leaf_plan(pull_request: pull_request)
+    leaf_plan(pull_request: pull_request, labels: labels)
   end
 
-  test "x on #{label} calls the act for the node: the footer its word until the next key, the rows as they were, the request in the record and the driver woken only when the act wrote (dev#1335)" do
+  test "x on #{label} calls the act for the node: the footer its word until the next key, the node's row reading the readback, the label written and the driver woken only when the act wrote (dev#1335)" do
     Given "the board over the plan, the cursor on the row named; the keys line offers x where the act applies"
     dir = Dir.mktmpdir("dev-plan-board-")
-    presenter, view, record = presenter_over(dir, plan: plan_with_pull_request(standing), parent: [])
+    issues = FakeLabelStore.new
+    presenter, view, record = presenter_over(dir, plan: plan_with_pull_request(standing), parent: [], issues: issues)
     keys.each { |key| presenter.on_key(key) }
     before = view.last_frame
 
@@ -485,16 +486,17 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     before.keys == offered
     frame.screen == Screen::Board
     frame.footer == footer
-    drawn(frame) == drawn(before)
-    record.rework_requested?(ref("demo#10")) == requested
-    record.woken_at.is_a?(Time) == requested
+    frame.rows.fetch(1).mark == (written ? State::Rework : before.rows.fetch(1).mark)
+    frame.rows.fetch(1).sublines == (written ? [self.class.subline("rework asked")] : before.rows.fetch(1).sublines)
+    issues.writes == (written ? [[:add, "#{REPO}#10", ["rework"]]] : [])
+    record.woken_at.is_a?(Time) == written
     view.last_frame.footer != footer
 
     Cleanup
     FileUtils.rm_rf(dir)
 
     Where
-    label                              | standing     | keys                  | offered                  | footer                            | requested
+    label                              | standing     | keys                  | offered                  | footer                            | written
     "a built node's row, its PR 💥"     | :conflicting | TO_LEAF               | REWORK_LEAF_KEYS         | REWORK_ASKED                      | true
     "a built node's row, its PR ❌"     | :red         | TO_LEAF               | REWORK_LEAF_KEYS         | REWORK_ASKED                      | true
     "the PR row of a 💥 PR"             | :conflicting | TO_LEAF + [Key::Down] | REWORK_PULL_REQUEST_KEYS | REWORK_ASKED                      | true
@@ -505,10 +507,11 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     "the plan's root"                  | :conflicting | []                    | PLAN_KEYS                | "plans#1 has no open PR to rework" | false
   end
 
-  test "x asked twice is one request: the second says it is already asked and writes nothing more" do
+  test "x asked twice is one label: the second says it is already asked and writes nothing more" do
     Given
     dir = Dir.mktmpdir("dev-plan-board-")
-    presenter, view, record = presenter_over(dir, plan: plan_with_pull_request(:red), parent: [])
+    issues = FakeLabelStore.new
+    presenter, view, = presenter_over(dir, plan: plan_with_pull_request(:red), parent: [], issues: issues)
     presenter.on_key(Key::Down)
 
     When
@@ -517,7 +520,8 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
 
     Then
     view.last_frame.footer == "a rework of demo#10 is already asked"
-    record.rework_requested?(ref("demo#10"))
+    issues.writes == [[:add, "#{REPO}#10", ["rework"]]]
+    issues.labels(ref("demo#10")) == ["rework"]
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -526,8 +530,9 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
   test "x whose act the store refuses is the refusal's footer line: nothing written, the rows as they were, the driver not woken" do
     Given "a store that will not answer the node's read"
     dir = Dir.mktmpdir("dev-plan-board-")
+    issues = FakeLabelStore.new
     plan = plan_with_pull_request(:red)
-    presenter, view, record = presenter_over(dir, plan: plan, parent: [])
+    presenter, view, record = presenter_over(dir, plan: plan, parent: [], issues: issues)
     presenter.on_key(Key::Down)
     before = view.last_frame
     plan.refuse_next(Dev::Plan::Store::UnreadableError.new("#{DEMO}#10 cannot be read: HTTP 403"))
@@ -538,19 +543,20 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     Then
     view.last_frame.footer == "demo#10 could not be asked to rework — #{DEMO}#10 cannot be read: HTTP 403"
     drawn(view.last_frame) == drawn(before)
-    !record.rework_requested?(ref("demo#10"))
+    issues.writes == []
     record.woken_at.nil?
 
     Cleanup
     FileUtils.rm_rf(dir)
   end
 
-  test "x on a sub-plan's node asks the one driver: the request lands in the board's own record, the driver of the whole tree (plans#139)" do
+  test "x on a sub-plan's node puts the label on that node: the one driver of the tree reads it there (plans#139)" do
     Given "plans#2's demo#21 built on a conflicting PR"
     dir = Dir.mktmpdir("dev-plan-board-")
+    issues = FakeLabelStore.new
     conflicting = demo_pull_request(121, title: "First: the PR", mergeable: Dev::Plan::PullRequest::Mergeability::Conflicting)
     plan = board_plan.add("demo#21", title: "First of sub", parent: "plans#2", pull_request: conflicting)
-    presenter, view, record = presenter_over(dir, plan: plan)
+    presenter, view, record = presenter_over(dir, plan: plan, issues: issues)
 
     When
     (TO_SUB_PLAN + [Key::Right, Key::Down, Key::Rework]).each { |key| presenter.on_key(key) }
@@ -558,17 +564,18 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     Then
     focused(view.last_frame) == "demo#21"
     view.last_frame.footer == "rework asked for demo#21 — the row follows at the driver's next pass"
-    record.rework_requested?(ref("demo#21"))
+    issues.writes == [[:add, "#{REPO}#21", ["rework"]]]
     record.woken_at.is_a?(Time)
 
     Cleanup
     FileUtils.rm_rf(dir)
   end
 
-  test "x over a driver that ended writes nothing — its record has no next pass — and the footer names what starts one; the keys line does not offer it" do
+  test "x over a driver that ended still asks: the label waits on the node for the next driver, and the keys line offers it" do
     Given "the driver's stream closed by its tally, demo#10 built on a red PR"
     dir = Dir.mktmpdir("dev-plan-board-")
-    presenter, view, record = presenter_over(dir, plan: plan_with_pull_request(:red), parent: [tally(built: ["demo#10"])])
+    issues = FakeLabelStore.new
+    presenter, view, record = presenter_over(dir, plan: plan_with_pull_request(:red), parent: [tally(built: ["demo#10"])], issues: issues)
     presenter.on_key(Key::Down)
     before = view.last_frame
 
@@ -576,10 +583,11 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     presenter.on_key(Key::Rework)
 
     Then
-    before.keys == "↑↓ move · ⏎ details · ← → fold · h hold · a assign · u release · o open link · q detach"
-    view.last_frame.footer == "no driver of plans#1 is running — build #{PARENT_ID} is finished; `dev plan open plans#1 --local` starts one"
-    !record.rework_requested?(ref("demo#10"))
-    record.woken_at.nil?
+    before.keys == "↑↓ move · ⏎ details · ← → fold · h hold · a assign · u release · x rework · o open link · q detach"
+    view.last_frame.footer == REWORK_ASKED
+    view.last_frame.rows.fetch(1).mark == State::Rework
+    issues.writes == [[:add, "#{REPO}#10", ["rework"]]]
+    record.woken_at.is_a?(Time)
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -628,7 +636,7 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     runs.each { |node, run| executor.seed(node, run) }
     events = []
     orchestrator = Dev::Plan::Orchestrator.new(
-      graph_reader: reader, executor: executor, listener: ->(event) { events << event },
+      graph_reader: reader, executor: executor, issues: FakeLabelStore.new, listener: ->(event) { events << event },
       driver: Dev::Plan::DriverIdentity.new(login: "operator"), runner: "local",
       watch_tick: 1, reach: true, paused: -> { true }, refresh: ->(_reach) {},
     )

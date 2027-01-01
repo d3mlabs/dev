@@ -7,6 +7,7 @@ require "pathname"
 require "tmpdir"
 require "test_helper"
 require "dev/plan"
+require "support/fake_label_store"
 require "support/fake_plan_issues"
 require "support/fake_plan_store"
 require "support/fake_plan_executor"
@@ -90,13 +91,15 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
   # The tick a test that is not about the tick watches by.
   TICK = 30
 
-  # The orchestrator over the store and executor, every event kept.
-  # Returns [orchestrator, events].
-  def build(store, executor, **options)
+  # The orchestrator over the store and executor, every event kept; the
+  # issues port a test that is not about the `rework` label leaves to a
+  # fresh fake. Returns [orchestrator, events].
+  def build(store, executor, issues: FakePlanIssues.new, **options)
     events = []
     orchestrator = Dev::Plan::Orchestrator.new(
       graph_reader: Dev::Plan::GraphReader.new(store: store),
       executor: executor,
+      issues: issues,
       listener: ->(event) { events << event },
       driver: DRIVER,
       runner: "local",
@@ -1239,7 +1242,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     executor = FakePlanExecutor.new
     events = []
     orchestrator = Dev::Plan::Orchestrator.new(
-      graph_reader: Dev::Plan::GraphReader.new(store: store), executor: executor, listener: ->(event) { events << event },
+      graph_reader: Dev::Plan::GraphReader.new(store: store), executor: executor, issues: issues, listener: ->(event) { events << event },
       driver: carol, runner: "local", watch_tick: TICK, reach: true, claim: claim_through(issues),
     )
 
@@ -1467,7 +1470,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     parsed.map { |object| object.fetch("event") } == ["state", "state", "dispatch", "state", "tally"]
     parsed.fetch(0).keys == [
       "schema", "event", "ref", "plan", "title", "state", "glyph", "reason", "pr", "pull_request", "run", "external", "sub_plan", "nodes",
-      "rework_requested", "rework", "driver",
+      "marks", "rework_requested", "rework", "driver",
     ]
     parsed.fetch(0).values_at("state", "glyph", "driver") == ["ready", "🟢", DRIVER.login]
     parsed.fetch(3).values_at("ref", "state", "glyph") == ["d3mlabs/dev#10", "running", "⏳"]
@@ -1561,7 +1564,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     refreshed = []
     events = []
     orchestrator = Dev::Plan::Orchestrator.new(
-      graph_reader: Dev::Plan::GraphReader.new(store: store), executor: executor, listener: ->(event) { events << event },
+      graph_reader: Dev::Plan::GraphReader.new(store: store), executor: executor, issues: FakePlanIssues.new, listener: ->(event) { events << event },
       driver: DRIVER, runner: "local", watch_tick: TICK, refresh: ->(reach) { refreshed << [reach, events.size] },
     )
     bare, bare_events = build(linear_store, FakePlanExecutor.new)
@@ -1654,56 +1657,69 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     plain_events.none? { |event| event.kind == "paced" }
   end
 
-  # dev#1334: a rework asked of the local driver is a request in its
-  # record; the driver reads it per pass.
+  # plans#128 (dev#1351): a hand's rework is the `rework` label on the
+  # node; the driver reads it off the node per pass and lifts it as it
+  # dispatches.
+  REWORK = Dev::Plan::Node::REWORK_LABEL
 
-  # A local driver's record under `dir`, the one the requests live in.
-  def record_in(dir)
+  # A local driver's record under `dir` — what a `BoardActs` wakes and an
+  # orchestrator reads its flag and wake from.
+  def record_in(dir, id: "20261230T100000Z-0001")
     driver = Dev::Plan::BuildRecord::Driver.new(
       ref: ref("plans#1"), pid: Process.pid, command: "dev plan open #{PLANS}#1 --local", started_at: Time.now, checkout: Pathname(dir), local: true,
     )
-    Dev::Plan::BuildRecords.new(root: Pathname(dir) / "builds").create(id: "20261230T100000Z-0001", driver: driver)
+    Dev::Plan::BuildRecords.new(root: Pathname(dir) / "builds").create(id: id, driver: driver)
   end
 
-  # The orchestrator options that read and clear the record's requests, as `drive` hands them.
-  def rework_over(record)
-    { rework_requested: ->(node) { record.rework_requested?(node) }, clear_rework: ->(node) { record.clear_rework(node) } }
+  # dev#10 built on a PR in the standing given, dev#11 waiting on it; the
+  # node carrying the labels given.
+  def built_store(pull_request, labels: [])
+    linear_store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pull_request, labels: labels)
   end
 
-  # dev#10 built on a PR in the standing given, dev#11 waiting on it.
-  def built_store(pull_request)
-    linear_store.add("dev#10", title: "Base", parent: "plans#1", pull_request: pull_request)
+  # The store over the issues fake's labels: what one actor writes there,
+  # the store's next fetch reads (the forge is one).
+  def labelled_store(pull_request, issues, labels: [])
+    labels.each { |name| issues.seed_label(ref("dev#10"), name) }
+    built_store(pull_request).labels_from(issues)
   end
 
   def rework_events(events)
     events.select { |event| event.kind == "rework" }.map(&:fields)
   end
 
-  test "a built node whose PR is #{label} is startable as a rework when the record carries a request, and not without one: the dispatch says `rework`, the request is cleared as it dispatches, the state said it before" do
+  def label_writes(issues)
+    issues.writes.select { |write| [:add_labels, :remove_label].include?(write.first) }
+  end
+
+  test "a built node whose PR is #{label} and carries the `rework` label derives rework and is dispatched as one, the label lifted before the executor is asked; without the label it stays built" do
     Given
-    dir = Dir.mktmpdir("dev-plan-orch-")
-    record = record_in(dir)
     red = pr("ai/10-base", mergeable: mergeable, checks: checks)
-    without, without_events = build(built_store(red), FakePlanExecutor.new, **rework_over(record))
+    without, without_events = build(built_store(red), FakePlanExecutor.new)
+    issues = FakePlanIssues.new
     executor = FakePlanExecutor.new
-    with, with_events = build(built_store(red), executor, **rework_over(record))
+    # What the node's labels read as the executor is asked: the lift comes first.
+    labels_at_dispatch = []
+    executor.define_singleton_method(:dispatch) do |dispatch|
+      labels_at_dispatch << issues.labels(dispatch.node)
+      super(dispatch)
+    end
+    with, with_events = build(labelled_store(red, issues, labels: [REWORK]), executor, issues: issues)
 
     When
     without.reconcile(ref("plans#1"))
-    record.request_rework(ref("dev#10"))
     pass = with.reconcile(ref("plans#1"))
 
-    Then "nothing without the request; the rework dispatched with it, once, the request gone"
+    Then "nothing without the label; the rework dispatched with it, once, the label gone before the dispatch"
     without_events.none? { |event| event.kind == "dispatch" }
-    states(without_events, "dev#10").fetch("rework_requested") == false
+    states(without_events, "dev#10").values_at("state", "rework_requested", "marks") == ["built", false, []]
     executor.dispatches.map { |dispatch| [dispatch.node, dispatch.rework, dispatch.bases] } == [[ref("dev#10"), true, []]]
-    pass.state(ref("dev#10")) == State::Built
-    !record.rework_requested?(ref("dev#10"))
-    states(with_events, "dev#10").fetch("rework_requested") == true
+    pass.state(ref("dev#10")) == State::Rework
+    states(with_events, "dev#10").values_at("state", "glyph", "reason", "rework_requested", "marks", "rework") == ["rework", "🔁", "rework asked", true, [REWORK], nil]
+    labels_at_dispatch == [[]]
+    issues.labels(ref("dev#10")) == []
+    label_writes(issues) == [[:remove_label, "d3mlabs/dev#10", REWORK]]
     rework_events(with_events) == []
-
-    Cleanup
-    FileUtils.rm_rf(dir)
 
     Where
     label          | mergeable                                         | checks
@@ -1711,30 +1727,59 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     "red"          | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Failure
   end
 
-  test "a request on a built node whose PR is #{label} is dropped undispatched and said on the stream: one request is one pass or none" do
-    Given
+  test "a label put on a node by one BoardActs is dispatched by an orchestrator over a different record, once, the node carrying no label after" do
+    Given "the board's acts over one record, the driver over another, one forge behind both"
     dir = Dir.mktmpdir("dev-plan-orch-")
-    record = record_in(dir)
-    record.request_rework(ref("dev#10"))
+    board_record = record_in(dir, id: "20261230T100000Z-0001")
+    driver_record = record_in(dir, id: "20261230T110000Z-0002")
+    issues = FakePlanIssues.new
+    red = pr("ai/10-base", checks: Dev::Plan::PullRequest::Checks::Failure)
+    store = labelled_store(red, issues)
+    acts = Dev::Plan::BoardActs.new(store: store, issues: issues)
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(store, executor, issues: issues, paused: -> { driver_record.paused? }, wake: -> { driver_record.woken_at })
+
+    When
+    asked = acts.rework(ref("dev#10"), record: board_record)
+    first = orchestrator.reconcile(ref("plans#1"))
+    second = orchestrator.reconcile(ref("plans#1"))
+
+    Then "the ask is the label; the first pass dispatches the rework and lifts it; the second reads the pass in flight and starts nothing"
+    asked.is_a?(Dev::Plan::BoardActs::Acted) && asked.written
+    first.state(ref("dev#10")) == State::Rework
+    second.state(ref("dev#10")) == State::Running
+    executor.dispatches.map { |dispatch| [dispatch.node, dispatch.rework] } == [[ref("dev#10"), true]]
+    issues.labels(ref("dev#10")) == []
+    label_writes(issues) == [[:add_labels, "d3mlabs/dev#10", [REWORK]], [:remove_label, "d3mlabs/dev#10", REWORK]]
+    # The first pass's state before the dispatch, its state after it — the label already gone, the run in flight — and the second pass's.
+    events.select { |event| event.kind == "state" && event.fields.fetch("ref") == "d3mlabs/dev#10" }.map { |event| event.fields.values_at("state", "rework_requested") } ==
+      [["rework", true], ["running", false], ["running", false]]
+    board_record.woken_at.is_a?(Time) && driver_record.woken_at.nil?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "a `rework` label on a built node whose PR is #{label} is lifted undispatched and said on the stream: one ask is one pass or none" do
+    Given
+    issues = FakePlanIssues.new
     base = pr("ai/10-base", mergeable: mergeable, checks: checks, merged: merged, labels: labels)
     executor = FakePlanExecutor.new
-    orchestrator, events = build(built_store(base), executor, **rework_over(record))
+    orchestrator, events = build(labelled_store(base, issues, labels: [REWORK]), executor, issues: issues)
 
     When
     orchestrator.reconcile(ref("plans#1"))
 
-    Then "the base is not dispatched (its dependent may be, as a base's is); the request is gone and said"
+    Then "the base is not dispatched (its dependent may be, as a base's is); the label is gone and said"
     !dispatched_refs(executor).include?(ref("dev#10"))
-    !record.rework_requested?(ref("dev#10"))
+    issues.labels(ref("dev#10")) == []
+    label_writes(issues) == [[:remove_label, "d3mlabs/dev#10", REWORK]]
     rework_events(events) == [{ "ref" => "d3mlabs/dev#10", "plan" => "#{PLANS}#1", "dropped" => true, "pr" => merged ? nil : base.url, "standing" => standing }]
     events.find { |event| event.kind == "rework" }.line(from: "d3mlabs/dev") ==
       "{{i}} rework of dev#10 dropped — #{merged ? "it has no open PR" : "its PR is #{standing} — #{base.url}"}"
-    states(events, "dev#10").fetch("rework_requested") == false
-    # The drop is said before the states: the stream's rows already read without the request.
+    states(events, "dev#10").values_at("rework_requested", "marks") == [false, []]
+    # The drop is said before the states: the stream's rows already read without the ask.
     events.index { |event| event.kind == "rework" } < events.index { |event| event.kind == "state" }
-
-    Cleanup
-    FileUtils.rm_rf(dir)
 
     Where
     label       | mergeable                                         | checks                                  | merged | labels                                          | standing
@@ -1744,90 +1789,135 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     "merged"    | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Success | true   | []                                              | nil
   end
 
-  test "a request on a ready node — one with no PR — is dropped the same: there is nothing to rework" do
+  test "a `rework` label on a ready node — one with no PR — is lifted the same: there is nothing to rework" do
     Given
-    dir = Dir.mktmpdir("dev-plan-orch-")
-    record = record_in(dir)
-    record.request_rework(ref("dev#10"))
+    issues = FakePlanIssues.new
+    issues.seed_label(ref("dev#10"), REWORK)
     executor = FakePlanExecutor.new
-    orchestrator, events = build(linear_store, executor, **rework_over(record))
+    orchestrator, events = build(linear_store.labels_from(issues), executor, issues: issues)
 
     When
     orchestrator.reconcile(ref("plans#1"))
 
-    Then "the node runs as a ready node does, not as a rework; the request is gone and said"
+    Then "the node runs as a ready node does, not as a rework; the label is gone and said"
     executor.dispatches.map { |dispatch| [dispatch.node, dispatch.rework] } == [[ref("dev#10"), false]]
-    !record.rework_requested?(ref("dev#10"))
+    issues.labels(ref("dev#10")) == []
     rework_events(events).map { |fields| fields.values_at("ref", "pr") } == [["d3mlabs/dev#10", nil]]
-
-    Cleanup
-    FileUtils.rm_rf(dir)
   end
 
-  test "a request on a built node whose pass is in flight waits: not dispatched again, not dropped, said on its state" do
+  test "a `rework` label on a built node whose pass is in flight waits: not dispatched again, not lifted, said on its state" do
     Given "the rework's own run still in flight in the executor"
-    dir = Dir.mktmpdir("dev-plan-orch-")
-    record = record_in(dir)
-    record.request_rework(ref("dev#10"))
+    issues = FakePlanIssues.new
     red = pr("ai/10-base", checks: Dev::Plan::PullRequest::Checks::Failure)
     executor = FakePlanExecutor.new.seed(ref("dev#10"), run_of(Run::Status::InProgress))
-    orchestrator, events = build(built_store(red), executor, **rework_over(record))
+    orchestrator, events = build(labelled_store(red, issues, labels: [REWORK]), executor, issues: issues)
 
     When
-    orchestrator.reconcile(ref("plans#1"))
+    pass = orchestrator.reconcile(ref("plans#1"))
 
     Then
+    pass.state(ref("dev#10")) == State::Running
     executor.dispatches.empty?
-    record.rework_requested?(ref("dev#10"))
+    issues.labels(ref("dev#10")) == [REWORK]
     rework_events(events) == []
-    states(events, "dev#10").fetch("rework_requested") == true
-
-    Cleanup
-    FileUtils.rm_rf(dir)
+    states(events, "dev#10").values_at("state", "rework_requested") == ["running", true]
   end
 
-  test "a paused driver neither dispatches nor drops a request: the pass derives and reports, the request kept for the next" do
+  test "a paused driver neither dispatches nor lifts the label: the pass derives and reports rework, the label kept for the next" do
     Given
-    dir = Dir.mktmpdir("dev-plan-orch-")
-    record = record_in(dir)
-    record.request_rework(ref("dev#10"))
+    issues = FakePlanIssues.new
+    red = pr("ai/10-base", checks: Dev::Plan::PullRequest::Checks::Failure)
     executor = FakePlanExecutor.new
-    orchestrator, events = build(built_store(OPEN_PR), executor, paused: -> { true }, **rework_over(record))
+    orchestrator, events = build(labelled_store(red, issues, labels: [REWORK]), executor, issues: issues, paused: -> { true })
 
     When
-    orchestrator.reconcile(ref("plans#1"))
+    pass = orchestrator.reconcile(ref("plans#1"))
 
     Then
+    pass.state(ref("dev#10")) == State::Rework
     executor.dispatches.empty?
-    record.rework_requested?(ref("dev#10"))
+    issues.labels(ref("dev#10")) == [REWORK]
+    issues.writes.empty?
     rework_events(events) == []
-
-    Cleanup
-    FileUtils.rm_rf(dir)
   end
 
-  test "a dry pass would dispatch the rework and clears nothing: it changes nothing" do
+  test "a dry pass would dispatch the rework and lifts nothing: it changes nothing" do
     Given
-    dir = Dir.mktmpdir("dev-plan-orch-")
-    record = record_in(dir)
-    record.request_rework(ref("dev#10"))
+    issues = FakePlanIssues.new
     red = pr("ai/10-base", mergeable: Dev::Plan::PullRequest::Mergeability::Conflicting)
     executor = FakePlanExecutor.new
-    orchestrator, events = build(built_store(red), executor, dry: true, **rework_over(record))
+    orchestrator, events = build(labelled_store(red, issues, labels: [REWORK]), executor, issues: issues, dry: true)
 
     When
     orchestrator.reconcile(ref("plans#1"))
 
     Then
     executor.dispatches.empty?
-    record.rework_requested?(ref("dev#10"))
+    issues.labels(ref("dev#10")) == [REWORK]
+    issues.writes.empty?
     events.find { |event| event.kind == "dispatch" }.line(from: "d3mlabs/dev") == "would dispatch dev#10 of plans#1"
-
-    Cleanup
-    FileUtils.rm_rf(dir)
   end
 
-  test "a driver without a record — the defaults — is asked no rework: a built node on a red PR stays built, the state says no request" do
+  test "the label wins over the node's other marks: a held or failed node carrying it is reworked, the hand being the reset" do
+    Given
+    issues = FakePlanIssues.new
+    red = pr("ai/10-base", checks: Dev::Plan::PullRequest::Checks::Failure)
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(labelled_store(red, issues, labels: [mark, REWORK]), executor, issues: issues)
+
+    When
+    pass = orchestrator.reconcile(ref("plans#1"))
+
+    Then
+    pass.state(ref("dev#10")) == State::Rework
+    executor.dispatches.map { |dispatch| [dispatch.node, dispatch.rework] } == [[ref("dev#10"), true]]
+    issues.labels(ref("dev#10")) == [mark]
+    states(events, "dev#10").fetch("marks") == [mark, REWORK]
+
+    Where
+    mark
+    Dev::Plan::Node::HELD_LABEL
+    Dev::Plan::Node::FAILED_LABEL
+  end
+
+  test "a second driver's lift finds the label gone and says nothing: the port's refusal of the removal is answered by the labels read back, and the pass dispatches" do
+    Given "a store that read the label before the other driver lifted it; a port that refuses to remove what is not there"
+    issues = FakeLabelStore.new.refuse!
+    red = pr("ai/10-base", checks: Dev::Plan::PullRequest::Checks::Failure)
+    executor = FakePlanExecutor.new
+    orchestrator, events = build(built_store(red, labels: [REWORK]), executor, issues: issues)
+
+    When
+    pass = orchestrator.reconcile(ref("plans#1"))
+
+    Then
+    pass.state(ref("dev#10")) == State::Rework
+    executor.dispatches.map { |dispatch| [dispatch.node, dispatch.rework] } == [[ref("dev#10"), true]]
+    issues.writes.empty?
+    events.none? { |event| event.kind == "rework" }
+  end
+
+  test "a label still on the node after the lift stops the driver: `ReworkLabelError`, nothing dispatched — #{label}" do
+    Given "a port whose removal changes nothing"
+    issues = FakeLabelStore.new.seed(ref("dev#10"), REWORK).stick!
+    pull_request = pr("ai/10-base", checks: checks)
+    executor = FakePlanExecutor.new
+    orchestrator, _events = build(built_store(pull_request, labels: [REWORK]), executor, issues: issues)
+
+    When
+    error = assert_raises(Dev::Plan::Orchestrator::ReworkLabelError) { orchestrator.reconcile(ref("plans#1")) }
+
+    Then
+    error.message == "d3mlabs/dev#10 still carries `rework` after the driver lifted it"
+    executor.dispatches.empty?
+
+    Where
+    label                               | checks
+    "at the rework's dispatch"          | Dev::Plan::PullRequest::Checks::Failure
+    "at a stale label's drop"           | Dev::Plan::PullRequest::Checks::Success
+  end
+
+  test "a driver without the rule is still the label's: a built node on a red PR stays built without it, the state saying no ask" do
     Given
     red = pr("ai/10-base", checks: Dev::Plan::PullRequest::Checks::Failure)
     executor = FakePlanExecutor.new
@@ -1838,7 +1928,7 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
 
     Then
     executor.dispatches.empty?
-    states(events, "dev#10").fetch("rework_requested") == false
+    states(events, "dev#10").values_at("rework_requested", "marks") == [false, []]
   end
 
   # dev#1338 (plans#128's phase 1): under the rule, a built node whose PR
@@ -1965,28 +2055,22 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     "another driver's pass"           | Dev::Plan::HeadCommit.new(author: "other", pass: true)       | "other"
   end
 
-  test "a hand's request (dev#1334) on a built node whose cap is spent dispatches one more rework pass, counted past the cap" do
+  test "a hand's `rework` label on a built node whose cap is spent dispatches one more rework pass, counted past the cap, the label lifted: the ask is ahead of the rule" do
     Given
-    dir = Dir.mktmpdir("dev-plan-orch-")
-    record = record_in(dir)
-    record.request_rework(ref("dev#10"))
     issues = FakePlanIssues.new
     pull_request = red_pr(rework: seeded_count(issues, passes: 2, spent: true))
     executor = FakePlanExecutor.new
-    orchestrator, events = build(built_store(pull_request), executor, **ruled(issues), **rework_over(record))
+    orchestrator, events = build(labelled_store(pull_request, issues, labels: [REWORK]), executor, issues: issues, **ruled(issues))
 
     When
     pass = orchestrator.reconcile(ref("plans#1"))
 
     Then
-    pass.state(ref("dev#10")) == State::Built
+    pass.state(ref("dev#10")) == State::Rework
+    states(events, "dev#10").values_at("reason", "rework_requested", "rework") == ["rework asked", true, nil]
     executor.dispatches.map { |dispatch| [dispatch.node, dispatch.rework] } == [[ref("dev#10"), true]]
-    !record.rework_requested?(ref("dev#10"))
+    issues.labels(ref("dev#10")) == []
     Dev::Plan::ReworkCount.find(issues.comments(pull_request.ref)) == Dev::Plan::ReworkCount.new(passes: 3, spent: false, comment_id: 1, comment_url: issues.comments(pull_request.ref).fetch(0).url)
-    states(events, "dev#10").fetch("rework_requested") == true
-
-    Cleanup
-    FileUtils.rm_rf(dir)
   end
 
   test "a rework pass in flight is the run's state: nothing dispatched again, nothing counted" do

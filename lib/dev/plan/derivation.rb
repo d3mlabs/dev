@@ -20,12 +20,15 @@ module Dev
     #
     # A leaf's state, first rule that holds: closed as completed or PR
     # merged → done; closed as not planned → no changes; an open PR →
-    # built — or, under a rework rule (dev#1338), `rework` when the PR
-    # is 💥 or ❌, nothing holds or fails the node, the last commit on
-    # its branch is the driver's own and the passes spent are under the
-    # cap: the driver's next pass reworks it; the cap spent, or a commit
-    # by anyone else, leaves it `built` with the verdict as its reason
-    # (*cap spent*, *taken by*) — then a run in progress / queued → running / queued; the `held`
+    # built — or `rework` when the PR is 💥 or ❌ and a hand asked it,
+    # the `rework` label on the node (plans#128, *a hand's request is the
+    # `rework` label*): every driver of the plan reads it, and the one
+    # that dispatches the pass lifts it — or, under a rework rule
+    # (dev#1338), `rework` when nothing holds or fails the node, the last
+    # commit on its branch is the driver's own and the passes spent are
+    # under the cap: the driver's next pass reworks it; the cap spent, or
+    # a commit by anyone else, leaves it `built` with the verdict as its
+    # reason (*cap spent*, *taken by*) — then a run in progress / queued → running / queued; the `held`
     # label on it or its plan's root → held; the `failed` label on it
     # (plans#133, *the failure is a mark on the node*) or a run that
     # failed without exiting / exited busy → failed / busy; a run that
@@ -59,8 +62,9 @@ module Dev
     # a built sub-plan through every node's. A built node whose PR
     # conflicts, is red or carries `workflows-patch` is no base: the PR
     # is the dependent's wait, named in its reason; the node stays
-    # `built`, or reads `rework` under a rule that has the driver rework
-    # it (dev#1338) — either way no state of the PR's. A PR merged with
+    # `built`, or reads `rework` under the hand's label or a rule that
+    # has the driver rework it (dev#1338) — either way no state of the
+    # PR's. A PR merged with
     # the label still on is `done` with a caveat on its row: the patch
     # never reached the tree.
     class Derivation
@@ -108,6 +112,9 @@ module Dev
         # No node from this one up to its root has a driving assignee
         # (plans#139, dev#1295): the reason of a `driven-by` nobody drives.
         NO_DRIVER = "no driver — not driven until one is assigned"
+        # A hand asked the rework — the `rework` label on the node: the
+        # reason of a `rework` the label derives.
+        REWORK_ASKED = "rework asked"
 
         sig { returns(State) }
         attr_reader :state
@@ -135,28 +142,35 @@ module Dev
         sig { returns(T.nilable(ReworkRule::Verdict)) }
         attr_reader :rework
 
+        # @return [Boolean] whether a hand asked the rework — the `rework`
+        #   label on the node — the one reason a `rework` needs no verdict
+        sig { returns(T::Boolean) }
+        attr_reader :asked
+
         sig do
           params(
             state: State, hold: T.nilable(String), waits_on: T::Array[Wait], caveat: T.nilable(String), rework: T.nilable(ReworkRule::Verdict),
-            driver: T.nilable(DriverIdentity),
+            driver: T.nilable(DriverIdentity), asked: T::Boolean,
           ).void
         end
-        def initialize(state:, hold: nil, waits_on: [], caveat: nil, rework: nil, driver: nil)
+        def initialize(state:, hold: nil, waits_on: [], caveat: nil, rework: nil, driver: nil, asked: false)
           @state = state
           @hold = hold
           @waits_on = waits_on
           @caveat = caveat
           @rework = rework
           @driver = driver
+          @asked = asked
         end
 
         # The reason in words: `held by its plan`, `blocked by a (held by
         # its plan), b (ready)` — refs spelled from `from` when given —
         # the unmarked leaf's unseen mark, the driven-by node's driver
         # (`driven by `login``, the login in backticks as the marks write
-        # it; `no driver — …` when nobody drives it), the rework verdict
-        # (`rework 1 of 3 — PR ❌ red`, `rework cap spent — 3 of 3, PR
-        # still ❌ red`, `taken by `login``), or the done node's caveat.
+        # it; `no driver — …` when nobody drives it), the hand's ask
+        # (`rework asked`), the rework verdict (`rework 1 of 3 — PR ❌
+        # red`, `rework cap spent — 3 of 3, PR still ❌ red`, `taken by
+        # `login``), or the done node's caveat.
         #
         # @param from [String, nil] "owner/repo" to shorten refs against
         # @return [String, nil] nil when the state needs no reason
@@ -165,6 +179,7 @@ module Dev
           return hold if hold
           return UNSEEN_MARK if state == State::Unmarked
           return driven_by_reason if state == State::DrivenBy
+          return REWORK_ASKED if asked
 
           verdict = rework
           return verdict.reason if verdict
@@ -300,26 +315,34 @@ module Dev
         Derived.new(state: State::DrivenBy, driver: driver)
       end
 
-      # A node on an open PR: `built`, or under a rework rule (dev#1338)
-      # the rule's verdict on a 💥/❌ PR — `rework` when due, `built`
-      # with the verdict as its reason when the cap is spent or a hand's
-      # commit took the PR; a rework pass in flight on it is the run's
-      # state, as any node's. A node the hold or the `failed` label marks
-      # is nobody's rework: the hold is a human's "not now", the label a
-      # pass's failure `resume` lifts — it stays `built`, the PR a row
-      # under it.
+      # A node on an open PR: `built`, or on a 💥/❌ PR `rework` when a
+      # hand asked it — the `rework` label, read ahead of any rule: the
+      # hand is the reset, whatever the cap, the hold or the `failed`
+      # mark says — else under a rework rule (dev#1338) the rule's
+      # verdict — `rework` when due, `built` with the verdict as its
+      # reason when the cap is spent or a hand's commit took the PR. A
+      # run in flight on a 💥/❌ PR is a rework pass whoever dispatched
+      # it — the label's driver lifted the label as it did, and a driver
+      # without the rule dispatches the label's passes — so it is the
+      # run's state, as any node's, under a rule or none. A node the hold
+      # or the `failed` label marks is no rule's rework: the hold is a
+      # human's "not now", the label a pass's failure `resume` lifts — it
+      # stays `built`, the PR a row under it.
       #
       # @param node [Node]
       # @param pull_request [PullRequest] its open PR
       # @return [Derived]
       sig { params(node: Node, pull_request: PullRequest).returns(Derived) }
       def built_state(node, pull_request)
-        rule = @rework
-        return Derived.new(state: State::Built) if rule.nil? || !pull_request.standing.reworkable? || hold_of(node) || node.failed?
+        return Derived.new(state: State::Built) unless pull_request.standing.reworkable?
 
         run = @runs[node.ref]
         return Derived.new(state: State::Running) if run&.status == Run::Status::InProgress
         return Derived.new(state: State::Queued) if run&.status == Run::Status::Queued
+        return Derived.new(state: State::Rework, asked: true) if node.rework_requested?
+
+        rule = @rework
+        return Derived.new(state: State::Built) if rule.nil? || hold_of(node) || node.failed?
 
         verdict = rule.verdict(pull_request)
         Derived.new(state: verdict.due? ? State::Rework : State::Built, rework: verdict)

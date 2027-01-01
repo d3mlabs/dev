@@ -7,6 +7,7 @@ require "test_helper"
 require "dev/plan"
 require "support/board_stream_fixtures"
 require "support/fake_plan_executor"
+require "support/fake_plan_issues"
 require "support/fake_plan_store"
 
 # The board's lines as pure functions (dev#1155, plans#135): a recorded
@@ -105,7 +106,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     executor = FakePlanExecutor.new
     events = []
     driver = Dev::Plan::Orchestrator.new(
-      graph_reader: Dev::Plan::GraphReader.new(store: store), executor: executor, listener: ->(event) { events << event },
+      graph_reader: Dev::Plan::GraphReader.new(store: store), executor: executor, issues: FakePlanIssues.new, listener: ->(event) { events << event },
       driver: Dev::Plan::DriverIdentity.new(login: "operator"), runner: "local", watch_tick: 30,
     )
     driver.reconcile(ref("plans#1"))
@@ -550,7 +551,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     "x on a node whose PR is ❌ (dev#1335)"  | "red"      | Status::Running   | false  | "↑↓ move · ⏎ details · ← → fold · h hold · a assign · u release · x rework · p pause · f refresh · o open link · q detach"
     "x on a node whose PR is 💥"             | "conflicting" | Status::Running | false | "↑↓ move · ⏎ details · ← → fold · h hold · a assign · u release · x rework · p pause · f refresh · o open link · q detach"
     "x on the ❌ PR's row"                   | "red pr"   | Status::Running   | false  | "↑↓ move · ⏎ open · ← → fold · x rework · p pause · f refresh · o open link · q detach"
-    "no x once the driver ended"            | "red"      | Status::Finished  | false  | "↑↓ move · ⏎ details · ← → fold · h hold · a assign · u release · o open link · q detach"
+    "x once the driver ended (plans#128)"   | "red"      | Status::Finished  | false  | "↑↓ move · ⏎ details · ← → fold · h hold · a assign · u release · x rework · o open link · q detach"
     "no rows yet"                           | nil        | Status::Running   | false  | "↑↓ move · ⏎ details · ← → fold · p pause · f refresh · o open link · q detach"
   end
 
@@ -592,7 +593,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
       "           dispatched 2026-12-23T10:00:00Z · ended 2026-12-23T10:05:00Z",
       "log:       /tmp/builds/0001/10.log",
       "worktree:  /tmp/wt/10",
-      "rework:    none",
+      "marks:     none",
       "findings:  2 findings (1 failure)",
       "  ✗ depends on demo#99, which is not a node of the plan and will never be, the ref being in another",
       "    org's repo",
@@ -666,7 +667,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
       "plan:      plans#1",
       "pr:        none",
       "run:       https://github.com/d3mlabs/demo/actions/runs/777",
-      "rework:    none",
+      "marks:     none",
       "findings:  none",
       "a notice",
       "l log · o open issue · esc back · q detach",

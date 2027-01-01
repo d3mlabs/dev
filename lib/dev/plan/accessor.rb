@@ -1256,7 +1256,7 @@ module Dev
           identity = driver_identity(ui)
           drive_from(issue, identity, graph, listener, ui, dry:)
           orchestrator = Orchestrator.new(
-            graph_reader: @graph_reader, executor: executor, listener: listener, driver: identity,
+            graph_reader: @graph_reader, executor: executor, issues: @issues, listener: listener, driver: identity,
             runner: runner, watch_tick: watch_tick, reach: reach, model: model, dry: dry,
             driver_run: driver.run_url, meter: @meter, sleeper: @sleeper, tick_lock: tick_lock(ui), sender: driver.sender,
             claim: claim(dry),
@@ -1391,11 +1391,10 @@ module Dev
           # The opener claims and lifts nothing: a plan opens as it is, for the operator to claim by `b` or resume by key or by verb.
           drive_from(issue, identity, graph, listener, @ui, dry:) unless paused
           orchestrator = Orchestrator.new(
-            graph_reader: @graph_reader, executor: executor, listener: listener, driver: identity,
+            graph_reader: @graph_reader, executor: executor, issues: @issues, listener: listener, driver: identity,
             runner: runner, watch_tick: watch_tick, reach: reach, model: model,
             dry: dry, driver_run: driver.run_url, paused: -> { written.paused? }, attended: attended, meter: @meter,
             refresh: pass_refresh(dry), sleeper: @sleeper, wake: -> { written.woken_at },
-            rework_requested: ->(node) { written.rework_requested?(node) }, clear_rework: ->(node) { written.clear_rework(node) },
             rework_rule: rework_rule, rework_ledger: rework_rule && ReworkLedger.new(issues: @issues),
             tick_lock: tick_lock(@ui), claim: claim(dry),
           )
@@ -1573,28 +1572,23 @@ module Dev
         end
       end
 
-      # `dev plan rework <node>` — ask the local driver of the node's plan
-      # for a rework of the node (dev#1334): a `build-node --rework` pass
-      # on its 💥 conflicting or ❌ red PR at the driver's next pass. The
-      # act is `BoardActs#rework`, a request written into the driver's
-      # record and read back; this finds the record — the newest build of
-      # the node's plan on this machine, as `watch <ref>` finds one — and
-      # renders the result. Nothing goes to GitHub.
+      # `dev plan rework <node>` — ask a rework of the node (plans#128,
+      # *a hand's request is the `rework` label on the node*): a
+      # `build-node --rework` pass on its 💥 conflicting or ❌ red PR at
+      # the next pass of whichever driver derives it. The act is
+      # `BoardActs#rework`, the `rework` label put on the node and read
+      # back; this renders the result. No driver is looked for: the
+      # label waits on the node for one.
       #
       # @param ref [String] the node, as typed
       # @return [void]
       # @raise [UsageError] a malformed ref
-      # @raise [Store::UnreadableError] the node cannot be read
-      # @raise [NoBuildError] no driver of the node's plan has a record on this machine
-      # @raise [DriverNotRunningError] the plan's newest driver is not running: nothing would read the request
-      # @raise [HoldError] the act refused: no open PR, a PR that is a base, a pass in flight, a dispatched driver's record
+      # @raise [HoldError] the act refused: no open PR, a PR that is a base, the store's or the readback's words
       sig { params(ref: String).void }
       def rework(ref)
         node = parse_ref(ref)
         @ui.frame("Asking a rework of #{node}") do
-          plan = @ui.spin("Reading #{node}") { @store.fetch_leaf(node) }.parent || node
-          record = running_driver_record(plan)
-          acted = acted(@ui.spin("Asking the driver of #{plan} (#{record.id}) for a rework of #{node}") { @board_acts.rework(node, record: record) })
+          acted = acted(@ui.spin("Putting `#{Node::REWORK_LABEL}` on #{node}") { @board_acts.rework(node) })
           @ui.note("{{v}} #{acted.line}.")
         end
       end
@@ -2201,28 +2195,6 @@ module Dev
       def find_build(ref)
         record = BuildRecords.id?(ref) ? build_records.record(ref) : build_records.newest(parse_ref(ref))
         raise NoBuildError, "no local build of #{ref} on this machine — `dev plan watch` lists them" if record.nil?
-
-        record
-      end
-
-      # The newest build of the plan on this machine, its driver running
-      # — the one a rework request reaches (dev#1334); a finished or
-      # abandoned driver would never read it.
-      #
-      # @param plan [IssueRef] the node's plan
-      # @return [BuildRecord]
-      # @raise [NoBuildError] nothing on this machine built the plan
-      # @raise [DriverNotRunningError] the newest build's driver is not running
-      sig { params(plan: IssueRef).returns(BuildRecord) }
-      def running_driver_record(plan)
-        record = build_records.newest(plan)
-        raise NoBuildError, "no local driver of #{plan} has a record on this machine — `dev plan open #{plan} --local` starts one" if record.nil?
-
-        status = record.status
-        unless status == BuildRecord::Status::Running
-          raise DriverNotRunningError,
-            "no driver of #{plan} is running — build #{record.id} is #{status.serialize}; `dev plan open #{plan} --local` starts one"
-        end
 
         record
       end

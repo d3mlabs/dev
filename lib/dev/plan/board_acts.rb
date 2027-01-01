@@ -37,12 +37,14 @@ module Dev
     # touches nothing. A verb has no board and no driver to wake: it
     # hands neither, and the act is the write and its verdict alone.
     #
-    # A rework (dev#1334) is asked of the driver: the request is a file
-    # in its record, written here and read back, that the driver's next
-    # pass turns into a `build-node --rework` of a built node whose PR is
-    # 💥 conflicting or ❌ red — run on this machine by a local driver,
-    # dispatched to the pools by a dispatched one (dev#1339). Nothing of
-    # it goes to GitHub.
+    # A rework (plans#128, *a hand's request is the `rework` label on the
+    # node*) is asked of the node: the `rework` label, written here as
+    # `hold` writes `held` and read back, that whichever driver next
+    # derives the node — this machine's, the pool's, a one-tick handler's
+    # — turns into a `build-node --rework` of a built node whose PR is 💥
+    # conflicting or ❌ red, lifting the label as it dispatches. The act
+    # knows no driver: a node with no driver running carries the ask
+    # until one passes.
     #
     # A resume also resets the rework count on the node's PR (dev#1338):
     # the one comment the driver counts its passes in, edited back to
@@ -82,7 +84,7 @@ module Dev
           # Driving from an issue — the claim, its marks lifted, the
           # driver's `paused` flag lifted: `dev plan build`, the board's `b`.
           Drive = new("drive")
-          # A rework request into the driver's record: `dev plan rework`.
+          # `rework` onto a node: `dev plan rework`, the board's `x`.
           Rework = new("rework")
           # The org's build user onto an issue's assignees: the board's `a`.
           Assign = new("assign")
@@ -379,29 +381,31 @@ module Dev
         Refused.new(act: Act::Drive, ref: ref, reason: not_done(Act::Drive, e))
       end
 
-      # A rework of a node asked of its driver (dev#1334; dispatched under
-      # dev#1339): the request written into the record and read back, the
-      # driver woken to pick it up. Refused, nothing written, when the
-      # node has no open PR, when its PR is a base (a 🧩 patch, ⏳ pending
-      # or ✋ mergeable one: a rework is for a 💥 conflicting or ❌ red PR)
-      # or when a pass of the node is in flight in the record. Nothing
-      # written when the request already stands.
+      # A rework of a node asked of whichever driver next derives it
+      # (plans#128): `rework` onto the node — nothing written when its
+      # labels already carry it — judged by the labels the store answers
+      # after the write, as `hold` is. Refused, nothing written, when the
+      # node has no open PR or its PR is a base (a 🧩 patch, ⏳ pending
+      # or ✋ mergeable one: a rework is for a 💥 conflicting or ❌ red
+      # PR). Nothing here asks after a driver: the label waits on the
+      # node for one.
       #
       # @param ref [IssueRef] the node
-      # @param record [BuildRecord] the driver's record the request goes into
+      # @param model [BoardModel, nil] the board's model the readback is applied to; none from a verb
+      # @param record [BuildRecord, nil] the driver's record whose wake the write touches; none from a verb
       # @return [Acted, Refused]
-      sig { params(ref: IssueRef, record: BuildRecord).returns(Result) }
-      def rework(ref, record:)
-        refusal = rework_refusal(ref, record)
+      sig { params(ref: IssueRef, model: T.nilable(BoardModel), record: T.nilable(BuildRecord)).returns(Result) }
+      def rework(ref, model: nil, record: nil)
+        refusal = rework_refusal(ref)
         return Refused.new(act: Act::Rework, ref: ref, reason: refusal) if refusal
-        return Acted.new(act: Act::Rework, ref: ref, written: false) if record.rework_requested?(ref)
+        return Acted.new(act: Act::Rework, ref: ref, written: false) if @issues.labels(ref).include?(Node::REWORK_LABEL)
 
-        record.request_rework(ref)
-        return Refused.new(act: Act::Rework, ref: ref, reason: "does not carry a rework request after the write") unless record.rework_requested?(ref)
+        after = @issues.add_labels(ref, [Node::REWORK_LABEL])
+        return Refused.new(act: Act::Rework, ref: ref, reason: "does not carry `#{Node::REWORK_LABEL}` after the write") unless after.include?(Node::REWORK_LABEL)
 
-        record.wake
+        apply_labels(ref, after, model, record)
         Acted.new(act: Act::Rework, ref: ref, written: true)
-      rescue Store::UnreadableError, Store::RateLimitedError, SystemCallError => e
+      rescue Issues::Error, Store::UnreadableError, Store::RateLimitedError, SystemCallError => e
         Refused.new(act: Act::Rework, ref: ref, reason: not_done(Act::Rework, e))
       end
 
@@ -506,19 +510,15 @@ module Dev
       # Why a rework of the node is not to be asked, if it is not.
       #
       # @param ref [IssueRef] the node
-      # @param record [BuildRecord] the driver's record
       # @return [String, nil] the reason, said of the node; nil when a rework may be asked
       # @raise [Store::UnreadableError, Store::RateLimitedError] the store's refusal of the node's read
-      sig { params(ref: IssueRef, record: BuildRecord).returns(T.nilable(String)) }
-      def rework_refusal(ref, record)
+      sig { params(ref: IssueRef).returns(T.nilable(String)) }
+      def rework_refusal(ref)
         pull_request = @store.fetch_leaf(ref).pull_request
         return "has no open PR to rework" if pull_request.nil? || pull_request.merged?
 
         standing = pull_request.standing
         return "has a PR whose standing is #{standing.serialize}, not conflicting or red — nothing to rework" unless standing.reworkable?
-
-        in_flight = record.runs.find { |run| run.ref == ref && !run.completed? }
-        return "has a pass in flight (#{in_flight.dispatch_id}) — ask again once it ends" if in_flight
 
         nil
       end

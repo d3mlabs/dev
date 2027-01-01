@@ -97,9 +97,8 @@ module Dev
       # pass removes its worktree with a PR or a closure, and keeps it on a
       # failure (dev#1234).
       REMOVED_WORKTREE = T.let("#{NONE} — removed by the pass".freeze, String)
-      # What the details' `rework` fact says while the driver's record
-      # carries a request for the node (dev#1334).
-      REWORK_REQUESTED = "requested — the driver's next pass reworks the PR"
+      # How the details' `marks` fact joins the labels the node carries.
+      MARKS_SEPARATOR = ", "
 
       # @param ref [IssueRef] the driver's ref: what every ref is shortened against — its own row
       #   names it on the board (plans#135, *the plan's root is a row*), so the title does not
@@ -156,7 +155,9 @@ module Dev
       # A node's details (dev#1226): its state and reason, its plan, its
       # PR with its standing, checks and mergeability, its last run as
       # the run record holds it — outcome, when, exit status, log and
-      # worktree — or its page on the forge, and its findings in full.
+      # worktree — or its page on the forge, the marks the node carries
+      # (`held`, `failed`, the hand's `rework` ask; plans#128), and its
+      # findings in full.
       #
       # @param stream [StreamFacts]
       # @param row [BoardModel::Row] the node
@@ -164,22 +165,20 @@ module Dev
       # @param notice [String, nil] what the last key left for the footer
       # @param width [Integer]
       # @param height [Integer]
-      # @param rework_requested [Boolean] whether the driver's record carries a rework request for the node (dev#1334)
       # @return [Frame]
       sig do
         params(
           stream: StreamFacts, row: BoardModel::Row, run: T.nilable(BuildRecord::RunRecord), notice: T.nilable(String), width: Integer, height: Integer,
-          rework_requested: T::Boolean,
         ).returns(Frame)
       end
-      def details(stream, row, run:, notice:, width:, height:, rework_requested: false)
+      def details(stream, row, run:, notice:, width:, height:)
         findings = stream.findings_of(row.ref)
         facts = [
           Frame::Fact.new(label: "state", text: [@state_column.cell(row.state).rstrip, row.reason].compact.join(" — ")),
           Frame::Fact.new(label: "plan", text: row.plan.relative_to(@from)),
           *pull_request_facts(row),
           *run_facts(row, run),
-          Frame::Fact.new(label: "rework", text: rework_requested ? REWORK_REQUESTED : NONE),
+          Frame::Fact.new(label: "marks", text: row.marks.empty? ? NONE : row.marks.join(MARKS_SEPARATOR)),
           Frame::Fact.new(label: "findings", text: findings_summary(findings)),
         ]
         Frame.new(
@@ -398,7 +397,7 @@ module Dev
       sig { params(entry: T.nilable(Board::Entry), status: BuildRecord::Status, paused: T::Boolean).returns(String) }
       def board_keys(entry, status, paused)
         [
-          MOVE_KEYS, enter_key(entry), FOLD_KEYS, mark_key(entry), *hand_keys(entry), rework_key(entry, status), *driver_keys(status, paused),
+          MOVE_KEYS, enter_key(entry), FOLD_KEYS, mark_key(entry), *hand_keys(entry), rework_key(entry), *driver_keys(status, paused),
           OPEN_KEY, QUIT_KEY,
         ].compact.join(KEY_SEPARATOR)
       end
@@ -433,14 +432,11 @@ module Dev
       end
 
       # @param entry [Board::Entry, nil] the focused row
-      # @param status [BuildRecord::Status]
       # @return [String, nil] `x` on a node whose open PR is 💥 conflicting or ❌ red — its own row or
-      #   its PR row — while the driver runs: a rework is asked of the driver's next pass, and a
-      #   driver that ended has none
-      sig { params(entry: T.nilable(Board::Entry), status: BuildRecord::Status).returns(T.nilable(String)) }
-      def rework_key(entry, status)
-        return nil unless status == BuildRecord::Status::Running
-
+      #   its PR row — whatever the driver's status: the ask is the `rework` label on the node
+      #   (plans#128), read by whichever driver next derives it
+      sig { params(entry: T.nilable(Board::Entry)).returns(T.nilable(String)) }
+      def rework_key(entry)
         standing = entry&.row&.pull_request&.standing
         REWORK_KEY if standing&.reworkable?
       end

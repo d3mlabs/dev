@@ -108,6 +108,10 @@ module Dev
         # The issue's sub-issue count as the store showed it: what makes
         # it a plan (`plan?`), and a plan's total while none of them is a row.
         const :nodes, Integer
+        # The marks the node carries (`Node#marks`): `held`, `failed`,
+        # the hand's `rework` ask (plans#128) — what the details screen
+        # lists under the node.
+        const :marks, T::Array[String], default: []
 
         class << self
           extend T::Sig
@@ -134,6 +138,7 @@ module Dev
               run: run&.url,
               external: external,
               nodes: node.sub_issue_count,
+              marks: node.marks,
             )
           end
 
@@ -156,6 +161,8 @@ module Dev
               external: event["external"] == true,
               # The event's `sub_plan` is this count's sign: one fact, read once.
               nodes: Integer(event["nodes"] || 0),
+              # A stream from before plans#128's label carries no `marks`.
+              marks: Array(event["marks"]).map(&:to_s),
             )
           end
 
