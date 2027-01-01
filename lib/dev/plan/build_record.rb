@@ -57,10 +57,6 @@ module Dev
       PAUSED_FILE = "paused"
       # The wake: its mtime moves when an act wants the driver's next pass now.
       WAKE_FILE = "wake"
-      # The rework requests (dev#1334): one empty file per node number
-      # under it, present while a rework of the node is asked and not
-      # yet dispatched.
-      REWORK_DIR = "rework"
       LOG_SUFFIX = ".log"
       RUN_SUFFIX = ".json"
       # What names a run record among the directory's files: the node's
@@ -106,9 +102,7 @@ module Dev
         # lists the members the driver does (dev#1280).
         const :reach, T::Boolean, default: false
         # Whether the driver runs its passes on this machine (`--local`)
-        # rather than dispatching them to the pools. A rework request
-        # (dev#1334) is either's: the local driver runs the pass here,
-        # the dispatched one sends it to the pools (dev#1339).
+        # rather than dispatching them to the pools.
         const :local, T::Boolean, default: false
         # The rule the driver derives `rework` by (dev#1338) — the
         # checkout's `plan: rework:` cap and the driver's identity — so a
@@ -430,46 +424,6 @@ module Dev
         wake_path.mtime
       rescue Errno::ENOENT
         nil
-      end
-
-      # @param ref [IssueRef] the node
-      # @return [Pathname] `<dir>/rework/<number>`, the node's rework request
-      sig { params(ref: IssueRef).returns(Pathname) }
-      def rework_path(ref)
-        @dir / REWORK_DIR / ref.number.to_s
-      end
-
-      # Ask a rework of the node (dev#1334): the request written, empty —
-      # the ask carries nothing but itself. The driver reads it on its
-      # next pass and clears it as it dispatches the pass: one request is
-      # one pass.
-      #
-      # @param ref [IssueRef] the node
-      # @return [void]
-      sig { params(ref: IssueRef).void }
-      def request_rework(ref)
-        path = rework_path(ref)
-        FileUtils.mkdir_p(path.dirname)
-        FileUtils.touch(path)
-      end
-
-      # Whether a rework of the node is asked and not yet dispatched: the
-      # request is present. A record from before the requests has none.
-      #
-      # @param ref [IssueRef] the node
-      # @return [Boolean]
-      sig { params(ref: IssueRef).returns(T::Boolean) }
-      def rework_requested?(ref)
-        rework_path(ref).exist?
-      end
-
-      # Take the node's request back: dispatched, or no longer applicable.
-      #
-      # @param ref [IssueRef] the node
-      # @return [void]
-      sig { params(ref: IssueRef).void }
-      def clear_rework(ref)
-        FileUtils.rm_f(rework_path(ref))
       end
 
       # What a reader says of a run record of this build it dropped as

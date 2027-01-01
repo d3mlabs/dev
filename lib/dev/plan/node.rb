@@ -29,6 +29,16 @@ module Dev
       # lifted by `resume` or by `build` on the node's own ref, and taken
       # off by the next pass at its ⏳ mark.
       FAILED_LABEL = "failed"
+      # The hand's rework request (plans#128, *a hand's request is the
+      # `rework` label on the node*): put on by `x` at the board or `dev
+      # plan rework`, read by every driver of the node's plan into the
+      # `rework` state for a built node whose PR is 💥 or ❌, and taken
+      # off by the driver that dispatches the pass — or undispatched once
+      # the PR is a base or merged. Removed by hand, the ask is withdrawn.
+      REWORK_LABEL = "rework"
+      # The marks a driver or a hand writes on a node (plans#133), in the
+      # order the details screen lists them.
+      MARK_LABELS = T.let([HELD_LABEL, FAILED_LABEL, REWORK_LABEL].freeze, T::Array[String])
       # The head branch a node's pass opens its PR from: `ai/<n>-<slug>`.
       BRANCH_PREFIX = "ai/"
       # What the branch's slug is bounded to.
@@ -230,6 +240,19 @@ module Dev
       sig { returns(T::Boolean) }
       def failed?
         labels.include?(FAILED_LABEL)
+      end
+
+      # Whether a hand asked a rework of the node's PR and no driver has
+      # dispatched it yet: the `rework` label.
+      sig { returns(T::Boolean) }
+      def rework_requested?
+        labels.include?(REWORK_LABEL)
+      end
+
+      # @return [Array<String>] the marks the node carries, of `MARK_LABELS`, in its order
+      sig { returns(T::Array[String]) }
+      def marks
+        MARK_LABELS & labels
       end
 
       # Whether the issue is a plan of its own — has sub-issues, a GitHub

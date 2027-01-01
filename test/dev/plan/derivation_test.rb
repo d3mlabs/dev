@@ -499,19 +499,74 @@ class Dev::Plan::DerivationTest < Minitest::Test
     "labelled held"     | ["held"]   | RULE
   end
 
-  test "a rework pass in flight on the leaf is the run's state, as any node's: #{label} derives #{expected.serialize}" do
+  # A run in flight on a 💥/❌ PR is a rework pass whoever dispatched it:
+  # the run's state under a rule or none, with the hand's label or after
+  # the dispatching driver lifted it (dev#1351).
+  test "a rework pass in flight on the leaf is the run's state, as any node's: #{label} derives #{expected.serialize}, #{labelled ? "with" : "without"} the hand's label, #{rule ? "under" : "without"} the rule" do
     Given
-    store = FakePlanStore.new.add("dev#1", title: "Leaf", pull_request: REWORKABLE_PR)
+    store = FakePlanStore.new.add("dev#1", title: "Leaf", labels: labelled ? ["rework"] : [], pull_request: REWORKABLE_PR)
     reach = Dev::Plan::GraphReader.new(store: store).reach(ref("dev#1"))
     runs = { ref("dev#1") => Run.new(status: status, outcome: nil, url: "local:a") }
 
     Expect
-    Dev::Plan::Derivation.new(reach: reach, runs: runs, rework: RULE).call.fetch(ref("dev#1")).state == expected
+    Dev::Plan::Derivation.new(reach: reach, runs: runs, rework: rule).call.fetch(ref("dev#1")).state == expected
 
     Where
-    label         | status                  | expected
-    "in progress" | Run::Status::InProgress | State::Running
-    "queued"      | Run::Status::Queued     | State::Queued
+    label         | status                  | labelled | rule | expected
+    "in progress" | Run::Status::InProgress | false    | RULE | State::Running
+    "queued"      | Run::Status::Queued     | false    | RULE | State::Queued
+    "in progress" | Run::Status::InProgress | true     | RULE | State::Running
+    "queued"      | Run::Status::Queued     | true     | RULE | State::Queued
+    "in progress" | Run::Status::InProgress | false    | nil  | State::Running
+    "queued"      | Run::Status::Queued     | true     | nil  | State::Queued
+  end
+
+  # plans#128 (dev#1351): the hand's ask is the `rework` label on the
+  # node, derived ahead of the rule's clause — whatever the verdict,
+  # the node's other marks, or the absence of a rule — and never for a
+  # node whose PR is a base or merged.
+  test "a built leaf carrying `rework` whose PR is #{label} derives #{expected.serialize} with #{reason.inspect} as its reason, no verdict, #{rule ? "under the rule" : "without a rule"}" do
+    Given
+    store = FakePlanStore.new.add("dev#1", title: "Leaf", labels: ["rework", *marks], pull_request: pull_request)
+    reach = Dev::Plan::GraphReader.new(store: store).reach(ref("dev#1"))
+
+    When
+    derived = Dev::Plan::Derivation.new(reach: reach, rework: rule).call.fetch(ref("dev#1"))
+
+    Then
+    derived.state == expected
+    derived.reason == reason
+    derived.asked == (expected == State::Rework)
+    derived.rework.nil?
+
+    Where
+    label                                  | pull_request                                                                           | marks      | rule | expected      | reason
+    "red, the driver's own"                | reworkable_pr                                                                          | []         | RULE | State::Rework | "rework asked"
+    "red, without a rule"                  | reworkable_pr                                                                          | []         | nil  | State::Rework | "rework asked"
+    "red, the cap spent"                   | reworkable_pr(passes: 2, spent: true)                                                  | []         | RULE | State::Rework | "rework asked"
+    "red, a hand's commit at its head"     | reworkable_pr(head_commit: Dev::Plan::HeadCommit.new(author: "pathand", pass: false))  | []         | RULE | State::Rework | "rework asked"
+    "conflicting, the node also failed"    | reworkable_pr(mergeable: PullRequest::Mergeability::Conflicting)                       | ["failed"] | RULE | State::Rework | "rework asked"
+    "red, the node also held"              | reworkable_pr                                                                          | ["held"]   | RULE | State::Rework | "rework asked"
+    "pending — a base"                     | reworkable_pr(checks: PullRequest::Checks::Pending)                                    | []         | RULE | State::Built  | nil
+    "mergeable and green — a base"         | reworkable_pr(checks: PullRequest::Checks::Success)                                    | []         | RULE | State::Built  | nil
+  end
+
+  test "a `rework` label on a node with no open PR derives the node's own state — #{label} — the label no rework's" do
+    Given
+    store = FakePlanStore.new.add("dev#1", title: "Leaf", labels: ["rework"], pull_request: pull_request)
+    reach = Dev::Plan::GraphReader.new(store: store).reach(ref("dev#1"))
+
+    When
+    derived = Dev::Plan::Derivation.new(reach: reach, rework: RULE).call.fetch(ref("dev#1"))
+
+    Then
+    derived.state == expected
+    !derived.asked
+
+    Where
+    label          | pull_request                                                                  | expected
+    "merged"       | PlanPullRequests.pull_request(url: PR_URL, head: "ai/1-x", merged: true)      | State::Done
+    "no PR"        | nil                                                                           | State::Ready
   end
 
   test "a sub-plan with a rework node among built ones derives rework — its driver reworks it — and a dependent waits on it naming the state" do

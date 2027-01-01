@@ -19,9 +19,9 @@ class Dev::Plan::BuildEventTest < Minitest::Test
 
   WAIT_ON_SIX = Dev::Plan::Derivation::Wait.new(ref: Dev::Plan::IssueRef.new(owner_repo: DEV, number: 6), why: "ready")
 
-  def node(text, title: "Node", parent: "plans#1", pull_request: nil, sub_issue_count: 0)
+  def node(text, title: "Node", parent: "plans#1", pull_request: nil, sub_issue_count: 0, labels: [])
     Dev::Plan::Node.new(
-      ref: ref(text), title: title, body: Dev::Plan::Body.parse("# #{title}\n", owner_repo: DEV), closure: nil, labels: [],
+      ref: ref(text), title: title, body: Dev::Plan::Body.parse("# #{title}\n", owner_repo: DEV), closure: nil, labels: labels,
       assignees: [], blocked_by: [], pull_request: pull_request, parent: parent && ref(parent), sub_issue_count: sub_issue_count,
       author: "maintainer", updated_at: "2026-12-19T09:00:00Z",
     )
@@ -342,24 +342,24 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     "driving" | false  | "{{i}} driving — the ready nodes dispatch"
   end
 
-  test "a state event says whether the driver's record carries a rework request for the node — #{label} — false unless told (dev#1334)" do
+  test "a state event lists the node's marks and says whether the hand's `rework` ask is among them — #{label} — read off the node's labels (plans#128)" do
     Given
     derived = Dev::Plan::Derivation::Derived.new(state: State::Built)
     pull_request = PlanPullRequests.pull_request(url: "https://github.com/d3mlabs/dev/pull/9", head: "ai/7", checks: Dev::Plan::PullRequest::Checks::Failure)
-    told = Dev::Plan::BuildEvent::NodeState.new(node: node("dev#7", pull_request: pull_request), derived: derived, run: nil, external: false, rework_requested: requested)
-    untold = Dev::Plan::BuildEvent::NodeState.new(node: node("dev#7", pull_request: pull_request), derived: derived, run: nil, external: false)
+    event = Dev::Plan::BuildEvent::NodeState.new(node: node("dev#7", pull_request: pull_request, labels: labels), derived: derived, run: nil, external: false)
 
     Expect
-    JSON.parse(told.json).fetch("rework_requested") == requested
-    JSON.parse(untold.json).fetch("rework_requested") == false
+    JSON.parse(event.json).values_at("marks", "rework_requested") == [marks, requested]
 
     Where
-    label       | requested
-    "asked"     | true
-    "not asked" | false
+    label                          | labels                   | marks                | requested
+    "the ask"                      | ["rework"]               | ["rework"]           | true
+    "the ask among other labels"   | ["ai", "rework", "held"] | ["held", "rework"]   | true
+    "no ask"                       | ["ai", "failed"]         | ["failed"]           | false
+    "no label"                     | []                       | []                   | false
   end
 
-  test "a rework event says the request dropped and why — #{label} — a glyph row with the node's ref and plan (dev#1334)" do
+  test "a rework event says the ask dropped and why — #{label} — a glyph row with the node's ref and plan (dev#1334; plans#128)" do
     Given
     event = Dev::Plan::BuildEvent::ReworkDropped.new(node: node("dev#7", pull_request: pull_request))
 

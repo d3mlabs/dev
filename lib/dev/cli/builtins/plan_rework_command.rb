@@ -6,9 +6,9 @@ require "dev/cli/builtins/plan_verb_command"
 module Dev
   module Cli
     module Builtins
-      # `dev plan rework <node>`: ask the local driver of the node's plan
-      # for a rework of the node — a pass on its conflicting or red PR at
-      # the driver's next pass (dev#1334).
+      # `dev plan rework <node>`: ask a rework of the node — the `rework`
+      # label put on it, a pass on its conflicting or red PR at the next
+      # pass of whichever driver derives it (plans#128).
       class PlanReworkCommand < PlanVerbCommand
         extend T::Sig
 
@@ -16,7 +16,7 @@ module Dev
 
         sig { override.returns(String) }
         def desc
-          "Ask the local driver for a rework of a node whose PR is conflicting or red"
+          "Ask a rework of a node whose PR is conflicting or red: the `rework` label, read by its driver's next pass"
         end
 
         sig { override.returns(T.nilable(String)) }

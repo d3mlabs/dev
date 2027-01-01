@@ -80,4 +80,18 @@ class Dev::Plan::NodeTest < Minitest::Test
     [relabelled.ref, relabelled.title, relabelled.body] == [original.ref, original.title, original.body]
     original.labels == []
   end
+
+  test "the `rework` label is the hand's ask (plans#128), and `marks` lists the marks the node carries in their order — #{label}" do
+    Expect
+    Dev::Plan::Node::REWORK_LABEL == "rework"
+    node(1, "T").with_labels(labels).rework_requested? == asked
+    node(1, "T").with_labels(labels).marks == marks
+
+    Where
+    label                      | labels                             | asked | marks
+    "no label"                 | []                                 | false | []
+    "labels that mark nothing" | ["ai", "manual"]                   | false | []
+    "the ask alone"            | ["rework"]                         | true  | ["rework"]
+    "every mark, out of order" | ["rework", "ai", "failed", "held"] | true  | ["held", "failed", "rework"]
+  end
 end

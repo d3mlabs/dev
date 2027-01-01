@@ -25,6 +25,7 @@ class FakePlanStore < Dev::Plan::Store
     @fetched = []
     @leaf_fetched = []
     @refusals = []
+    @label_source = nil
   end
 
   class << self
@@ -115,6 +116,18 @@ class FakePlanStore < Dev::Plan::Store
     self
   end
 
+  # Read every node's labels off an issues fake instead of what `add`
+  # registered — the one forge behind both ports: a label one actor
+  # writes through `Dev::Plan::Issues` is what another reads through
+  # the store on its next fetch (plans#128's `rework` label).
+  #
+  # @param issues [Dev::Plan::Issues] the fake whose `labels` answer
+  # @return [FakePlanStore] self
+  def labels_from(issues)
+    @label_source = issues
+    self
+  end
+
   def fetch(ref)
     @fetched << ref
     refuse(ref)
@@ -156,7 +169,7 @@ class FakePlanStore < Dev::Plan::Store
       title: facts[:title],
       body: Dev::Plan::Body.parse(facts[:body], owner_repo: ref.owner_repo),
       closure: facts[:closure],
-      labels: facts[:labels],
+      labels: @label_source ? @label_source.labels(ref) : facts[:labels],
       assignees: facts[:assignees],
       blocked_by: facts[:blocked_by],
       pull_request: facts[:pull_request],

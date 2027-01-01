@@ -80,6 +80,17 @@ The driver is the assignee
   without `DEV_PLAN_REQUESTER` is no longer refused.
 - A leaf whose pass succeeded reads ⌛ `unmarked`, with the unseen mark
   as its reason, until the store shows the PR or the closure.
+- A rework asked from the board (`x`) or `dev plan rework <node>` is the
+  `rework` label on the node
+  ([plans#128](https://github.com/d3mlabs/plans/issues/128#key-decisions)),
+  read by every driver of the plan — a pool's, a relay's or this
+  machine's — into 🔁 `rework asked`, and lifted by the one that
+  dispatches the pass, or undispatched once the PR is a base or merged.
+  `dev plan rework` no longer needs a running local driver; the `state`
+  event carries the node's `marks` (`held`, `failed`, `rework`) and
+  reads `rework_requested` off them; the details screen's `rework:` fact
+  is `marks:`. The request file in the driver's record
+  (`rework/<node number>`) is gone — a leftover is read by nothing.
 
 ### Deprecated
 
