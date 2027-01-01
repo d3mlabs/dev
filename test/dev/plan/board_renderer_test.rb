@@ -205,6 +205,31 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     ]
   end
 
+  # dev#1366: the row follows the PR, not the state — a rework pass under
+  # way (`running`, the PR still 💥) and a failed one (`failed`, the PR
+  # still ❌) keep the PR row the built node had.
+  test "a #{node_state} node's open PR is a row under it, #{glyph} #{standing}, as a built node's is (dev#1366)" do
+    Given
+    stream = [
+      state("demo#10", node_state, plan: "plans#1", title: "Base", run: run,
+        pull_request: pull_request(110, title: "Base: the PR", mergeable: mergeable, checks: checks, standing: standing, glyph: glyph)),
+      state("demo#11", "ready", plan: "plans#1", title: "Next"),
+    ]
+    tree = stream_facts(parent: stream)
+
+    Expect
+    lines(tree, Dev::Plan::Board.new)[1..3] == [
+      "❯   #{node_line}",
+      "      #{glyph} #{standing.ljust(11)} demo#110  Base: the PR — https://github.com/d3mlabs/demo/pull/110",
+      "    🟢 ready       demo#11   Next",
+    ]
+
+    Where
+    node_state | run                           | mergeable     | checks    | standing      | glyph | node_line
+    "running"  | "local:20261223T100000Z-0010" | "conflicting" | "success" | "conflicting" | "💥"   | "⏳ running     demo#10   Base — local:20261223T100000Z-0010"
+    "failed"   | nil                           | "mergeable"   | "failure" | "red"         | "❌"   | "❌ failed      demo#10   Base"
+  end
+
   test "a done node has no PR row: its merged PR is the node's line's link, as a stream without the object draws it" do
     Given
     stream = [

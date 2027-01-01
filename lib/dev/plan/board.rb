@@ -18,7 +18,7 @@ module Dev
     # containment tree walked top down from each plan the board follows
     # — open until folded, its nodes under it (plans#135, *the plan's
     # root is a row*) — a sub-plan's children shown once it is unfolded,
-    # a built node's open PR a row of its own under the node (dev#1180).
+    # a node's open PR a row of its own under the node (dev#1180).
     class Board
       extend T::Sig
 

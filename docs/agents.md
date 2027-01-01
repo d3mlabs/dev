@@ -1359,7 +1359,7 @@ link moves whole to its own line rather than being cut:
 ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ (9m40s) ━
 ```
 
-A built node's PR is a line of its own under the node's, set in by one
+A node's open PR is a line of its own under the node's, set in by one
 level: the PR's standing in the state column — ⏳ `pending` while its
 checks run or GitHub has yet to say whether it merges, 💥 `conflicting`
 when its head does not merge into its base (whatever its checks say of
@@ -1367,8 +1367,10 @@ a head about to be rewritten), ❌ `red` when a check failed, ✋
 `mergeable` once it can merge, 🧩 `patch` while it carries
 `workflows-patch` — then the PR's
 `owner/repo#n`, its title, on a 🧩 line the notice `workflow patch
-awaits an operator push`, and its page. A merged PR is the node's
-`done`: no PR line.
+awaits an operator push`, and its page. The line is there in every
+state of the node while the PR is open — `built`, `running` a rework
+pass on it, `failed` (dev#1366). A merged PR is the node's `done`: no
+PR line.
 
 When several passes run together they share one nested frame — titled
 with each, `ai-flow#252  Executor port · ai-flow#253 Drive` — and every
@@ -1528,7 +1530,7 @@ status and dispatch id, `running · 20261223T101502Z-1f3a` — and no
 ref: with several top rows one ref describes none of them, and the
 row it would duplicate already carries it. A sub-plan's row links no
 run — it has none; its nodes derive from the files as every row does,
-and its state from theirs. A built node's open PR
+and its state from theirs. A node's open PR
 is a row of its own under the node, indented as a plan's children
 are: the PR's standing in the state column (⏳ `pending` while checks
 run or mergeability is not yet computed, 💥 `conflicting` when its
@@ -1537,8 +1539,13 @@ when a check failed, ✋ `mergeable` once it can merge — the table
 dev#1180 fixed, the conflict a standing of its own since plans#128 —
 🧩 `patch` while it carries `workflows-patch`, with the notice
 `workflow patch awaits an operator push`), then the PR's
-`owner/repo#n`, title and page; a merged PR has no row, the node reads
-`done`. A 💥 or ❌ row is what `x` reworks (below).
+`owner/repo#n`, title and page. The row stays while the PR is open,
+whatever the node's state (dev#1366): under a `built` node, under one
+`running` a rework pass on it, under a `failed` one whose pass did
+not mend it, under an `unmarked` one whose mark the store has yet to
+show — the row is a fact of the PR, the state a fact of the pass; a
+merged PR has no row, the node reads `done`. A 💥 or ❌ row is what
+`x` reworks (below).
 The check findings the driver wrote as `check` events (`graph --check`'s,
 said before its first pass) are sublines under their rows — `✗` a
 failure, `i` a notice, each cut to the width — a finding about the plan

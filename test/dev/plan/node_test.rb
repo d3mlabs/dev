@@ -3,14 +3,22 @@
 
 require "test_helper"
 require "dev/plan"
+require "support/plan_pull_requests"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Plan::NodeTest < Minitest::Test
-  def node(number, title)
+  def node(number, title, pull_request: nil)
     Dev::Plan::Node.new(
       ref: Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/dev", number: number), title: title,
-      body: Dev::Plan::Body.parse("# #{title}\n", owner_repo: "d3mlabs/dev"),
+      body: Dev::Plan::Body.parse("# #{title}\n", owner_repo: "d3mlabs/dev"), pull_request: pull_request,
     )
+  end
+
+  class << self
+    # A Where cell is evaluated on the class: the PR of a pass of the node, open or merged.
+    def pull_request(merged: false)
+      PlanPullRequests.pull_request(url: "https://github.com/d3mlabs/dev/pull/9", head: "ai/1-t", merged: merged)
+    end
   end
 
   test "branch is ai/<n>-<slug>: #{label}" do
@@ -24,6 +32,19 @@ class Dev::Plan::NodeTest < Minitest::Test
     "a short title"                | "Graph verb"                                                     | "ai/1075-graph-verb"
     "a cut that ends on a hyphen"  | "#{"a" * 39} b"                                                  | "ai/1075-#{"a" * 39}"
     "nothing to slug"              | "🎮" | "ai/1075-build"
+  end
+
+  # dev#1366: the one rule behind a PR's row on the board and its line in
+  # the log — the PR exists and is not merged — whatever the node's state.
+  test "open_pull_request is the node's PR while it is not merged — #{label}" do
+    Expect
+    [node(1, "T", pull_request: pr).open_pull_request] == [open ? pr : nil]
+
+    Where
+    label         | pr                         | open
+    "no PR"       | nil                        | false
+    "an open PR"  | pull_request               | true
+    "a merged PR" | pull_request(merged: true) | false
   end
 
   test "author defaults to the ghost and updated_at to nil, for a store that carries neither" do

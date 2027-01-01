@@ -155,6 +155,31 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     "a check failed"          | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Failure | "red"         | "❌"   | "  ❌ red         dev#30  Node: the PR — https://github.com/d3mlabs/dev/pull/30"
   end
 
+  # dev#1366: the row follows the PR, not the state. A rework pass under
+  # way reads `running` off its run record, a failed one `failed`, one
+  # whose pass ended before the store shows the PR `unmarked` — and the
+  # PR is open through all three, so its row stays.
+  test "a #{state.serialize} node with an open PR carries it as an object and a row under its line, as a built one does (dev#1366)" do
+    Given
+    pull_request = PlanPullRequests.pull_request(
+      url: "https://github.com/d3mlabs/dev/pull/30", head: "ai/7-node", title: "Node: the PR", mergeable: mergeable, checks: checks,
+    )
+    run = run_url && Run.new(status: Run::Status::InProgress, outcome: nil, url: run_url)
+    event = Dev::Plan::BuildEvent::NodeState.new(
+      node: node("dev#7", pull_request: pull_request), derived: Dev::Plan::Derivation::Derived.new(state: state), run: run, external: false,
+    )
+
+    Expect
+    event.line(from: DEV) == "#{node_line}\n#{pr_line}"
+    JSON.parse(event.json).fetch("pull_request").values_at("ref", "standing", "glyph") == ["d3mlabs/dev#30", standing, glyph]
+
+    Where
+    state           | mergeable                                         | checks                                  | run_url      | standing      | glyph | node_line                                | pr_line
+    State::Running  | Dev::Plan::PullRequest::Mergeability::Conflicting | Dev::Plan::PullRequest::Checks::Success | "local:abcd" | "conflicting" | "💥"   | "⏳ running     dev#7  Node — local:abcd" | "  💥 conflicting dev#30  Node: the PR — https://github.com/d3mlabs/dev/pull/30"
+    State::Failed   | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Failure | nil          | "red"         | "❌"   | "❌ failed      dev#7  Node"              | "  ❌ red         dev#30  Node: the PR — https://github.com/d3mlabs/dev/pull/30"
+    State::Unmarked | Dev::Plan::PullRequest::Mergeability::Mergeable   | Dev::Plan::PullRequest::Checks::Pending | nil          | "pending"     | "⏳"   | "⌛ unmarked    dev#7  Node\n                      ↳ #{Dev::Plan::Derivation::Derived::UNSEEN_MARK}" | "  ⏳ pending     dev#30  Node: the PR — https://github.com/d3mlabs/dev/pull/30"
+  end
+
   test "a done node's merged PR is no row and no object: the node's line carries the PR's page as before" do
     Given
     merged = PlanPullRequests.pull_request(url: "https://github.com/d3mlabs/dev/pull/30", head: "ai/7-node", merged: true)
