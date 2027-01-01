@@ -49,7 +49,7 @@ directory and `git add -A` tries to add it.
 | `deps.cmake`, `deps.targets.cmake` | `dev up`, with a `cmake` | The locked repo, sha, url, hash and targets of each CMake dependency, for the project's own CMake to read |
 | `.cursor/rules/learnings-index.mdc` | `dev learnings init` | The repo's always-on learnings index |
 | `.cursor/skills/learnings/<slug>/SKILL.md` | capture passes (the capture-learning skill, ai-flow's `/learn`) | One detail skill per index entry |
-| `.github/workflows/dev-plan.yml` | `dev plan init` | The plan workflow stub, dev's `share/workflows/dev-plan.yml` verbatim — the job `dev plan build` dispatches this repo's nodes as |
+| `.github/workflows/dev-plan.yml` | `dev plan init` | The plan workflow stub, dev's `share/workflows/dev-plan.yml` rendered under dev's marker line — the job `dev plan build` dispatches this repo's nodes as |
 
 The two learnings paths are checked the other way round: `dev learnings
 status` and `dev learnings init` warn when a pattern of yours covers one

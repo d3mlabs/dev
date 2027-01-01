@@ -2,8 +2,8 @@
 # frozen_string_literal: true
 
 require "pathname"
+require_relative "../lifecycle/carried_workflow"
 require_relative "../lifecycle/shipped_workflow"
-require_relative "../plan/mirror"
 require_relative "host_name"
 
 module Dev
@@ -11,25 +11,24 @@ module Dev
     # The contract of the fleet workflow dev ships
     # (`share/workflows/dev-fleet.yml`, the stub whose one job calls the
     # body at dev's series tag): the file name a fleet repo carries it
-    # under, the marker that makes the repo's copy dev's to update, the
-    # inputs a deploy's dispatch sends, the name the run takes from them
-    # (so the publisher finds it — `workflow_dispatch` answers no id) and
-    # the step whose lines are the host's own frame — spelled once here.
-    # `dev fleet init` mirrors the stub into the fleet repo; a copy
+    # under, the command that renders the repo's copy under dev's marker,
+    # the inputs a deploy's dispatch sends, the name the run takes from
+    # them (so the publisher finds it — `workflow_dispatch` answers no id)
+    # and the step whose lines are the host's own frame — spelled once
+    # here. `dev fleet init` renders the stub into the fleet repo; a copy
     # carrying the marker is refreshed on the next `init`, and `dev build
     # fleet` warns of a copy that is behind.
     class DeployWorkflow
       extend T::Sig
 
       FILE_NAME = "dev-fleet.yml"
+      # The command that renders and refreshes the repo's copy, as its
+      # marker names it (Lifecycle::WorkflowMarker).
+      REFRESH = "dev fleet init"
       # The body the stub's one job `uses:` at dev's series tag, in dev's
       # own `.github/workflows/` under the stub's own name: dev is no fleet
       # repo, so nothing in dev's checkout dispatches the stub by that name.
       BODY_PATH = T.let("d3mlabs/dev/.github/workflows/#{FILE_NAME}".freeze, String)
-
-      # Ownership marker, the first line of the shipped file: present = a
-      # dev-managed mirror `init` may overwrite; absent = repo-owned.
-      MARKER = "# mirrored from dev share/workflows/dev-fleet.yml — do not hand-edit; run `dev fleet init` to update"
 
       # The `workflow_dispatch` inputs, in the stub's order.
       HOST_INPUT = "host"
@@ -83,13 +82,13 @@ module Dev
         @shipped.source
       end
 
-      # The project's copy as `dev fleet init` manages it: dev's file,
-      # verbatim, owned by whoever holds the marker.
+      # The project's copy as `dev fleet init` manages it: dev's template
+      # at the running dev's version, owned by whoever holds the marker.
       #
-      # @return [Dev::Plan::Mirror]
-      sig { returns(Dev::Plan::Mirror) }
-      def mirror
-        Dev::Plan::Mirror.new(path:, rendered: source.read, marker: MARKER)
+      # @return [Lifecycle::CarriedWorkflow]
+      sig { returns(Lifecycle::CarriedWorkflow) }
+      def carried
+        @shipped.carried
       end
     end
   end

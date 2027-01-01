@@ -19,6 +19,7 @@ class Dev::Plan::DispatchWorkflowTest < Minitest::Test
   # itself: dev adopts its own plan workflow.
   WORKFLOWS = Pathname(DEV_ROOT) / ".github" / "workflows"
   BODY = WORKFLOWS / Dev::Plan::DispatchWorkflow::BODY_FILE_NAME
+  STATE = Dev::Lifecycle::CarriedWorkflow::State
   INPUTS = ["plan", "node", "bases", "requester", "driver", "id", "model", "driver_run", "runner", "rework"].freeze
   # The stub requires the node (plans#139): a dispatch without one cannot be built; and the driver (dev#1293): every dispatch names who drives.
   REQUIRED = ["plan", "node", "requester", "driver", "id", "runner"].freeze
@@ -49,7 +50,7 @@ class Dev::Plan::DispatchWorkflowTest < Minitest::Test
       inputs.reject { |_name, input| input.fetch("required") }.values.all? { |input| input.fetch("default") == "" }
   end
 
-  test "the project's copy lives at .github/workflows/dev-plan.yml; dev's own is under share/workflows, exists and opens with the marker" do
+  test "the project's copy lives at .github/workflows/dev-plan.yml; dev's own is the template under share/workflows, without a marker line" do
     Given
     workflow = Dev::Plan::DispatchWorkflow.new(root: @root)
 
@@ -57,27 +58,30 @@ class Dev::Plan::DispatchWorkflowTest < Minitest::Test
     workflow.path == @root / ".github" / "workflows" / "dev-plan.yml"
     workflow.source == Dev::Lifecycle::ShippedWorkflow::SHARE_DIR / "dev-plan.yml"
     workflow.source.file?
-    workflow.source.read.lines.first == "#{Dev::Plan::DispatchWorkflow::MARKER}\n"
+    Dev::Lifecycle::WorkflowMarker.parse(workflow.source.read.lines.first.chomp).nil?
   end
 
-  test "the mirror is the shipped file verbatim at the project's path, owned by the marker" do
+  test "the carried copy is the template under dev's marker at the running version, refreshed by `dev plan init`, owned by the marker" do
     Given
     workflow = Dev::Plan::DispatchWorkflow.new(root: @root)
-    mirror = workflow.mirror
-    missing = mirror.state
+    carried = workflow.carried
+    missing = carried.state
 
     When "written, then edited with the marker kept, then the marker dropped"
-    mirror.write
-    written = [workflow.path.read == workflow.source.read, mirror.state]
-    workflow.path.write(workflow.source.read.sub("@v0", "@v1"))
-    stale = mirror.state
-    workflow.path.write(workflow.source.read.sub("#{Dev::Plan::DispatchWorkflow::MARKER}\n", ""))
+    carried.write(refresh: Dev::Plan::DispatchWorkflow::REFRESH)
+    written = [workflow.path.read, carried.state]
+    workflow.path.write(workflow.path.read.sub("@v0", "@v1"))
+    stale = carried.state
+    workflow.path.write(workflow.source.read)
 
     Then
-    missing == Dev::Plan::Mirror::State::Missing
-    written == [true, Dev::Plan::Mirror::State::Current]
-    stale == Dev::Plan::Mirror::State::Stale
-    mirror.state == Dev::Plan::Mirror::State::RepoOwned
+    missing == STATE::Missing.new
+    written == [
+      "# carried from dev #{Dev::Version.current} — do not hand-edit; run `dev plan init` to refresh\n#{workflow.source.read}",
+      STATE::Marked.new(package: "dev", version: Dev::Version.current, refresh: "dev plan init", current: true),
+    ]
+    stale == STATE::Marked.new(package: "dev", version: Dev::Version.current, refresh: "dev plan init", current: false)
+    carried.state == STATE::Unmarked.new
   end
 
   test "the input names are the stub's, in its order, under GitHub's ten-key limit, and each the verb reads has its environment name — the driver's apart from the `plan.driver` setting's" do
@@ -117,15 +121,19 @@ class Dev::Plan::DispatchWorkflowTest < Minitest::Test
     job.key?("steps") == false
   end
 
-  test "dev adopts its own plan workflow: the body's file name is not the stub's, and dev's checkout carries the stub at the stub's path, current" do
-    Given "the mirror as `dev plan init` manages it in dev's own checkout"
-    mirror = Dev::Plan::DispatchWorkflow.new(root: Pathname(DEV_ROOT)).mirror
+  test "dev adopts its own plan workflow: the body's file name is not the stub's, and dev's checkout carries the stub at the stub's path, dev's render" do
+    Given "the carried copy as `dev plan init` manages it in dev's own checkout"
+    carried = Dev::Plan::DispatchWorkflow.new(root: Pathname(DEV_ROOT)).carried
+    copy = carried.state
+    _marker, _newline, body = carried.path.read.partition("\n")
 
-    Expect
+    Expect "marked as dev's, its body the template — the version line is `dev plan init`'s to refresh after a release bumps VERSION"
     Dev::Plan::DispatchWorkflow::BODY_FILE_NAME != Dev::Plan::DispatchWorkflow::FILE_NAME
     BODY.file?
-    mirror.path == WORKFLOWS / Dev::Plan::DispatchWorkflow::FILE_NAME
-    mirror.state == Dev::Plan::Mirror::State::Current
+    carried.path == WORKFLOWS / Dev::Plan::DispatchWorkflow::FILE_NAME
+    copy.is_a?(STATE::Marked)
+    [copy.package, copy.refresh] == ["dev", "dev plan init"]
+    body == Dev::Plan::DispatchWorkflow.new(root: Pathname(DEV_ROOT)).source.read
   end
 
   test "the body is callable alone, takes the stub's inputs and secrets by the same names — the node and the driver optional one release more, for a stub from before plans#139 or dev#1293 — asks the same grants, and runs on the self-hosted runners carrying the label" do

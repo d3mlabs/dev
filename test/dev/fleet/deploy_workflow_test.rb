@@ -4,8 +4,9 @@
 require "test_helper"
 require "dev/fleet/deploy_workflow"
 require "dev/fleet/host_name"
+require "dev/lifecycle/carried_workflow"
 require "dev/lifecycle/shipped_workflow"
-require "dev/plan/mirror"
+require "dev/version"
 require "fileutils"
 require "pathname"
 require "tmpdir"
@@ -17,6 +18,7 @@ require "yaml"
 transform!(RSpock::AST::Transformation)
 class Dev::Fleet::DeployWorkflowTest < Minitest::Test
   WORKFLOW = Dev::Fleet::DeployWorkflow
+  STATE = Dev::Lifecycle::CarriedWorkflow::State
   # The body is dev's own `.github/workflows/dev-fleet.yml`, reached at
   # the gh channel's series tag; the stub under share/ is what a fleet
   # repo commits.
@@ -41,7 +43,7 @@ class Dev::Fleet::DeployWorkflowTest < Minitest::Test
     inputs.keys == INPUTS && inputs.values.all? { |input| input.fetch("type") == "string" && input.fetch("required") == true }
   end
 
-  test "the fleet repo's copy lives at .github/workflows/dev-fleet.yml; dev's own is under share/workflows, exists and opens with the marker" do
+  test "the fleet repo's copy lives at .github/workflows/dev-fleet.yml; dev's own is the template under share/workflows, without a marker line" do
     Given
     workflow = WORKFLOW.new(root: @root)
 
@@ -49,27 +51,30 @@ class Dev::Fleet::DeployWorkflowTest < Minitest::Test
     workflow.path == @root / ".github" / "workflows" / "dev-fleet.yml"
     workflow.source == Dev::Lifecycle::ShippedWorkflow::SHARE_DIR / "dev-fleet.yml"
     workflow.source.file?
-    workflow.source.read.lines.first == "#{WORKFLOW::MARKER}\n"
+    Dev::Lifecycle::WorkflowMarker.parse(workflow.source.read.lines.first.chomp).nil?
   end
 
-  test "the mirror is the shipped file verbatim at the fleet repo's path, owned by the marker" do
+  test "the carried copy is the template under dev's marker at the running version, refreshed by `dev fleet init`, owned by the marker" do
     Given
     workflow = WORKFLOW.new(root: @root)
-    mirror = workflow.mirror
-    missing = mirror.state
+    carried = workflow.carried
+    missing = carried.state
 
     When "written, then edited with the marker kept, then the marker dropped"
-    mirror.write
-    written = [workflow.path.read == workflow.source.read, mirror.state]
-    workflow.path.write(workflow.source.read.sub("@v0", "@v1"))
-    stale = mirror.state
-    workflow.path.write(workflow.source.read.sub("#{WORKFLOW::MARKER}\n", ""))
+    carried.write(refresh: WORKFLOW::REFRESH)
+    written = [workflow.path.read, carried.state]
+    workflow.path.write(workflow.path.read.sub("@v0", "@v1"))
+    stale = carried.state
+    workflow.path.write(workflow.source.read)
 
     Then
-    missing == Dev::Plan::Mirror::State::Missing
-    written == [true, Dev::Plan::Mirror::State::Current]
-    stale == Dev::Plan::Mirror::State::Stale
-    mirror.state == Dev::Plan::Mirror::State::RepoOwned
+    missing == STATE::Missing.new
+    written == [
+      "# carried from dev #{Dev::Version.current} — do not hand-edit; run `dev fleet init` to refresh\n#{workflow.source.read}",
+      STATE::Marked.new(package: "dev", version: Dev::Version.current, refresh: "dev fleet init", current: true),
+    ]
+    stale == STATE::Marked.new(package: "dev", version: Dev::Version.current, refresh: "dev fleet init", current: false)
+    carried.state == STATE::Unmarked.new
   end
 
   test "the inputs are the stub's in its order, the verbs are plan and apply, and the run name is the stub's formula from them" do

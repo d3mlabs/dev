@@ -544,8 +544,9 @@ module Dev
       # @return [void]
       sig { void }
       def init
-        DispatchWorkflow.new(root: @project_root).mirror.converge(
+        DispatchWorkflow.new(root: @project_root).carried.converge(
           ui: @ui, title: "Plan workflow stub", created: "commit it so `dev plan build` can dispatch this repo's nodes.",
+          refresh: DispatchWorkflow::REFRESH,
         )
       end
 

@@ -10,6 +10,7 @@ require "support/recording_ui"
 require "dev/cli/builtins/fleet_init_command"
 require "dev/cli/execution_context"
 require "dev/fleet/deploy_workflow"
+require "dev/version"
 
 transform!(RSpock::AST::Transformation)
 class Dev::Cli::Builtins::FleetInitCommandTest < Minitest::Test
@@ -35,30 +36,48 @@ class Dev::Cli::Builtins::FleetInitCommandTest < Minitest::Test
     Dev::Fleet::DeployWorkflow.new(root: @root)
   end
 
-  test "init writes the stub dev ships where `dev deploy runners` dispatches it, and says to commit it" do
+  test "init renders the stub dev ships under its marker where `dev deploy runners` dispatches it, and says to commit it" do
     When
     @command.call(args: no_args, context: context)
 
     Then
-    workflow.path.read == workflow.source.read
-    workflow.mirror.state == Dev::Plan::Mirror::State::Current
+    workflow.path.read == "# carried from dev #{Dev::Version.current} — do not hand-edit; run `dev fleet init` to refresh\n#{workflow.source.read}"
+    workflow.carried.state.current?
     @ui.rows == [
       [:frame, "Fleet workflow stub (#{workflow.path})", 0],
       [:note, "{{v}} created #{workflow.path} — commit it so `dev deploy runners` can reach this fleet's hosts.", 1],
     ]
   end
 
-  test "a stub behind the one this dev ships is rewritten; one the repo owns is left alone" do
+  test "a stub behind the one this dev ships is rewritten: #{what}" do
     Given
     workflow.path.dirname.mkpath
-    workflow.path.write("#{Dev::Fleet::DeployWorkflow::MARKER}\nname: old\n")
+    workflow.path.write(content)
 
     When
     @command.call(args: no_args, context: context)
 
     Then
-    workflow.mirror.state == Dev::Plan::Mirror::State::Current
+    workflow.carried.state.current?
     @ui.rows.last == [:note, "{{v}} updated #{workflow.path} — review with `git diff`, then commit.", 1]
+
+    Where
+    what                        | content
+    "an older dev's render"     | "# carried from dev 0.0.1 — do not hand-edit; run `dev fleet init` to refresh\nname: old\n"
+    "a copy under the old line" | "# mirrored from dev share/workflows/dev-fleet.yml — do not hand-edit; run `dev fleet init` to update\nname: old\n"
+  end
+
+  test "a stub the repo owns — no marker on its first line — is left alone" do
+    Given
+    workflow.path.dirname.mkpath
+    workflow.path.write("name: the repo's own\n")
+
+    When
+    @command.call(args: no_args, context: context)
+
+    Then
+    workflow.path.read == "name: the repo's own\n"
+    @ui.rows.last == [:note, "#{workflow.path} is repo-owned (no marker) — left untouched.", 1]
   end
 
   test "a positional is refused: init takes none" do
