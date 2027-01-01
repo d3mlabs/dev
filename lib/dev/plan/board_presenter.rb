@@ -95,9 +95,11 @@ module Dev
     # A board over a plan the driver does not drive is in observe mode
     # (plans#139, *driving is claiming*; dev#1300) — no flag, but what
     # every pass does when the plan's driver is not the identity: the
-    # model derives every node under the record's identity, so a leaf
-    # another identity drives is a `driven-by` row naming them, their
-    # runs listed by name off the records, and nothing dispatches; the
+    # model derives every node as the pass does, each row's driver in
+    # its column, so a leaf another identity drives is a dimmed row
+    # naming them in it (plans#139, *the driver is a column, not a
+    # state*), their runs listed by name off the records, and nothing
+    # dispatches; the
     # footer names the owner, `b` is refused naming them, and `h`, `r`
     # still write the label, `a`, `u` the assignee. Over a plan nobody
     # drives the footer says `b` claims — `open` claimed nothing.
@@ -245,11 +247,11 @@ module Dev
       # none is asked for, as `graph` asks none (plans#139) — and the
       # flag as the record reads it, under the rework rule the record
       # keeps (dev#1338), so a 💥/❌ PR reads `rework`, *cap spent* or
-      # *taken by* as the driver reads it, and under the identity the
-      # record keeps (dev#1300), so a leaf another identity drives reads
-      # `driven-by` naming them as the driver reads it. A ref the store
-      # cannot read — no file pulled for it — is a record from before the
-      # files: the stream's rows stand.
+      # *taken by* as the driver reads it, and against the identity the
+      # record keeps (dev#1300), so a row another identity drives is
+      # dimmed as the driver leaves it alone. A ref the store cannot read
+      # — no file pulled for it — is a record from before the files: the
+      # stream's rows stand.
       #
       # @return [BoardModel]
       # @raise [BuildRecord::MalformedRunError] a run record on this machine of another shape
@@ -267,10 +269,11 @@ module Dev
         stream_model
       end
 
-      # @return [BoardModel] the rows as the streams last described them, the flag as the record reads it
+      # @return [BoardModel] the rows as the streams last described them — each with the driver its
+      #   `state` event carried, read against the identity the record keeps — the flag as the record reads it
       sig { returns(BoardModel) }
       def stream_model
-        BoardModel.new(rows: @stream.rows, paused: @record.paused?)
+        BoardModel.new(rows: @stream.rows, paused: @record.paused?, identity: @record.driver.identity)
       end
 
       # @return [void]

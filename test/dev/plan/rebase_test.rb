@@ -129,7 +129,7 @@ class Dev::Plan::RebaseTest < Minitest::Test
     advance_main(origin, "docs/DECISIONS.md", decisions.sub("\n**Note 2.**", "\n**Note A.** Main.\n\n**Note 2.**"))
 
     When
-    rebase = Dev::Plan::Rebase.new(git: Dev::Lifecycle::Git.new(root: clone), base: "main")
+    rebase = rebase_onto_main(clone)
     rebase.start!
 
     Then "applied with both notes — union joins the two hunks, folding the blank line they shared"

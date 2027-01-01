@@ -43,7 +43,7 @@ pull refuses, naming both.
 | `dev plan pull <ref> [--merge] [--org]` | Fetch the issue body; 3-way merge when both sides changed. Any ref form: `pull ai-flow#268` from a dev checkout writes `gh-ai-flow-268-<slug>.plan.md` with `issue: d3mlabs/ai-flow#268` in its header — the file is named by the ref's repo, so one number in two repos never collides. A split plan's native sub-issues (open/closed, assignee, blocked-by) are rendered under the body as a read-only section, refreshed on every pull, and the header's `store:` block is written whole from what the store read (see above). |
 | `dev plan push [<file>\|<ref>] [--org] [--force]` | Update the issue body. A ref finds the linked plan by its repo and number (`push 268` with only ai-flow#268 pulled is refused naming `d3mlabs/dev#268`, the ref to pull first). Refuses to overwrite newer remote edits. Never sends the sub-issues section. A plan with nodes pushes through the drift report: the nodes whose linked sections changed are listed, and the push refuses while one of them is dispatched or running unless `--force` (see [Drift](#drift)). After the update, the `blocked_by` edges the body's Consumes entries name and the issue lacks are written, then `graph --check` runs over the pushed issue's reach and each failure prints as a notice; the push never refuses on one. |
 | `dev plan status` | clean / ahead / behind / diverged, per linked plan. |
-| `dev plan graph <ref> [--reach] [--deep] [--check] [--json]` / `graph --org […]` | The plan printed — what an agent, a script or a pipe reads, where `open` draws: the plan's DAG read off GitHub, every node of the ref's subtree in topological order with its derived state, its driver (` — driver <login>`, ` — no driver`), blockers and links, the ready set, the check findings; `--reach` adds what the subtree waits on, across plans. See [The graph](#the-graph). |
+| `dev plan graph <ref> [--reach] [--deep] [--check] [--json]` / `graph --org […]` | The plan printed — what an agent, a script or a pipe reads, where `open` draws: the plan's DAG read off GitHub, every node of the ref's subtree in topological order with its derived state, its driver in the column beside it (`<login>`, or `—` for none), blockers and links, the ready set, the check findings; `--reach` adds what the subtree waits on, across plans. See [The graph](#the-graph). |
 | `dev plan open <ref> [--reach] [--local]` | The plan on the terminal — the front door to [the board](#the-board): a driver of the ref started paused and the board over it, every node and finding drawn, nothing dispatched and nothing claimed until `b`, the ref's hold kept. A plan nobody drives says `b` claims it; a plan another identity drives opens in observe mode, drawn and never driven from here. The driver dispatches to the pools as `build` does, or runs the nodes here under `--local`; either way it pulls every node it reached into `.cursor/plans/` before its first pass and refreshes those files after every pass. `q` with nothing in flight ends the driver; with a pass in flight it detaches. Needs a terminal; off one, refuses naming `graph`. See [Opening a plan](#opening-a-plan). |
 | `dev plan split <ref> [--apply] [--model <id>]` | Decompose a plan into the nodes that build it: the agent proposes, the proposal is staged in the plan's `## Subtasks` section (one line per node) with a draft plan file per node beside the pulled plan, the staged plan is judged by `graph --check`, and `--apply` creates the nodes as sub-issues with their `blocked_by` edges, blockers first, rewriting the section as the map of slugs to issues. See [Splitting a plan](#splitting-a-plan). |
 | `dev plan build <ref> [--reach] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json]` | Drive a plan as one identity: every leaf of the ref's subtree, at any depth, run as its blockers finish — `--reach` follows the blockers into other plans — each as a `build-node` pass dispatched to its repo's plan workflow (`--local`: run in its checkout on this machine); a sub-plan is derived from its nodes and never started. Claims the ref first when nobody drives it, refuses it when another identity does, then lifts its hold; starts only the leaves it drives. Under `--watch` or `--local` the driver is a process of its own that `q` leaves building while a pass is in flight (and ends, as `stop` would, when nothing is) and Ctrl-C stops; on a terminal the local driver stays driving through a lull until the plan is complete. See [Driving a plan](#driving-a-plan). |
@@ -240,18 +240,24 @@ What `<ref>` shows is its **subtree** — what a bare `build <ref>` drives
 — with a blocker outside it waiting in place; `--reach` shows the
 **reach**: the subtree plus, transitively, every node its nodes are
 blocked by, in whatever plan — what `build --reach` drives. One row per
-node, in topological order — the state's glyph and word, the ref, the
-title, the node's driver (` — driver <login>`, or ` — no driver`; *The
-driver*, under *Driving a plan*), the PR or run link; what explains the
-state (what blocks the node, what holds it) is a line of its own under
-the row, at the title column behind `↳`, so a long title never pushes it
-off the edge:
+node, in topological order — the state's glyph and word, the node's
+driver in a column of its own (the login, or `—` for a node nobody
+drives; *The driver*, under *Driving a plan*), the ref, the title, the
+PR or run link; what explains the state (what blocks the node, what
+holds it) is a line of its own under the row, at the title column
+behind `↳`, so a long title never pushes it off the edge:
 
 ```
-🟢 ready       ai-flow#252  Executor port (plans#105) — driver d3mlabs-buildhost
-⛔ blocked     ai-flow#253  Drive — driver d3mlabs-buildhost
-                            ↳ blocked by ai-flow#231 (ready), ai-flow#252 (ready)
+🟢 ready       d3mlabs-buildhost  ai-flow#252  Executor port (plans#105)
+⛔ blocked     d3mlabs-buildhost  ai-flow#253  Drive
+                                               ↳ blocked by ai-flow#231 (ready), ai-flow#252 (ready)
 ```
+
+The state is the node's own fact and reads the same whoever looks: a
+ready leaf is `ready` for its driver, whoever that is, and the driver
+column says who. `graph` drives as nobody and starts nothing, so it
+applies no driver rule; a `build` driver starts the ready leaves whose
+driver is its identity and reports the rest.
 
 The glyph is the state's, not the surface's: `Plan::State#glyph` is the
 one mapping, the terminal prints it, and the `--json` rows and the
@@ -291,8 +297,7 @@ every open plan of the org plans repo and takes no ref.
 | `manual` | ✋ | the `manual` label (set by `split --apply` on a `manual` entry of the plan's `## Subtasks`, or by hand), nothing left to wait for |
 | `placeholder` | ⚠️ | open and unblocked, in a repo this machine has no checkout of — the executor's fact; `dev plan build` alone derives it |
 | `rework` | 🔁 | built, its PR 💥 `conflicting` or ❌ `red`, the last commit on its branch a pass of this driver's, and the passes spent on the PR under the checkout's `plan: rework:` cap (three unsaid) — a local `dev plan build` derives it and dispatches it as it does a `ready` node; a sub-plan with a `rework` node reads `rework` |
-| `driven-by` | 🪪 | a leaf that would be ready, under a driver whose identity is not the leaf's driver — another login's (``driven by `alice` ``) or nobody's (*no driver — not driven until one is assigned*): the driver's refusal to start what it does not drive. The relay's fact, for a leaf alone: `graph` and a pass's preflight derive under no identity and never show it, while the board derives under its driver's record identity and shows it as the pass would; a sub-plan is `ready` while any leaf under it is this driver's, `driven-by` when every startable leaf is another's. Every other state outranks it — a held, blocked, manual, built or running leaf reads the same whoever drives it |
-| `ready` | 🟢 | open, unblocked, nothing dispatched — and, under a driver, driven by it |
+| `ready` | 🟢 | open, unblocked, nothing dispatched: ready for its driver, whoever that is — the same on `graph`, the board and the stream, the driver column beside it saying who. A sub-plan is `ready` while any leaf under it is. A `build` driver starts the ready leaves whose driver is its identity; one another identity drives — or nobody does — is reported and never started here |
 
 A blocker that is `built` is a base, not a wait, when its PR can merge:
 its dependent stacks on the open PR. The PR's standing is read with the
@@ -977,18 +982,23 @@ and its three layers (`DriverIdentity::NotAssignableError`). The
 deployment's system file sets `d3mlabs-buildhost` on every host that
 runs ticks; no host stores a login for it, and no new credential exists.
 The identity is the machine's declaration and the assignee is what it
-is compared against: a pass derives every node under the identity
-(`Derivation` with `identity:`), a ready leaf whose driver is another
-login's — or nobody's — derives 🪪 `driven-by` (*The graph*'s table)
-and is reported, never started, so two relays reading one plan agree on
-every node's driver without asking each other and a driver starts
-nothing it does not drive. **Driving is claiming** (dev#1296): a relay
+is compared against: a pass derives every node's state without it — a
+ready leaf is `ready` whoever drives it — and starts only the ready
+leaves whose driver is the identity (`Orchestrator#scheduled`, a filter
+over the ready rows); a ready leaf whose driver is another login's — or
+nobody's — is reported with its driver, never started. Every surface
+shows the driver in the column beside the state (`<login>`, or `—` for
+none); the board dims a row whose driver is not its record's identity.
+So two relays reading one plan agree on every node's state and driver
+without asking each other, and a driver starts nothing it does not
+drive. **Driving is claiming** (dev#1296): a relay
 that drives a tree it was not handed takes it. `build <ref>` and the
 board's `b` read the ref's driver off the reach — `BoardActs#drive`,
 the one act behind both — and, in order: another identity's is refused
 naming them, nothing written (`Accessor::DrivenByAnotherError`, the
-ref's `driven-by` state event on the stream first, so a `--json` reader
-sees whose the plan is before the exit); nobody's is claimed —
+ref's state event — its derived state, its `driver` the other login —
+on the stream first, so a `--json` reader sees whose the plan is before
+the exit); nobody's is claimed —
 `Plan::Issues#assign(ref, login)`, one login added beside the issue's
 assignees, and `DriverIdentity.among` over the assignees GitHub answers
 decides whose it is now, another relay's claim that landed first reading
@@ -1002,12 +1012,12 @@ assign, so the readback is the verdict: a login absent after an
 what it would (``would claim plans#1 for `jp` ``; ``plans#1 is driven by
 `alice` — a build would refuse``) and writes nothing; `open` claims
 nothing (*Opening a plan*, below). A `--reach` driver claims as it
-starts: in each pass, under `--reach` alone, every upstream leaf derived
-`driven-by` nobody is claimed — the leaf, the blocker it would start,
+starts: in each pass, under `--reach` alone, every upstream leaf that is
+ready and nobody's is claimed — the leaf, the blocker it would start,
 never its plan, which a hand hands whole — the readback put onto the
 reach and the pass derived again, so the states said and the starts
 made carry the claim; a readback naming another relay leaves the leaf
-theirs, `driven-by` them, waited on as an external blocker, never
+theirs, ready for them, waited on as an external blocker, never
 started here. `u` on the board releases the driving identity among an
 issue's own assignees (`Issues#unassign`), so a node inherits its
 parent's driver again and a root becomes nobody's.
@@ -1035,7 +1045,7 @@ separated; the PR's body ends `Requested by @a, @b.`, the commit the
 
 **Sub-plans and holds.** A sub-plan the selection covers is one node of
 its parent whose state is derived from its own nodes — `ready` while a
-leaf under it is this driver's to start, `done` when every node is —
+leaf under it is, whoever drives it, `done` when every node is —
 and it is never started: the driver of the root starts every leaf of
 its reach at any depth, each reported with its plan on every pass, a
 grandchild leaf starting the pass its blockers are built. There is no
@@ -1462,9 +1472,9 @@ below) — the identity assigned to the ref and read back, the marks
 lifted, the pause lifted, the first pass dispatching. **A plan another
 identity drives** opens in **observe mode**: `observing — driver alice,
 nothing dispatched here`; every pass derives and draws the plan under
-that plan's facts — the nodes `driven-by` the owner, the runs the
-owner's relay dispatched listed by name and drawn as they move — and
-starts nothing; `b` is refused naming the owner (``plans#1 is driven by
+that plan's facts — every row dimmed, the owner's login in its driver
+column, the runs the owner's relay dispatched listed by name and drawn
+as they move — and starts nothing; `b` is refused naming the owner (``plans#1 is driven by
 `alice` ``), while `h`, `r`, `a` and `u` still write to the issues, as
 they are issue writes, not the driver's. **A plan this identity drives**
 opens `paused — nothing dispatched until b`, and `b` lifts the pause
@@ -1510,12 +1520,16 @@ unknown to it.
 `watch <ref>` take the alternate screen once the driver's first
 derivation is on the record and draw the reach in place — one row per node in
 [the graph](#the-graph)'s columns under the row of the plan it belongs
-to, the footer the driver's execution state (`driving` while a pass is
+to, the node's driver in the column beside its state (`<login>`, or
+`—` for a node nobody drives), a row whose driver is not the record's
+identity dimmed — the work another identity does, or nobody's, that
+this driver reports and never starts — the footer the driver's execution state (`driving` while a pass is
 in flight; `driving — nothing ready: 2 PRs to merge, 1 failed` at a
 lull, the counts read from the rows — the `built` nodes awaiting merge,
 then the `failed`, the `held`, the `manual`, the `placeholder`, the
 `blocked`, in that order, the zero counts left out, a plan counted
-through its nodes, never beside them; or `paused — nothing dispatched
+through its nodes, never beside them; a `ready` row another identity
+drives holds no lull off, since this driver will not start it; or `paused — nothing dispatched
 until b` while its flag is set), the tally as the footer once it lands
 — and give the screen back when the driver ends, the tally then
 printed on the terminal. The lull is where an attended driver waits
@@ -1935,7 +1949,7 @@ frame, spins and notes go to stderr). Every line carries `schema`
 ```json
 {"schema":"dev-plan-build/1","event":"check","plan":"d3mlabs/plans#95","level":"notice","ref":"d3mlabs/ai-flow#253","message":"…"}
 {"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"ready","glyph":"🟢","reason":null,"pr":null,"pull_request":null,"run":null,"external":true,"sub_plan":false,"nodes":0,"marks":[],"rework_requested":false,"rework":null,"driver":"jp"}
-{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#254","plan":"d3mlabs/plans#105","title":"Tally","state":"driven-by","glyph":"🪪","reason":"driven by `alice`","pr":null,"pull_request":null,"run":null,"external":true,"sub_plan":false,"nodes":0,"marks":[],"rework_requested":false,"rework":null,"driver":"alice"}
+{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#254","plan":"d3mlabs/plans#105","title":"Tally","state":"ready","glyph":"🟢","reason":null,"pr":null,"pull_request":null,"run":null,"external":true,"sub_plan":false,"nodes":0,"marks":[],"rework_requested":false,"rework":null,"driver":"alice"}
 {"schema":"dev-plan-build/1","event":"dispatch","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","id":"20261221T134737Z-aa49","driver_run":null,"run":"https://github.com/d3mlabs/ai-flow/actions/runs/1234","bases":[],"dry":false}
 {"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"queued","glyph":"🕒","reason":null,"pr":null,"pull_request":null,"run":"https://github.com/d3mlabs/ai-flow/actions/runs/1234","external":true,"sub_plan":false,"nodes":0,"marks":[],"rework_requested":false,"rework":null,"driver":"jp"}
 {"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"built","glyph":"🛠️","reason":null,"pr":"https://github.com/d3mlabs/ai-flow/pull/260","pull_request":{"ref":"d3mlabs/ai-flow#260","url":"https://github.com/d3mlabs/ai-flow/pull/260","head":"ai/252-executor-port","title":"Executor port: the Plan::Executor port","mergeable":"mergeable","checks":"pending","workflows_patch":false,"patch_comment":null,"standing":"pending","glyph":"⏳"},"run":null,"external":true,"sub_plan":false,"nodes":0,"marks":[],"rework_requested":false,"rework":null,"driver":"jp"}
@@ -1955,9 +1969,10 @@ sub-plan's descendants, each with its `plan`, the state's `glyph`
 translates the word), `nodes`, a sub-plan's node count (0 on a leaf),
 `driver`, the login of the identity that drives the node — read from
 its assignees and its ancestors', null when nobody does — so the
-stream says whose each node is and a `driven-by` state (its `reason`
-``driven by `alice` `` or `no driver — not driven until one is
-assigned`) is the driver's refusal to start another's, and — on a
+stream says whose each node is: a ready leaf reads `ready` whoever
+drives it, and a reader tells the driver's own from another's by
+`driver` alone (the `ai-flow#254` line above is alice's, reported and
+never started by this driver), and — on a
 `built` node — its open PR as `pull_request`: the
 PR's `ref` (`owner/repo#n`), `url`, `head`, `title`, the `mergeable`
 (`mergeable` / `conflicting` / `unknown`) and `checks` (`pending` /
@@ -2007,8 +2022,9 @@ of ai-flow#252 dropped — its PR is mergeable — <pr url>`); an ask
 the pass dispatches is said as its `dispatch`, the pass being `dev plan
 build-node … --rework`, the label lifted before it; `tally` closes the stream
 with the refs that ended built, failed, busy,
-held, driven by another identity or nobody (`driven_by`, the work under
-this driver's scope it left to them; the empty row reads *nothing
+held, driven by another identity or nobody (`driven_by`: the ready
+leaves under this driver's scope whose driver is not its identity —
+the work it left to them; the empty row reads *nothing
 built, failed, busy, held, driven by, not planned or manual*), not
 planned or manual, under `stopped` the refs whose pass a stop
 ended (empty on a build that ran to its end; a reader of an older

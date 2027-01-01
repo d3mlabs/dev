@@ -2225,15 +2225,15 @@ class Dev::Plan::AccessorTest < Minitest::Test
     build_graph_env(dir, ui: ui).graph("plans#106", deep: true)
     build_graph_env(dir).graph("plans#106", deep: true, json: true, out: out)
 
-    Then "the sub-plans read what their nodes do — failed, running — and the leaf rows carry the run each record names, the inherited driver before it"
+    Then "the sub-plans read what their nodes do — failed, running — and the leaf rows carry the run each record names, the inherited driver in the column"
     ui.rows.select { |(kind, _, _)| kind == :note } == [
-      [:note, "🟢 ready       ai-flow#231  Build node — driver #{BUILD_USER}", 1],
-      [:note, "❌ failed      plans#95     Carve ai-flow — sub-plan of 2 — driver #{BUILD_USER}", 1],
-      [:note, "⏳ running     ai-flow#252  Executor port — driver #{BUILD_USER} — local:20261223T090100Z-ab00", 1],
-      [:note, "🟢 ready       plans#104    The model — driver #{BUILD_USER}", 1],
-      [:note, "❌ failed      ai-flow#253  Drive — driver #{BUILD_USER} — local:20261223T090100Z-ab00", 1],
-      [:note, "⛔ blocked     plans#105    The executor — sub-plan of 1 — driver #{BUILD_USER}", 1],
-      [:note, "                            ↳ blocked by plans#104 (ready)", 1],
+      [:note, "🟢 ready       #{BUILD_USER}  ai-flow#231  Build node", 1],
+      [:note, "❌ failed      #{BUILD_USER}  plans#95     Carve ai-flow — sub-plan of 2", 1],
+      [:note, "⏳ running     #{BUILD_USER}  ai-flow#252  Executor port — local:20261223T090100Z-ab00", 1],
+      [:note, "🟢 ready       #{BUILD_USER}  plans#104    The model", 1],
+      [:note, "❌ failed      #{BUILD_USER}  ai-flow#253  Drive — local:20261223T090100Z-ab00", 1],
+      [:note, "⛔ blocked     #{BUILD_USER}  plans#105    The executor — sub-plan of 1", 1],
+      [:note, "                                               ↳ blocked by plans#104 (ready)", 1],
       [:note, "ready: ai-flow#231, plans#104", 1],
     ]
     JSON.parse(out.string)["nodes"].to_h { |node| [node["ref"], [node["state"], node["run"]]] }.slice("d3mlabs/ai-flow#253", "d3mlabs/ai-flow#252") == {
@@ -2261,8 +2261,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Then
     ui.rows.select { |(kind, _, _)| kind == :note }.first(2) == [
-      [:note, "⌛ unmarked    ai-flow#231  Build node — driver #{BUILD_USER} — local:20261223T090100Z-ab00", 1],
-      [:note, "                            ↳ its pass succeeded — the PR or completed closure it left is not yet read", 1],
+      [:note, "⌛ unmarked    #{BUILD_USER}  ai-flow#231  Build node — local:20261223T090100Z-ab00", 1],
+      [:note, "                                               ↳ its pass succeeded — the PR or completed closure it left is not yet read", 1],
     ]
     JSON.parse(out.string)["nodes"].find { |node| node["ref"] == "d3mlabs/ai-flow#231" }.slice("state", "glyph", "reason") == {
       "state" => "unmarked", "glyph" => "⌛", "reason" => "its pass succeeded — the PR or completed closure it left is not yet read"
@@ -2297,9 +2297,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
           "is gone before it ended; no run read from it",
         1,
       ],
-      [:note, "🟢 ready       ai-flow#231  Build node — driver #{BUILD_USER}", 1],
-      [:note, "⛔ blocked     ai-flow#253  Drive — driver #{BUILD_USER}", 1],
-      [:note, "                            ↳ blocked by ai-flow#231 (ready), ai-flow#252 (ready)", 1],
+      [:note, "🟢 ready       #{BUILD_USER}  ai-flow#231  Build node", 1],
+      [:note, "⛔ blocked     #{BUILD_USER}  ai-flow#253  Drive", 1],
+      [:note, "                                               ↳ blocked by ai-flow#231 (ready), ai-flow#252 (ready)", 1],
       [:note, "ready: ai-flow#231", 1],
     ]
     JSON.parse(out.string)["nodes"].find { |node| node["ref"] == "d3mlabs/ai-flow#231" }.values_at("state", "run") == ["ready", nil]
@@ -2321,10 +2321,10 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui.rows == [
       [:frame, "Graph of d3mlabs/plans#106 (the subtree)", 0],
       [:spin, "Reading d3mlabs/plans#106's reach off GitHub", 1],
-      [:note, "🟢 ready       plans#95   Carve ai-flow — sub-plan of 2 — driver #{BUILD_USER}", 1],
-      [:note, "🟢 ready       plans#104  The model — driver #{BUILD_USER}", 1],
-      [:note, "⛔ blocked     plans#105  The executor — sub-plan of 1 — driver #{BUILD_USER}", 1],
-      [:note, "                          ↳ blocked by plans#104 (ready)", 1],
+      [:note, "🟢 ready       #{BUILD_USER}  plans#95   Carve ai-flow — sub-plan of 2", 1],
+      [:note, "🟢 ready       #{BUILD_USER}  plans#104  The model", 1],
+      [:note, "⛔ blocked     #{BUILD_USER}  plans#105  The executor — sub-plan of 1", 1],
+      [:note, "                                             ↳ blocked by plans#104 (ready)", 1],
       [:note, "ready: plans#95, plans#104", 1],
     ]
 
@@ -2342,20 +2342,20 @@ class Dev::Plan::AccessorTest < Minitest::Test
     build_graph_env(dir, ui: reach_ui).graph("ai-flow#253", reach: true)
     build_graph_env(dir, ui: subtree_ui).graph("ai-flow#253")
 
-    Then "the driver is read as far as the reach loaded — a leaf's reach loads its plan, not the plan above it where the assignee is, as the hold is read (dev#1295)"
+    Then "the driver is read as far as the reach loaded — a leaf's reach loads its plan, not the plan above it where the assignee is, as the hold is read (dev#1295): the column reads — for each"
     reach_ui.rows.fetch(0) == [:frame, "Graph of d3mlabs/ai-flow#253 (the reach)", 0]
     reach_ui.rows.select { |(kind, _, _)| kind == :note } == [
-      [:note, "🟢 ready       ai-flow#231  Build node (plans#95) — no driver", 1],
-      [:note, "🟢 ready       ai-flow#252  Executor port (plans#105) — no driver", 1],
-      [:note, "⛔ blocked     ai-flow#253  Drive — no driver", 1],
-      [:note, "                            ↳ blocked by ai-flow#231 (ready), ai-flow#252 (ready)", 1],
+      [:note, "🟢 ready       —  ai-flow#231  Build node (plans#95)", 1],
+      [:note, "🟢 ready       —  ai-flow#252  Executor port (plans#105)", 1],
+      [:note, "⛔ blocked     —  ai-flow#253  Drive", 1],
+      [:note, "                               ↳ blocked by ai-flow#231 (ready), ai-flow#252 (ready)", 1],
       [:note, "ready: ai-flow#231, ai-flow#252", 1],
     ]
     subtree_ui.rows == [
       [:frame, "Graph of d3mlabs/ai-flow#253 (the subtree)", 0],
       [:spin, "Reading d3mlabs/ai-flow#253's reach off GitHub", 1],
-      [:note, "⛔ blocked     ai-flow#253  Drive — no driver", 1],
-      [:note, "                            ↳ blocked by ai-flow#231 (ready), ai-flow#252 (ready)", 1],
+      [:note, "⛔ blocked     —  ai-flow#253  Drive", 1],
+      [:note, "                               ↳ blocked by ai-flow#231 (ready), ai-flow#252 (ready)", 1],
       [:note, "ready: nothing", 1],
     ]
 
@@ -2433,7 +2433,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     true  | nil
   end
 
-  test "graph names each node's driver: the row reads the inherited assignee or `no driver`, --json carries it as `driver` (dev#1295) beside `requester` (dev#1298)" do
+  test "graph names each node's driver: the column reads the inherited assignee or `—`, --json carries it as `driver` (dev#1295) beside `requester` (dev#1298)" do
     Given "plans#106's subtree under the build user beside its owner, one leaf handed to another human, and this repo's leaf nobody is assigned to"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
@@ -2449,9 +2449,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
     build_graph_env(dir, store: store).graph("plans#106", deep: true, json: true, out: plan_out)
     build_graph_env(dir, store: store).graph("1", json: true, out: leaf_out)
 
-    Then "the leaf's row says nobody drives it; the JSON names the root's driver on every node under it, and none on the leaf; " \
+    Then "the leaf's row reads — in the driver column; the JSON names the root's driver on every node under it, and none on the leaf; " \
       "the requester rides beside the driver: the leaf's own human, else the plan's, and nobody on a leaf with neither"
-    ui.rows.include?([:note, "🟢 ready       demo#1  This repo's leaf — no driver", 1])
+    ui.rows.include?([:note, "🟢 ready       #{Dev::Plan::DriverIdentity::NONE_CELL}  demo#1  This repo's leaf", 1])
     JSON.parse(plan_out.string)["nodes"].to_h { |node| [node["ref"], node["driver"]] } == {
       "d3mlabs/ai-flow#231" => BUILD_USER, "d3mlabs/plans#95" => BUILD_USER, "d3mlabs/ai-flow#252" => BUILD_USER,
       "d3mlabs/plans#104" => BUILD_USER, "d3mlabs/ai-flow#253" => BUILD_USER, "d3mlabs/plans#105" => BUILD_USER,
@@ -2467,9 +2467,10 @@ class Dev::Plan::AccessorTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  # dev#1300: the board's footer and `graph`'s rows name a plan's driver
-  # in one spelling, `DriverIdentity#caption`.
-  test "graph over a plan another identity drives names the owner on every row in the words the board's footer names them by" do
+  # dev#1300 named the driver on each row in the footer's words; dev#1383
+  # (plans#139, *the driver is a column, not a state*) moves it into a
+  # column — the login alone — while the board's footer keeps its caption.
+  test "graph over a plan another identity drives shows the owner's login in the driver column of every row; the board's footer keeps the caption" do
     Given
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
@@ -2479,9 +2480,10 @@ class Dev::Plan::AccessorTest < Minitest::Test
     build_graph_env(dir, ui: ui, store: linear_plan_store(driver: "alice")).graph("1")
 
     Then
+    Dev::Plan::DriverIdentity.cell(alice) == "alice"
+    ui.rows.include?([:note, "🟢 ready       alice  demo#10  Base", 1])
+    ui.rows.include?([:note, "⛔ blocked     alice  demo#11  Dependent", 1])
     alice.caption == "driver alice"
-    ui.rows.include?([:note, "🟢 ready       demo#10  Base — #{alice.caption}", 1])
-    ui.rows.include?([:note, "⛔ blocked     demo#11  Dependent — #{alice.caption}", 1])
     Dev::Plan::FrameComposer::UNOWNED == "#{Dev::Plan::DriverIdentity::NO_DRIVER} — b claims and drives"
 
     Cleanup
@@ -2552,7 +2554,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ui.rows == [
       [:frame, "Graph of d3mlabs/plans's open plans", 0],
       [:spin, "Reading d3mlabs/plans's open plans off GitHub", 1],
-      [:note, "🟢 ready       plans#106  Plan the driver — sub-plan of 3 — driver #{BUILD_USER}", 1],
+      [:note, "🟢 ready       #{BUILD_USER}  plans#106  Plan the driver — sub-plan of 3", 1],
       [:note, "ready: plans#106", 1],
     ]
     JSON.parse(out.string)["nodes"].map { |node| node["ref"] }.sort ==
@@ -3136,16 +3138,17 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor.drive("1", record: "20261223T100000Z-ab12", environment: {}, paused: true)
     record = records.record("20261223T100000Z-ab12")
 
-    Then "the first pass lists alice's run; the pass after the lift reads the base built and the dependent driven by alice — never dispatched, nothing claimed"
+    Then "the first pass lists alice's run; the pass after the lift reads the base built and the dependent ready — for alice, its driver on the event — never dispatched, nothing claimed"
     executor.dispatches.empty?
     issues.writes == []
     states = record.events.select { |event| event.fetch("event") == "state" }.map { |event| event.values_at("ref", "state", "driver", "run") }
     states == [
       ["#{REPO}#10", "running", "alice", "https://github.com/#{REPO}/actions/runs/7"], ["#{REPO}#11", "blocked", "alice", nil],
-      ["#{REPO}#10", "built", "alice", "https://github.com/#{REPO}/actions/runs/7"], ["#{REPO}#11", "driven-by", "alice", nil],
+      ["#{REPO}#10", "built", "alice", "https://github.com/#{REPO}/actions/runs/7"], ["#{REPO}#11", "ready", "alice", nil],
     ]
-    notes(ui).include?("🪪 driven-by   demo#11  Dependent")
-    notes(ui).include?("                        ↳ driven by `alice`")
+    record.events.none? { |event| event["state"] == "driven-by" }
+    notes(ui).include?("🟢 ready       demo#11  Dependent")
+    notes(ui).none? { |note| note.include?("driven by `alice`") }
     notes(ui).last == "tally — built: demo#10 · driven by: demo#11"
     record.driver.identity == Dev::Plan::DriverIdentity.new(login: OPERATOR)
     !record.paused?
@@ -3751,14 +3754,14 @@ class Dev::Plan::AccessorTest < Minitest::Test
     issues.writes == []
     issues.labels(demo_ref(1)) == ["held"]
     executor.dispatches.empty?
-    notes(ui).include?("🪪 driven-by   demo#1  Plan")
-    notes(ui).include?("                       ↳ driven by `alice`")
+    notes(ui).include?("⏸️ held        demo#1  Plan")
+    notes(ui).none? { |note| note.include?("driven-by") }
 
     Cleanup
     FileUtils.rm_rf(dir)
   end
 
-  test "build --json of a plan another identity drives writes the plan's `driven-by` state with the login before refusing" do
+  test "build --json of a plan another identity drives writes the plan's derived state with the login as `driver` before refusing — never a `driven-by` state" do
     Given
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     out = StringIO.new
@@ -3769,7 +3772,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
 
     Then
     events = out.string.lines.map { |line| JSON.parse(line) }.reject { |event| event.fetch("event") == "check" }
-    events.map { |event| event.values_at("event", "ref", "state", "driver") } == [["state", "#{REPO}#1", "driven-by", "alice"]]
+    events.map { |event| event.values_at("event", "ref", "state", "driver") } == [["state", "#{REPO}#1", "ready", "alice"]]
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -3851,9 +3854,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
     executor.dispatches.map(&:node) == [demo_ref(20)]
     notes(ui).include?("{{i}} enters demo#2 — runs demo#20")
     notes(ui).include?("{{i}} waits on demo#3 — demo#30 (driven by `alice`)")
-    notes(ui).include?("🪪 driven-by   demo#30  Her prereq (demo#3)")
-    notes(ui).include?("                        ↳ driven by `alice`")
-    notes(ui).include?("                        ↳ blocked by demo#20 (ready), demo#30 (driven-by)")
+    notes(ui).include?("🟢 ready       demo#30  Her prereq (demo#3)")
+    notes(ui).include?("                        ↳ blocked by demo#20 (ready), demo#30 (ready)")
+    notes(ui).none? { |note| note.include?("driven-by") }
 
     Cleanup
     FileUtils.rm_rf(dir)

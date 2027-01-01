@@ -52,28 +52,55 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
 
   test "the renderer lays a Frame out as lines: the title, the body padded to the height, the footer, the keys — the page cut from the rows by the scroll, each line cut to the width" do
     Given "a frame of four rows scrolled by one, on a screen with two lines for them"
-    row = lambda do |ref, depth: 0, focused: false, fold: Frame::Fold::Leaf, sublines: []|
-      Frame::Row.new(mark: Dev::Plan::State::Ready, ref: ref, caption: "A title that runs on", depth: depth, focused: focused, fold: fold, sublines: sublines)
+    row = lambda do |ref, driver: "bob", depth: 0, focused: false, fold: Frame::Fold::Leaf, sublines: []|
+      Frame::Row.new(mark: Dev::Plan::State::Ready, driver: driver, ref: ref, caption: "A title that runs on", depth: depth, focused: focused, fold: fold, sublines: sublines)
     end
     frame = Frame.new(
-      screen: Frame::Screen::Board, title: "the title", footer: "the footer", keys: "the keys", width: 40, height: 5,
-      rows: [row.call("demo#1"), row.call("plans#2", fold: Frame::Fold::Expanded), row.call("demo#21", depth: 1, focused: true, sublines: ["↳ a reason"]), row.call("demo#3")],
+      screen: Frame::Screen::Board, title: "the title", footer: "the footer", keys: "the keys", width: 46, height: 5,
+      rows: [
+        row.call("demo#1", driver: "operator"), row.call("plans#2", fold: Frame::Fold::Expanded),
+        row.call("demo#21", depth: 1, focused: true, sublines: ["↳ a reason"]), row.call("demo#3"),
+      ],
       scroll: 1,
     )
 
-    Expect "the ref column as wide as the widest ref of every row, on the page or off it; the focused row's subline is cut by the body's height"
+    Expect "the driver and ref columns as wide as the widest of every row, on the page or off it; the focused row's subline is cut by the body's height"
     renderer.lines(frame) == [
       "the title",
-      "  ▾ 🟢 ready       plans#2  A title tha…",
-      "❯     🟢 ready       demo#21  A title t…",
+      "  ▾ 🟢 ready       bob       plans#2  A title…",
+      "❯     🟢 ready       bob       demo#21  A tit…",
       "the footer",
       "the keys",
     ]
-    renderer.lines(frame).all? { |line| Dev::Plan::DisplayWidth.cells(line) <= 40 }
+    renderer.lines(frame).all? { |line| Dev::Plan::DisplayWidth.cells(line) <= 46 }
     frame.page.map(&:ref) == ["plans#2", "demo#21"]
     frame.body_height == 2
     Frame.page_height(5, notes: 1) == 1
     Frame.page_height(2, notes: 0) == 1
+  end
+
+  # plans#139, *the driver is a column, not a state* (dev#1383): a row
+  # the board's driver does not drive is drawn dim — every line of it,
+  # the dim put on after the cut so the codes never count as cells.
+  test "a dimmed row is drawn between the dim codes, its sublines with it, after the line is cut to the width" do
+    Given
+    theirs = Frame::Row.new(
+      mark: Dev::Plan::State::Ready, driver: "alice", ref: "demo#1", caption: "A title that runs on and on", depth: 0, focused: true, dimmed: true,
+      sublines: ["↳ a reason"],
+    )
+    mine = Frame::Row.new(mark: Dev::Plan::State::Ready, driver: "bob", ref: "demo#2", caption: "Mine", depth: 0, focused: false)
+    frame = Frame.new(screen: Frame::Screen::Board, title: "t", footer: "f", keys: "k", width: 50, height: 6, rows: [theirs, mine])
+
+    Expect
+    renderer.lines(frame) == [
+      "t",
+      "\e[2m❯   🟢 ready       alice  demo#1  A title that ru…\e[22m",
+      "\e[2m                                  ↳ a reason\e[22m",
+      "    🟢 ready       bob    demo#2  Mine",
+      "f",
+      "k",
+    ]
+    renderer.lines(frame).all? { |line| Dev::Plan::DisplayWidth.cells(line.delete_prefix("\e[2m").delete_suffix("\e[22m")) <= 50 }
   end
 
   test "a details frame wraps each fact under its label and each finding under its message; a log frame shows the text's last lines that fit, a line rewritten with carriage returns as it last stood" do
@@ -115,12 +142,12 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     When
     events.each { |event| tree.apply(JSON.parse(event.json)) }
 
-    Then "the row is the node's last state, running with its run; nothing the board inferred from the dispatch"
+    Then "the row is the node's last state, running with its run, the driver's login in the column; nothing the board inferred from the dispatch"
     model_of(tree).row(ref("demo#10")).state == Dev::Plan::State::Running
-    lines(tree, Dev::Plan::Board.new).fetch(1) == "❯   ⏳ running     demo#10  Base — fake:#{executor.dispatches.fetch(0).id}"
+    lines(tree, Dev::Plan::Board.new).fetch(1) == "❯   ⏳ running     operator  demo#10  Base — fake:#{executor.dispatches.fetch(0).id}"
   end
 
-  test "the board renders the rows in graph's columns, a sub-plan collapsed with `N of M`, the footer where the build is, every line within the width" do
+  test "the board renders the rows in graph's columns — the driver beside the state, `—` for a node nobody drives, blank on a PR row — a sub-plan collapsed with `N of M`, the footer where the build is, every line within the width" do
     Given
     tree = stream_facts
 
@@ -130,11 +157,11 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     Then "a built node's PR is a row of its own under it, one level in, the PR's page on that row (dev#1180)"
     drawn == [
       "running · 20261223T100000Z-0001",
-      "❯   🛠️ built       demo#10   Base",
-      "      ✋ mergeable   demo#110  Base: the PR — https://github.com/d3mlabs/demo/pull/110",
-      "  ▸ ⏳ running     plans#2   Sub-plan — 1 of 2",
-      "    🛠️ built       demo#30   Prereq elsewhere (plans#3)",
-      "      ✋ mergeable   demo#130  Prereq: the PR — https://github.com/d3mlabs/demo/pull/130",
+      "❯   🛠️ built       —  demo#10   Base",
+      "      ✋ mergeable      demo#110  Base: the PR — https://github.com/d3mlabs/demo/pull/110",
+      "  ▸ ⏳ running     —  plans#2   Sub-plan — 1 of 2",
+      "    🛠️ built       —  demo#30   Prereq elsewhere (plans#3)",
+      "      ✋ mergeable      demo#130  Prereq: the PR — https://github.com/d3mlabs/demo/pull/130",
       "",
       "",
       "driving",
@@ -142,7 +169,36 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     ]
     drawn.size == 10
     lines(tree, Dev::Plan::Board.new, width: 30).all? { |line| Dev::Plan::DisplayWidth.cells(line) <= 30 }
-    lines(tree, Dev::Plan::Board.new, width: 30).fetch(1) == "❯   🛠️ built       demo#10   …"
+    lines(tree, Dev::Plan::Board.new, width: 30).fetch(1) == "❯   🛠️ built       —  demo#10…"
+  end
+
+  # plans#139, *the driver is a column, not a state* (dev#1383): the
+  # stream's `driver` is the column, and a row whose driver is not the
+  # record's identity is dimmed — the PR row under it with it; a model
+  # without an identity dims nothing.
+  test "the driver column reads each row's login off the stream, and a row another identity drives is dimmed under the record's identity" do
+    Given
+    stream = [
+      state("demo#10", "built", plan: "plans#1", title: "Base", driver: "alice", pull_request: pull_request(110, title: "Base: the PR")),
+      state("demo#11", "ready", plan: "plans#1", title: "Next", driver: "operator"),
+      state("demo#12", "ready", plan: "plans#1", title: "Nobody's"),
+    ]
+    tree = stream_facts(parent: stream)
+    identified = Dev::Plan::BoardModel.new(rows: tree.rows, identity: Dev::Plan::DriverIdentity.new(login: "operator"))
+
+    When
+    drawn = renderer.lines(composer.board(identified, tree, Dev::Plan::Board.new, status: Status::Running, paused: false, notice: nil, width: 120, height: 10))
+    unidentified = lines(tree, Dev::Plan::Board.new)
+
+    Then
+    drawn[1..4] == [
+      "\e[2m❯   🛠️ built       alice     demo#10   Base\e[22m",
+      "\e[2m      ✋ mergeable             demo#110  Base: the PR — https://github.com/d3mlabs/demo/pull/110\e[22m",
+      "    🟢 ready       operator  demo#11   Next",
+      "\e[2m    🟢 ready       —         demo#12   Nobody's\e[22m",
+    ]
+    unidentified[1..4].none? { |line| line.include?("\e[") }
+    unidentified[1..4].map { |line| line.delete_prefix("\e[2m").delete_suffix("\e[22m") } == drawn[1..4].map { |line| line.delete_prefix("\e[2m").delete_suffix("\e[22m") }
   end
 
   # dev#1180's table: ⏳ while checks run or GitHub has yet to compute
@@ -160,9 +216,9 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
 
     Expect
     lines(tree, Dev::Plan::Board.new)[1..3] == [
-      "❯   🛠️ built       demo#10   Base",
-      "      #{glyph} #{standing.ljust(11)} demo#110  Base: the PR — https://github.com/d3mlabs/demo/pull/110",
-      "    🟢 ready       demo#11   Next",
+      "❯   🛠️ built       —  demo#10   Base",
+      "      #{glyph} #{standing.ljust(11)}    demo#110  Base: the PR — https://github.com/d3mlabs/demo/pull/110",
+      "    🟢 ready       —  demo#11   Next",
     ]
 
     Where
@@ -185,9 +241,9 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
 
     Expect
     lines(tree, Dev::Plan::Board.new, width: 130)[1..3] == [
-      "❯   🛠️ built       demo#10   Base",
-      "      🧩 patch       demo#110  Base: the PR — workflow patch awaits an operator push — https://github.com/d3mlabs/demo/pull/110",
-      "    🟢 ready       demo#11   Next",
+      "❯   🛠️ built       —  demo#10   Base",
+      "      🧩 patch          demo#110  Base: the PR — workflow patch awaits an operator push — https://github.com/d3mlabs/demo/pull/110",
+      "    🟢 ready       —  demo#11   Next",
     ]
   end
 
@@ -201,8 +257,8 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
 
     Expect
     lines(tree, Dev::Plan::Board.new)[1..2] == [
-      "❯   ✅ done        demo#10  Base — https://github.com/d3mlabs/demo/pull/110",
-      "                            ↳ merged with its workflow patch unapplied",
+      "❯   ✅ done        —  demo#10  Base — https://github.com/d3mlabs/demo/pull/110",
+      "                               ↳ merged with its workflow patch unapplied",
     ]
   end
 
@@ -221,14 +277,14 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     Expect
     lines(tree, Dev::Plan::Board.new)[1..3] == [
       "❯   #{node_line}",
-      "      #{glyph} #{standing.ljust(11)} demo#110  Base: the PR — https://github.com/d3mlabs/demo/pull/110",
-      "    🟢 ready       demo#11   Next",
+      "      #{glyph} #{standing.ljust(11)}    demo#110  Base: the PR — https://github.com/d3mlabs/demo/pull/110",
+      "    🟢 ready       —  demo#11   Next",
     ]
 
     Where
     node_state | run                           | mergeable     | checks    | standing      | glyph | node_line
-    "running"  | "local:20261223T100000Z-0010" | "conflicting" | "success" | "conflicting" | "💥"   | "⏳ running     demo#10   Base — local:20261223T100000Z-0010"
-    "failed"   | nil                           | "mergeable"   | "failure" | "red"         | "❌"   | "❌ failed      demo#10   Base"
+    "running"  | "local:20261223T100000Z-0010" | "conflicting" | "success" | "conflicting" | "💥"   | "⏳ running     —  demo#10   Base — local:20261223T100000Z-0010"
+    "failed"   | nil                           | "mergeable"   | "failure" | "red"         | "❌"   | "❌ failed      —  demo#10   Base"
   end
 
   test "a done node has no PR row: its merged PR is the node's line's link, as a stream without the object draws it" do
@@ -241,8 +297,8 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
 
     Expect
     lines(tree, Dev::Plan::Board.new)[1..3] == [
-      "❯   ✅ done        demo#10  Base — https://github.com/d3mlabs/demo/pull/110",
-      "    🟢 ready       demo#11  Next",
+      "❯   ✅ done        —  demo#10  Base — https://github.com/d3mlabs/demo/pull/110",
+      "    🟢 ready       —  demo#11  Next",
       "",
     ]
   end
@@ -254,12 +310,12 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
 
     Expect
     lines(tree, board)[1..6] == [
-      "    🛠️ built       demo#10   Base",
-      "      ✋ mergeable   demo#110  Base: the PR — https://github.com/d3mlabs/demo/pull/110",
-      "❯ ▾ ⏳ running     plans#2   Sub-plan — 1 of 2",
-      "      🛠️ built       demo#21   First of sub",
-      "        ✋ mergeable   demo#121  First: the PR — https://github.com/d3mlabs/demo/pull/121",
-      "      ⏳ running     demo#22   Second of sub — local:20261223T100100Z-0022",
+      "    🛠️ built       —  demo#10   Base",
+      "      ✋ mergeable      demo#110  Base: the PR — https://github.com/d3mlabs/demo/pull/110",
+      "❯ ▾ ⏳ running     —  plans#2   Sub-plan — 1 of 2",
+      "      🛠️ built       —  demo#21   First of sub",
+      "        ✋ mergeable      demo#121  First: the PR — https://github.com/d3mlabs/demo/pull/121",
+      "      ⏳ running     —  demo#22   Second of sub — local:20261223T100100Z-0022",
     ]
   end
 
@@ -281,13 +337,13 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
 
     Then
     drawn[1..3] == [
-      "❯   🛠️ built       demo#10  Base — https://github.com/d3mlabs/demo/pull/10",
-      "    ⛔ blocked     demo#11  #{title}",
-      "                            ↳ blocked by demo#10 (built), plans#3 (held by its plan)",
+      "❯   🛠️ built       —  demo#10  Base — https://github.com/d3mlabs/demo/pull/10",
+      "    ⛔ blocked     —  demo#11  #{title}",
+      "                               ↳ blocked by demo#10 (built), plans#3 (held by its plan)",
     ]
     narrow[2..3] == [
-      "    ⛔ blocked     demo#11  A title long enough to reach th…",
-      "                            ↳ blocked by demo#10 (built), p…",
+      "    ⛔ blocked     —  demo#11  A title long enough to reach…",
+      "                               ↳ blocked by demo#10 (built)…",
     ]
     narrow.all? { |line| Dev::Plan::DisplayWidth.cells(line) <= 60 }
   end
@@ -306,9 +362,9 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     Then "the two rows above it would have left no room for its subline"
     at_bottom.scroll == 4
     lines(tree, at_bottom, height: 6)[1..3] == [
-      "    🟢 ready       demo#5  N5",
-      "❯   ⛔ blocked     demo#6  N6",
-      "                           ↳ blocked by demo#5 (ready)",
+      "    🟢 ready       —  demo#5  N5",
+      "❯   ⛔ blocked     —  demo#6  N6",
+      "                              ↳ blocked by demo#5 (ready)",
     ]
   end
 
@@ -496,16 +552,16 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
       "running · 20261223T100000Z-0001 · 4 findings (2 failures)",
       "  ✗ a cycle: demo#10 → demo#11 → demo#10",
       "  i plans#1 no milestone",
-      "❯   ⛔ blocked     demo#10  Base",
-      "                            ↳ blocked by demo#9 (ready)",
-      "                            ✗ depends on demo#99, which is not a node of the plan",
-      "    🟢 ready       demo#11  Next",
-      "                            i its PR targets main",
+      "❯   ⛔ blocked     —  demo#10  Base",
+      "                               ↳ blocked by demo#9 (ready)",
+      "                               ✗ depends on demo#99, which is not a node of the plan",
+      "    🟢 ready       —  demo#11  Next",
+      "                               i its PR targets main",
       "",
       "driving",
       LEAF_KEYS,
     ]
-    narrow.fetch(5) == "                            ✗ depends on demo#99,…"
+    narrow.fetch(5) == "                               ✗ depends on demo#…"
     narrow.all? { |line| Dev::Plan::DisplayWidth.cells(line) <= 50 }
     composer.row_height(tree, Dev::Plan::Board.new.entries(model_of(tree)).fetch(0)) == 3
     Frame.page_height(11, notes: tree.unplaced_findings(model_of(tree)).size) == 6

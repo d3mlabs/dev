@@ -13,10 +13,12 @@ module Dev
     # The terminal view of a snapshot — the one renderer dev ships, since
     # the CLI is the surface dev owns (plans#104, *dev emits the model*).
     # One row per node in topological order: the state's glyph and word,
-    # ref, title, then what explains the state, the node's driver
-    # (dev#1295), the PR or run link, and for a node outside the ref's
-    # subtree the plan it belongs to; the ready set called out; then each
-    # check finding. Refs are spelled as a plan of the scope's owner
+    # the node's driver in a column beside it — the login, `—` for none
+    # (plans#139, *the driver is a column, not a state*; dev#1295) — ref,
+    # title, then what explains the state, the PR or run link, and for a
+    # node outside the ref's subtree the plan it belongs to; the ready
+    # set called out; then each check finding. Refs are spelled as a
+    # plan of the scope's owner
     # writes them (`plans#105`, `dev#1072`). A row wider than the
     # terminal wraps under its title column (`TerminalRow`, dev#1152),
     # so the glyph and the ref appear once.
@@ -49,40 +51,39 @@ module Dev
       sig { params(snapshot: Snapshot).returns(T::Array[TerminalRow]) }
       def rows(snapshot)
         from = owner_repo_of(snapshot)
+        driver_width = snapshot.rows.map { |row| DriverIdentity.cell(row.driver).size }.max || 0
         ref_width = snapshot.rows.map { |row| row.node.ref.relative_to(from).size }.max || 0
-        node_rows = snapshot.rows.map { |row| node_row(row, from, ref_width) }
+        node_rows = snapshot.rows.map { |row| node_row(row, from, driver_width, ref_width) }
         node_rows = [TerminalRow.new(text: EMPTY, indent: 0)] if node_rows.empty?
         [*node_rows, ready_row(snapshot, from), *snapshot.checks.map { |check| check_row(check, from) }]
       end
 
       private
 
-      sig { params(row: Snapshot::Row, from: String, ref_width: Integer).returns(TerminalRow) }
-      def node_row(row, from, ref_width)
-        node = row.node
-        ref_column = node.ref.relative_to(from).ljust(ref_width)
-        line = +"#{@state_column.cell(row.state)} #{ref_column}  #{node.title}"
-        line << " (#{T.must(node.parent).relative_to(from)})" if row.external && node.parent
-        line << " — sub-plan of #{node.sub_issue_count}" if node.plan?
-        line << " — #{driver_of(row)}"
-        link = node.pull_request&.url || row.run&.url
-        line << " — #{link}" if link
-        # The title column: the state column, a space, the ref column, two
-        # spaces. The reason is a subline there.
-        TerminalRow.new(text: line, indent: @state_column.width + 1 + ref_width + 2, sublines: [row.derived.reason(from: from)].compact)
-      end
-
-      # Whose the node is (plans#139, *the driver is the assignee*;
-      # dev#1295): every row says, so a reader sees which relay each node
-      # waits on — and that nobody drives one — without asking GitHub, in
-      # the words the board's footer names the plan's driver by (dev#1300).
+      # The driver column beside the state (plans#139, *the driver is a
+      # column, not a state*; dev#1295): every row says whose the node is
+      # — a login, `—` for nobody — so a reader sees which relay each
+      # node waits on without asking GitHub.
       #
       # @param row [Snapshot::Row]
-      # @return [String] `driver <login>` or `no driver`
-      sig { params(row: Snapshot::Row).returns(String) }
-      def driver_of(row)
-        driver = row.driver
-        driver ? driver.caption : DriverIdentity::NO_DRIVER
+      # @param from [String] "owner/repo" refs are shortened against
+      # @param driver_width [Integer] the driver column's width, in characters
+      # @param ref_width [Integer] the ref column's width, in characters
+      # @return [TerminalRow]
+      sig { params(row: Snapshot::Row, from: String, driver_width: Integer, ref_width: Integer).returns(TerminalRow) }
+      def node_row(row, from, driver_width, ref_width)
+        node = row.node
+        driver_column = DriverIdentity.cell(row.driver).ljust(driver_width)
+        ref_column = node.ref.relative_to(from).ljust(ref_width)
+        line = +"#{@state_column.cell(row.state)} #{driver_column}  #{ref_column}  #{node.title}"
+        line << " (#{T.must(node.parent).relative_to(from)})" if row.external && node.parent
+        line << " — sub-plan of #{node.sub_issue_count}" if node.plan?
+        link = node.pull_request&.url || row.run&.url
+        line << " — #{link}" if link
+        # The title column: the state column, a space, the driver column,
+        # two spaces, the ref column, two spaces. The reason is a subline there.
+        indent = @state_column.width + 1 + driver_width + 2 + ref_width + 2
+        TerminalRow.new(text: line, indent: indent, sublines: [row.derived.reason(from: from)].compact)
       end
 
       sig { params(snapshot: Snapshot, from: String).returns(TerminalRow) }

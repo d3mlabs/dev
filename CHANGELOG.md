@@ -23,12 +23,12 @@ The driver is the assignee
 - Each node's driver: the driving identity among its assignees
   (`d3mlabs-buildhost` when assigned, else the first listed), inherited
   from the nearest ancestor; a root with none is not driven. `dev plan
-  graph` names it on every row (`— driver <login>`, `— no driver`), and
+  graph` and the board show it in a column beside the state, and
   `graph --json` carries `driver` and `requester` per node.
-- The 🪪 `driven-by` node state: a ready leaf another identity drives,
-  or nobody does, which a driver reports with the login and never
-  starts — counted in the build's tally beside `held` (`driven_by`),
-  and the `state` event's `driver` field.
+- A ready leaf another identity drives, or nobody does, is reported
+  with its driver and never started — counted in the build's tally
+  beside `held` (`driven_by`), and named by the `state` event's
+  `driver` field.
 - Driving is claiming: `dev plan build <ref>` and the board's `b` assign
   the driving identity to a plan nobody drives (read back, said in one
   line) and refuse a plan another identity drives, naming the login;
@@ -91,6 +91,14 @@ The driver is the assignee
   reads `rework_requested` off them; the details screen's `rework:` fact
   is `marks:`. The request file in the driver's record
   (`rework/<node number>`) is gone — a leftover is read by nothing.
+- The driver is a column, not a state: `dev plan graph` and the board
+  show each node's driver in a column beside the state (`<login>`, or
+  `—` for none) in place of the `— driver <login>` / `— no driver`
+  suffix after the title; on the board a row whose driver is not the
+  record's identity is dimmed. A ready leaf reads `ready` on every
+  surface whoever drives it, and a sub-plan is `ready` when any leaf
+  under it is; a driver starts the ready leaves whose driver is its
+  identity and reports the rest. The footers are unchanged.
 
 ### Deprecated
 
@@ -105,6 +113,13 @@ The driver is the assignee
 - The plan workflow stub's empty `node` input — required now; the body
   runs an old stub's empty `node` one release under a warning, then
   refuses it.
+
+### Removed
+
+- The `driven-by` node state and its 🪪 glyph: the `state` event never
+  carries it, and its `driver` field says whose the node is. The
+  tally's `driven_by` count stays, the ready leaves whose driver is not
+  the build's identity.
 
 ### Fixed
 

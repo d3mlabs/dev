@@ -43,9 +43,12 @@ module Dev
     # has nothing to derive over and changes no row.
     #
     # The model derives as the driver's pass derives (plans#139, *the
-    # driver is the assignee*; dev#1300): under the identity the record
-    # names, so a leaf another identity drives, or nobody does, is a
-    # `driven-by` row naming them, as the stream says it — and the same
+    # driver is the assignee*; dev#1300), and every row carries its
+    # driver as the `state` event does — a column, not a state (*the
+    # driver is a column, not a state*): a `ready` leaf is `ready` whoever
+    # drives it, and the identity the record names decides only what the
+    # board does with the row — one another identity drives, or nobody
+    # does, is `anothers?`, dimmed and no break in a lull — and the same
     # fact read at the ref the build stands on is the board's `standing`:
     # driving the plan, observing another identity's, or looking at
     # nobody's. Observe mode is no flag — it is what every pass does when
@@ -112,6 +115,10 @@ module Dev
         # the hand's `rework` ask (plans#128) — what the details screen
         # lists under the node.
         const :marks, T::Array[String], default: []
+        # The identity driving the node (plans#139, *the driver is a
+        # column, not a state*): its driving assignee, else its nearest
+        # ancestor's; nil when nobody drives it.
+        const :driver, T.nilable(DriverIdentity), default: nil
 
         class << self
           extend T::Sig
@@ -124,9 +131,13 @@ module Dev
           # @param derived [Derivation::Derived] its state and reason
           # @param run [Run, nil] its latest run, when one is recorded
           # @param external [Boolean] whether it lies outside the subtree built
+          # @param driver [DriverIdentity, nil] who drives it, as the reach derives it; nil for nobody
           # @return [Row]
-          sig { params(node: Node, plan: IssueRef, derived: Derivation::Derived, run: T.nilable(Run), external: T::Boolean).returns(Row) }
-          def of(node:, plan:, derived:, run:, external:)
+          sig do
+            params(node: Node, plan: IssueRef, derived: Derivation::Derived, run: T.nilable(Run), external: T::Boolean, driver: T.nilable(DriverIdentity))
+              .returns(Row)
+          end
+          def of(node:, plan:, derived:, run:, external:, driver:)
             new(
               ref: node.ref,
               plan: plan,
@@ -139,6 +150,7 @@ module Dev
               external: external,
               nodes: node.sub_issue_count,
               marks: node.marks,
+              driver: driver,
             )
           end
 
@@ -163,6 +175,8 @@ module Dev
               nodes: Integer(event["nodes"] || 0),
               # A stream from before plans#128's label carries no `marks`.
               marks: Array(event["marks"]).map(&:to_s),
+              # A stream from before dev#1295 carries no `driver`.
+              driver: event["driver"].nil? ? nil : DriverIdentity.new(login: event.fetch("driver").to_s),
             )
           end
 
@@ -230,10 +244,10 @@ module Dev
         #   by (dev#1338), as its record keeps it — so the board reads
         #   the same verdict; nil for a driver without one
         # @param identity [DriverIdentity, nil] the identity the driver
-        #   drives as (dev#1300), as its record keeps it — a leaf another
-        #   identity drives, or nobody does, derives `driven-by` as the
-        #   pass derives it; nil for a record from before the identity
-        #   was kept, which applies no driver rule
+        #   drives as (dev#1300), as its record keeps it — what a row's
+        #   driver is read against (`anothers?`) and the standing by; nil
+        #   for a record from before the identity was kept, which dims no
+        #   row and reads no standing
         # @return [BoardModel]
         sig do
           params(
@@ -243,7 +257,7 @@ module Dev
         end
         def derive(reach:, runs:, upstream:, paused: false, rework: nil, identity: nil)
           new(
-            rows: rows_of(reach, runs, upstream, rework, identity), paused: paused, reach: reach, runs: runs, upstream: upstream, rework: rework,
+            rows: rows_of(reach, runs, upstream, rework), paused: paused, reach: reach, runs: runs, upstream: upstream, rework: rework,
             identity: identity,
           )
         end
@@ -252,14 +266,10 @@ module Dev
         # @param runs [Hash{IssueRef => Run}] each node's latest run
         # @param upstream [Boolean] whether the build is a `--reach` one, its members the upstream too
         # @param rework [ReworkRule, nil] the driver's rework rule, if one
-        # @param identity [DriverIdentity, nil] the identity the driver drives as, if the record keeps one
         # @return [Array<Row>] a row per member of the build, in the reach's order
-        sig do
-          params(reach: Reach, runs: T::Hash[IssueRef, Run], upstream: T::Boolean, rework: T.nilable(ReworkRule), identity: T.nilable(DriverIdentity))
-            .returns(T::Array[Row])
-        end
-        def rows_of(reach, runs, upstream, rework = nil, identity = nil)
-          derived = Derivation.new(reach: reach, runs: runs, rework: rework, identity: identity).call
+        sig { params(reach: Reach, runs: T::Hash[IssueRef, Run], upstream: T::Boolean, rework: T.nilable(ReworkRule)).returns(T::Array[Row]) }
+        def rows_of(reach, runs, upstream, rework = nil)
+          derived = Derivation.new(reach: reach, runs: runs, rework: rework).call
           members = reach.members(upstream: upstream)
           tops = members.filter_map { |ref| reach.node(ref).parent }.uniq.select { |plan| reach.include?(plan) } - members
           reach.nodes.keys.select { |ref| members.include?(ref) || tops.include?(ref) }.map do |ref|
@@ -267,7 +277,7 @@ module Dev
             parent = node.parent
             Row.of(
               node: node, plan: parent && reach.include?(parent) ? parent : ref, derived: derived.fetch(ref), run: runs[ref],
-              external: reach.external?(ref),
+              external: reach.external?(ref), driver: reach.driver_of(ref),
             )
           end
         end
@@ -288,7 +298,7 @@ module Dev
       # @param runs [Hash{IssueRef => Run}] each node's latest run, for the rows to derive again over
       # @param upstream [Boolean] whether the build is a `--reach` one
       # @param rework [ReworkRule, nil] the driver's rework rule, for the rows to derive again under
-      # @param identity [DriverIdentity, nil] the identity the driver drives as, for the rows to derive again under
+      # @param identity [DriverIdentity, nil] the identity the driver drives as, each row's driver read against it
       sig do
         params(
           rows: T::Array[Row], paused: T::Boolean, reach: T.nilable(Reach), runs: T::Hash[IssueRef, Run], upstream: T::Boolean,
@@ -310,8 +320,8 @@ module Dev
       # the identity — another identity's is observed, nobody's is
       # unowned, the identity's own is driven. Nothing to read it from
       # without a reach (rows read off the stream) or an identity (a
-      # record from before it was kept): the driver rule then applies to
-      # no row either, and the board stands as it did before the rule.
+      # record from before it was kept): the board then stands as it did
+      # before the rule.
       #
       # @return [Standing, nil] nil when the model cannot read it
       sig { returns(T.nilable(Standing)) }
@@ -323,6 +333,20 @@ module Dev
 
         driver = reach.driver_of(root)
         Standing.new(driver: driver, observing: !driver.nil? && driver != identity)
+      end
+
+      # Whether a row is not the board's driver's to start (plans#139,
+      # *the driver is a column, not a state*): its driver is another
+      # identity, or nobody — what the board dims, and what a lull does
+      # not wait on. No row is, for a record from before the identity was
+      # kept.
+      #
+      # @param row [Row]
+      # @return [Boolean]
+      sig { params(row: Row).returns(T::Boolean) }
+      def anothers?(row)
+        identity = @identity
+        !identity.nil? && row.driver != identity
       end
 
       # The store's readback of a node's labels applied (dev#1281): the
@@ -342,7 +366,7 @@ module Dev
 
         applied = reach.with_node(reach.node(ref).with_labels(labels))
         @reach = applied
-        @rows = index(self.class.rows_of(applied, @runs, @upstream, @rework, @identity))
+        @rows = index(self.class.rows_of(applied, @runs, @upstream, @rework))
       end
 
       # The store's readback of a node's assignees applied (plans#139,
@@ -361,7 +385,7 @@ module Dev
 
         applied = reach.with_node(reach.node(ref).with_assignees(assignees))
         @reach = applied
-        @rows = index(self.class.rows_of(applied, @runs, @upstream, @rework, @identity))
+        @rows = index(self.class.rows_of(applied, @runs, @upstream, @rework))
       end
 
       # The record's readback of the driver's flag applied (dev#1281).
@@ -423,12 +447,14 @@ module Dev
       # nothing ready for the next one — what an attended driver idles at.
       # Read through the rows a plan is counted by: a plan whose nodes
       # are all stuck derives `ready` for a driver that would start it,
-      # and stands for nothing its nodes do not.
+      # and stands for nothing its nodes do not. A startable row another
+      # identity drives, or nobody does, is not this driver's next pass
+      # (plans#139): the lull holds over it.
       #
       # @return [Boolean]
       sig { returns(T::Boolean) }
       def lull?
-        counted.none? { |row| row.state.in_flight? || row.state.startable? }
+        counted.none? { |row| row.state.in_flight? || (row.state.startable? && !anothers?(row)) }
       end
 
       # What stands in the way at a lull: the nodes in each of

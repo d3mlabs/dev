@@ -70,10 +70,14 @@ class Dev::Plan::BoardTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  # plans#139, *driving is claiming* (dev#1300): the model derives under
-  # the record's identity as the pass does, and reads the board's standing
-  # to the plan off the same fact — the driver of the ref the build stands on.
-  test "BoardModel.derive under an identity — #{label}: the leaves derive as the pass derives them, and the standing reads the root's driver against the identity" do
+  # plans#139, *driving is claiming* (dev#1300), *the driver is a column,
+  # not a state* (dev#1383): every row carries its driver, the leaf is
+  # `ready` whoever drives it, and the identity the record names decides
+  # what the board does with the row — another's, or nobody's, is
+  # `anothers?` (dimmed, no break in the lull) — and the board's standing
+  # to the plan, read off the same fact: the driver of the ref the build
+  # stands on.
+  test "BoardModel.derive under an identity — #{label}: the leaf is ready with its driver in the row, anothers? and the lull read the driver against the identity, the standing the root's" do
     Given "a plan of one ready leaf, assigned as given, pulled under a checkout"
     dir = Pathname(Dir.mktmpdir("dev-plan-board-"))
     pull_files(dir, leaf_plan(assignees: assignees))
@@ -81,9 +85,13 @@ class Dev::Plan::BoardTest < Minitest::Test
 
     When
     model = Dev::Plan::BoardModel.derive(reach: reach, runs: {}, upstream: false, identity: Dev::Plan::DriverIdentity.new(login: "operator"))
+    leaf = model.row(ref("demo#10"))
 
     Then
-    [model.row(ref("demo#10")).state, model.row(ref("demo#10")).reason] == [leaf_state, reason]
+    [leaf.state, leaf.reason] == [State::Ready, nil]
+    leaf.driver == (driver && Dev::Plan::DriverIdentity.new(login: driver))
+    model.anothers?(leaf) == anothers
+    model.anothers?(model.row(ref("plans#1"))) == anothers
     model.standing == Dev::Plan::BoardModel::Standing.new(driver: driver && Dev::Plan::DriverIdentity.new(login: driver), observing: observing)
     model.standing.unowned? == driver.nil?
     model.lull? == lull
@@ -92,35 +100,57 @@ class Dev::Plan::BoardTest < Minitest::Test
     FileUtils.rm_rf(dir)
 
     Where
-    label                                  | assignees    | leaf_state      | reason                                         | driver     | observing | lull
-    "the identity drives the plan"         | ["operator"] | State::Ready    | nil                                            | "operator" | false     | false
-    "another identity drives it: observed" | ["alice"]    | State::DrivenBy | "driven by `alice`"                            | "alice"    | true      | true
-    "nobody drives it: unowned"            | []           | State::DrivenBy | "no driver — not driven until one is assigned" | nil        | false     | true
+    label                                  | assignees    | driver     | anothers | observing | lull
+    "the identity drives the plan"         | ["operator"] | "operator" | false    | false     | false
+    "another identity drives it: observed" | ["alice"]    | "alice"    | true     | true      | true
+    "nobody drives it: unowned"            | []           | nil        | true     | false     | true
   end
 
-  test "a readback re-derives under the identity: a hold on an observed leaf reads held, its lift reads driven-by again; without an identity, or off the stream, there is no driver rule and no standing" do
+  test "a readback re-derives the rows with their drivers: a hold on an observed leaf reads held, its lift reads ready and another's again; without an identity, or off the stream, no row is another's and there is no standing" do
     Given
     dir = Pathname(Dir.mktmpdir("dev-plan-board-"))
     pull_files(dir, leaf_plan(assignees: ["alice"]))
     reach = Dev::Plan::GraphReader.new(store: Dev::Plan::LocalStore.new(directory: Dev::Plan::Workspace.plans_dir_of(dir))).reach(ref("plans#1"))
     model = Dev::Plan::BoardModel.derive(reach: reach, runs: {}, upstream: false, identity: Dev::Plan::DriverIdentity.new(login: "operator"))
     unidentified = Dev::Plan::BoardModel.derive(reach: reach, runs: {}, upstream: false)
+    streamed = Dev::Plan::BoardModel.new(rows: stream_facts.rows)
 
     When
     model.apply_labels(ref("demo#10"), ["held"])
-    held = model.row(ref("demo#10")).state
+    held = model.row(ref("demo#10"))
     model.apply_labels(ref("demo#10"), [])
-    lifted = model.row(ref("demo#10")).state
+    lifted = model.row(ref("demo#10"))
 
     Then
-    held == State::Held
-    lifted == State::DrivenBy
+    [held.state, held.driver, model.anothers?(held)] == [State::Held, Dev::Plan::DriverIdentity.new(login: "alice"), true]
+    [lifted.state, lifted.driver, model.anothers?(lifted)] == [State::Ready, Dev::Plan::DriverIdentity.new(login: "alice"), true]
     unidentified.row(ref("demo#10")).state == State::Ready
+    unidentified.anothers?(unidentified.row(ref("demo#10"))) == false
     unidentified.standing.nil?
-    Dev::Plan::BoardModel.new(rows: stream_facts.rows).standing.nil?
+    streamed.standing.nil?
+    streamed.rows.none? { |row| streamed.anothers?(row) }
 
     Cleanup
     FileUtils.rm_rf(dir)
+  end
+
+  test "a row read off the stream carries the driver its state event did, and an identity given with the stream's rows reads it: #{label}" do
+    Given
+    event = { "ref" => "#{REPO}#10", "plan" => "#{PLANS}#1", "title" => "Base", "state" => "ready", "nodes" => 0 }.merge(fields)
+    row = Dev::Plan::BoardModel::Row.from_h(event)
+    model = Dev::Plan::BoardModel.new(rows: [row], identity: Dev::Plan::DriverIdentity.new(login: "operator"))
+
+    Expect
+    row.driver == (driver && Dev::Plan::DriverIdentity.new(login: driver))
+    model.anothers?(row) == anothers
+    model.lull? == anothers
+
+    Where
+    label                           | fields                     | driver     | anothers
+    "the identity's"                | { "driver" => "operator" } | "operator" | false
+    "another's"                     | { "driver" => "alice" }    | "alice"    | true
+    "nobody's"                      | { "driver" => nil }        | nil        | true
+    "a stream from before `driver`" | {}                         | nil        | true
   end
 
   # dev#1366: the PR row follows the PR, not the node's state. A rework
@@ -163,7 +193,9 @@ class Dev::Plan::BoardTest < Minitest::Test
     node = leaf_plan(pull_request: pull_request).fetch_leaf(ref("demo#10"))
 
     When
-    row = Dev::Plan::BoardModel::Row.of(node: node, plan: ref("plans#1"), derived: Dev::Plan::Derivation::Derived.new(state: state), run: nil, external: false)
+    row = Dev::Plan::BoardModel::Row.of(
+      node: node, plan: ref("plans#1"), derived: Dev::Plan::Derivation::Derived.new(state: state), run: nil, external: false, driver: nil,
+    )
 
     Then
     [row.pull_request, row.pr] == [open ? pull_request : nil, pull_request&.url]
