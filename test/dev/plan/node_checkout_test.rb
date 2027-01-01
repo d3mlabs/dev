@@ -7,6 +7,28 @@ require "fileutils"
 require "pathname"
 require "tmpdir"
 
+# A git over a real checkout that logs each write to the shared `.git` —
+# a fetch, a `worktree add` — as `[label, verb]` on a shared queue, and
+# pauses inside a fetch on `before_fetch` when given one: what stands two
+# passes up together and reads the order their writes landed in (dev#1368).
+class PausingGit < Dev::Lifecycle::Git
+  SHARED_WRITES = %w[fetch worktree].freeze
+
+  def initialize(root:, label:, log:, before_fetch:)
+    super(root: root)
+    @label = label
+    @log = log
+    @before_fetch = before_fetch
+  end
+
+  def capture(argv, env: {}, stdin: nil)
+    verb = argv.first
+    @log << [@label, verb] if SHARED_WRITES.include?(verb)
+    @before_fetch&.call if verb == "fetch"
+    super
+  end
+end
+
 # Dev::Plan::NodeCheckout and the Dev::Plan::NodeWorktree it adds. The
 # two are the adapter over git for a node's pass, so the argv each sends
 # its Lifecycle::Git is its contract: what it decides — which bases to
@@ -23,6 +45,9 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
 
   IDENTITY = ["-c", "user.name=t", "-c", "user.email=t@t"].freeze
   DEV_IDENTITY = Dev::Lifecycle::Git::DEV_IDENTITY_ENV
+  REPO = "d3mlabs/demo"
+  # The demo repo's lock file under the locks dir.
+  LOCK_NAME = "d3mlabs--demo"
   ROOT = Pathname("/work/clone")
   COMMON = ROOT / ".git"
   WORKTREE = COMMON / "dev/worktrees/5"
@@ -44,6 +69,14 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
     @worktree_git = typed_mock(Dev::Lifecycle::Git)
     @worktree_git.stubs(:root).returns(WORKTREE)
     @worktree_git.stubs(:capture).with(%w[rev-parse HEAD]).returns("#{SHA}\n")
+    # The repository locks' dir: real lock files under the test's own dir,
+    # whatever the git over them is.
+    @locks = Dev::Plan::LockDir.new(dir: Pathname(Dir.mktmpdir("node-checkout-locks-")))
+  end
+
+  def teardown
+    FileUtils.rm_rf(@locks.dir)
+    super
   end
 
   # --- NodeCheckout ---------------------------------------------------------
@@ -196,7 +229,7 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
 
   test "remove deletes the worktree by force and the node's local branch" do
     Given
-    worktree = Dev::Plan::NodeWorktree.new(git: @worktree_git, branch: BRANCH, base: base("main"))
+    worktree = Dev::Plan::NodeWorktree.new(git: @worktree_git, branch: BRANCH, base: base("main"), repository_lock: repository_lock)
 
     When
     checkout.remove(worktree)
@@ -215,7 +248,7 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
 
     When
     url = checkout.origin_url
-    error = assert_raises(Dev::Plan::NodeCheckout::NoOriginError) { Dev::Plan::NodeCheckout.new(git: lone).origin_url }
+    error = assert_raises(Dev::Plan::NodeCheckout::NoOriginError) { Dev::Plan::NodeCheckout.new(git: lone, repository_lock: repository_lock).origin_url }
 
     Then
     url == "git@github.com:d3mlabs/demo.git"
@@ -392,7 +425,7 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
   test "over a real clone: the worktree is added under the clone's common dir, on the node's branch at origin's default branch, the clone left on main and clean" do
     Given
     dir, origin, clone = fixture
-    checkout = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
+    checkout = real_checkout(clone)
 
     When
     worktree = checkout.prepare(number: 5, branch: BRANCH, bases: [], default_branch: "main")
@@ -411,10 +444,56 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  test "over a real clone: two passes standing up together hold the checkout's repository lock in turn — the second is told the lock's path once while the first " \
+       "holds it, its fetch and add wait for the first's, and both worktrees stand at origin's main; the lock is free after (dev#1368)" do
+    Given "the first pass's git pauses inside its fetch — the lock held — until the second pass is seen waiting on it"
+    dir, origin, clone = fixture
+    log = Queue.new
+    first_fetching = Queue.new
+    second_seen_waiting = Queue.new
+    first_git = PausingGit.new(root: clone, label: :first, log: log, before_fetch: lambda do
+      first_fetching << :fetching
+      second_seen_waiting.pop(timeout: 5)
+    end)
+    second_git = PausingGit.new(root: clone, label: :second, log: log, before_fetch: nil)
+    first = Dev::Plan::NodeCheckout.new(git: first_git, repository_lock: repository_lock)
+    told = []
+    held_while_waiting = nil
+    waiting = lambda do |path|
+      told << path
+      held_while_waiting = @locks.take(LOCK_NAME).nil?
+      second_seen_waiting << :seen
+    end
+    second = Dev::Plan::NodeCheckout.new(git: second_git, repository_lock: repository_lock(waiting: waiting))
+
+    When "the first stands up on a thread; once it is inside its fetch, the second stands up here"
+    first_thread = Thread.new { first.prepare(number: 5, branch: BRANCH, bases: [], default_branch: "main") }
+    first_fetching.pop(timeout: 5)
+    second_worktree = second.prepare(number: 6, branch: "ai/6-other", bases: [], default_branch: "main")
+    first_worktree = first_thread.value
+    free_after = @locks.take(LOCK_NAME)
+
+    Then "the second waited on the lock the first held, said so once naming the path, and wrote the shared .git only after the first's writes"
+    told == [@locks.path(LOCK_NAME)]
+    held_while_waiting
+    Array.new(log.size) { log.pop } == [[:first, "fetch"], [:first, "worktree"], [:second, "fetch"], [:second, "worktree"]]
+    first_worktree.base.sha == git(origin, "rev-parse", "main")
+    second_worktree.base.sha == git(origin, "rev-parse", "main")
+    git(first_worktree.path, "rev-parse", "--abbrev-ref", "HEAD") == BRANCH
+    git(second_worktree.path, "rev-parse", "--abbrev-ref", "HEAD") == "ai/6-other"
+    git(clone, "worktree", "list").lines.size == 3
+    free_after.is_a?(File)
+
+    Cleanup
+    free_after&.close
+    first_thread&.join
+    FileUtils.rm_rf(dir)
+  end
+
   test "over a real clone: a worktree a previous pass left — #{label} — is replaced at the same path, fresh at origin's main, under --force" do
     Given "a worktree from an earlier pass, with uncommitted work and a commit on the node's branch"
     dir, origin, clone = fixture
-    checkout = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
+    checkout = real_checkout(clone)
     earlier = checkout.prepare(number: 5, branch: BRANCH, bases: [], default_branch: "main")
     (earlier.path / "committed.txt").write("x\n")
     earlier.stage_changes
@@ -445,7 +524,7 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
     Given "origin carries the node's branch from an earlier pass"
     dir, origin, clone = fixture
     branch_with_file(origin, BRANCH, "earlier.txt")
-    checkout = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
+    checkout = real_checkout(clone)
 
     When
     worktree = checkout.prepare_rework(number: 5, branch: BRANCH, default_branch: "main")
@@ -467,7 +546,7 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
   test "over a real clone: a nested checkout's gitlink is what git's raw diff calls 160000, and the sweep leaves it out of the commit" do
     Given "a worktree the agent left changes in, one of them a nested checkout"
     dir, _origin, clone = fixture
-    worktree = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
+    worktree = real_checkout(clone)
       .prepare(number: 5, branch: BRANCH, bases: [], default_branch: "main")
     (worktree.path / "new.txt").write("new\n")
     nested = worktree.path / ".ai-flow"
@@ -493,7 +572,7 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
   test "over a real clone: the workflow patch withheld is what git apply --index takes back, the files never leaving the tree" do
     Given "a worktree with a workflow and a lib file staged"
     dir, _origin, clone = fixture
-    worktree = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
+    worktree = real_checkout(clone)
       .prepare(number: 5, branch: BRANCH, bases: [], default_branch: "main")
     (worktree.path / WORKFLOWS).mkpath
     (worktree.path / WORKFLOWS / "ci.yml").write("on: push\n")
@@ -520,7 +599,7 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
     Given "the node's branch on origin, one commit adding a workflow and a lib file; the worktree on it"
     dir, origin, clone = fixture
     branch_with_files(origin, BRANCH, { "#{WORKFLOWS}/ci.yml" => "on: push\n", "lib.txt" => "lib\n" })
-    worktree = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
+    worktree = real_checkout(clone)
       .prepare_rework(number: 5, branch: BRANCH, default_branch: "main")
     main = git(origin, "rev-parse", "main")
 
@@ -547,7 +626,7 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
     Given
     dir, origin, clone = fixture
     branch_with_file(origin, BRANCH, "lib.txt")
-    worktree = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
+    worktree = real_checkout(clone)
       .prepare_rework(number: 5, branch: BRANCH, default_branch: "main")
     head = git(worktree.path, "rev-parse", "HEAD")
 
@@ -567,7 +646,7 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
     Given "a worktree stood on a dependency branch"
     dir, origin, clone = fixture
     branch_with_file(origin, "ai/1-a", "a.txt")
-    worktree = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
+    worktree = real_checkout(clone)
       .prepare(number: 5, branch: BRANCH, bases: ["ai/1-a"], default_branch: "main")
 
     When "the base merges and its branch goes"
@@ -583,15 +662,16 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "over a real origin: a second pass's push replaces the previous head under the lease its fetch took, without a prompt" do
+  test "over a real origin: a second pass's push replaces the previous head under the lease its fetch took, without a prompt; the fetch went under the repository lock" do
     Given "origin already carries a previous pass's branch"
     dir, origin, clone = fixture
     branch_with_file(origin, BRANCH, "old.txt")
-    worktree = Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone))
+    worktree = real_checkout(clone)
       .prepare(number: 5, branch: BRANCH, bases: [], default_branch: "main")
     (worktree.path / "fresh.txt").write("fresh\n")
     worktree.stage_changes
     sha = worktree.commit("second pass")
+    FileUtils.rm_rf(@locks.dir)
 
     When
     worktree.push
@@ -599,6 +679,7 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
     Then
     git(origin, "rev-parse", BRANCH) == sha
     !git(origin, "ls-tree", "--name-only", BRANCH).include?("old.txt")
+    @locks.path(LOCK_NAME).exist?
 
     Cleanup
     FileUtils.rm_rf(dir)
@@ -611,7 +692,21 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
   #
   # @return [Dev::Plan::NodeCheckout]
   def checkout
-    Dev::Plan::NodeCheckout.new(git: @git, gits: ->(_root) { @worktree_git })
+    Dev::Plan::NodeCheckout.new(git: @git, repository_lock: repository_lock, gits: ->(_root) { @worktree_git })
+  end
+
+  # The checkout over a real clone, its lock under the test's locks dir.
+  #
+  # @param clone [Pathname]
+  # @return [Dev::Plan::NodeCheckout]
+  def real_checkout(clone)
+    Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone), repository_lock: repository_lock)
+  end
+
+  # @param waiting [Proc, nil] told the lock's path before a wait
+  # @return [Dev::Plan::RepositoryLock] the demo repo's lock under the test's locks dir
+  def repository_lock(waiting: nil)
+    Dev::Plan::RepositoryLock.new(locks: @locks, owner_repo: REPO, waiting: waiting)
   end
 
   # @param branch [String] the PR's base
@@ -623,7 +718,7 @@ class Dev::Plan::NodeCheckoutTest < Minitest::Test
   # @param stood_on [Dev::Plan::NodeWorktree::Base]
   # @return [Dev::Plan::NodeWorktree] over the mocked worktree git
   def worktree(stood_on = base("main"))
-    Dev::Plan::NodeWorktree.new(git: @worktree_git, branch: BRANCH, base: stood_on)
+    Dev::Plan::NodeWorktree.new(git: @worktree_git, branch: BRANCH, base: stood_on, repository_lock: repository_lock)
   end
 
   # A bare origin with `main` (README.md) and a clone of it.

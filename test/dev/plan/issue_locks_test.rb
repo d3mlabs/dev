@@ -42,10 +42,11 @@ class Dev::Plan::IssueLocksTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "the node locks and the tick locks are two dirs under the state home (plans#139)" do
+  test "the node locks, the tick locks and the repository locks are three dirs under the state home (plans#139, dev#1368)" do
     Expect
     Dev::Plan::IssueLocks.nodes_dir(env: { "XDG_STATE_HOME" => "/var/tmp/state" }) == Pathname("/var/tmp/state/dev/plan-locks")
     Dev::Plan::IssueLocks.ticks_dir(env: { "XDG_STATE_HOME" => "/var/tmp/state" }) == Pathname("/var/tmp/state/dev/plan-ticks")
+    Dev::Plan::IssueLocks.repos_dir(env: { "XDG_STATE_HOME" => "/var/tmp/state" }) == Pathname("/var/tmp/state/dev/plan-repos")
   end
 
   test "hold takes a free lock at once, runs the block under it, answers what the block answered and lets the lock go after — saying nothing (plans#139)" do

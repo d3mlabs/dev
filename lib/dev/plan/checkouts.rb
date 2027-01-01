@@ -3,7 +3,9 @@
 
 require "pathname"
 require "dev/lifecycle/git"
+require_relative "lock_dir"
 require_relative "node_checkout"
+require_relative "repository_lock"
 
 module Dev
   module Plan
@@ -13,6 +15,9 @@ module Dev
     # lands in under the search root (`$DEV_CD_ROOT`, default `~/src`):
     # `github.com/<owner>/<repo>`, matched as GitHub matches names, case
     # apart. A repo with no checkout here makes its nodes placeholders.
+    # Each checkout answered carries its repository lock (dev#1368): the
+    # machine's one lock on that repo's shared `.git`, under the
+    # repository locks' dir.
     class Checkouts
       extend T::Sig
 
@@ -25,11 +30,19 @@ module Dev
 
       # @param project_root [Pathname] the checkout the driver runs from
       # @param origin_repo [String, nil] its origin "owner/repo"; nil when it has none
+      # @param repository_locks [LockDir] the repository locks' dir
+      # @param waiting [Proc, nil] told a repository lock's path once before a wait on another process; nil says nothing
       # @param search_root [Pathname] where `dev clone` lands checkouts
-      sig { params(project_root: Pathname, origin_repo: T.nilable(String), search_root: Pathname).void }
-      def initialize(project_root:, origin_repo:, search_root: self.class.default_search_root)
+      sig do
+        params(
+          project_root: Pathname, origin_repo: T.nilable(String), repository_locks: LockDir, waiting: T.nilable(LockDir::Waiting), search_root: Pathname,
+        ).void
+      end
+      def initialize(project_root:, origin_repo:, repository_locks:, waiting: nil, search_root: self.class.default_search_root)
         @project_root = project_root
         @origin_repo = origin_repo
+        @repository_locks = repository_locks
+        @waiting = waiting
         @search_root = search_root
       end
 
@@ -64,10 +77,19 @@ module Dev
       sig { params(owner_repo: String).returns(T.nilable(NodeCheckout)) }
       def checkout(owner_repo)
         path = locate(owner_repo)
-        NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: path)) if path
+        return nil unless path
+
+        NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: path), repository_lock: repository_lock(owner_repo))
       end
 
       private
+
+      # @param owner_repo [String] "owner/repo"
+      # @return [RepositoryLock] the machine's lock on the repo's shared `.git`
+      sig { params(owner_repo: String).returns(RepositoryLock) }
+      def repository_lock(owner_repo)
+        RepositoryLock.new(locks: @repository_locks, owner_repo: owner_repo, waiting: @waiting)
+      end
 
       # @param dir [Pathname]
       # @param name [String]

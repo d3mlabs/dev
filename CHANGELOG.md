@@ -113,3 +113,10 @@ The driver is the assignee
   `failed` rework pass and under an `unmarked` node — and goes once the
   PR merges. The row was gated on the node reading `built` or `rework`,
   so a rework pass took it away.
+- Passes dispatched together on one checkout no longer fail on `cannot
+  lock ref 'refs/remotes/origin/<branch>'`: each write a pass makes to
+  the checkout's shared `.git` — the base fetch and `worktree add` that
+  stand its worktree, a push's fetch, a rework's base fetch — runs under
+  a repository lock (`$XDG_STATE_HOME/dev/plan-repos/<owner>--<repo>.lock`,
+  beside the node and tick locks, swept with them), and a pass waiting
+  for it says so on its log, naming the path.

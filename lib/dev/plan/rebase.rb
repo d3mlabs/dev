@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require_relative "../lifecycle/git"
+require_relative "repository_lock"
 
 module Dev
   module Plan
@@ -33,7 +34,10 @@ module Dev
     # commit carries dev as committer, and with no editor, so a
     # `--continue` never waits on a message prompt. Every failure that is
     # not a stop aborts first: a rebase this class raises out of leaves
-    # the branch as it was, squash undone.
+    # the branch as it was, squash undone. The base's fetch writes the
+    # checkout's shared `.git`, so it runs under the repository lock
+    # (dev#1368); the squash and the replay move the worktree's own
+    # branch and need none.
     class Rebase
       extend T::Sig
 
@@ -94,11 +98,13 @@ module Dev
 
       # @param git [Dev::Lifecycle::Git] over the checkout, the branch checked out
       # @param base [String] the base branch name
+      # @param repository_lock [RepositoryLock] the checkout's lock, held for the base's fetch
       # @param identity [Hash{String => String}] the committer of the squash and the replay
-      sig { params(git: Dev::Lifecycle::Git, base: String, identity: T::Hash[String, String]).void }
-      def initialize(git:, base:, identity: Dev::Lifecycle::Git::DEV_IDENTITY_ENV)
+      sig { params(git: Dev::Lifecycle::Git, base: String, repository_lock: RepositoryLock, identity: T::Hash[String, String]).void }
+      def initialize(git:, base:, repository_lock:, identity: Dev::Lifecycle::Git::DEV_IDENTITY_ENV)
         @git = git
         @base = base
+        @repository_lock = repository_lock
         @identity = identity
         @base_head = T.let("", String)
         @head_before = T.let("", String)
@@ -125,7 +131,7 @@ module Dev
         raise AlreadyStartedError, "the rebase onto #{@base} was already started" if @started
 
         @started = true
-        @git.capture(["fetch", "-q", REMOTE, "+refs/heads/#{@base}:refs/remotes/#{REMOTE}/#{@base}"])
+        @repository_lock.hold { @git.capture(["fetch", "-q", REMOTE, "+refs/heads/#{@base}:refs/remotes/#{REMOTE}/#{@base}"]) }
         @base_head = rev_parse("#{REMOTE}/#{@base}")
         @head_before = rev_parse("HEAD")
         @fork_point = lift_over_base_patches(merge_base)

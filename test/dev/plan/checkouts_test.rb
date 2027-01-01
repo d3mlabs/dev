@@ -17,7 +17,9 @@ class Dev::Plan::CheckoutsTest < Minitest::Test
     search_root = Pathname(dir) / "src"
     FileUtils.mkdir_p(search_root / "github.com" / "D3MLabs" / "Other" / ".git")
     FileUtils.mkdir_p(search_root / "github.com" / "D3MLabs" / "no-git")
-    Dev::Plan::Checkouts.new(project_root: project, origin_repo: origin_repo, search_root: search_root)
+    Dev::Plan::Checkouts.new(
+      project_root: project, origin_repo: origin_repo, repository_locks: Dev::Plan::LockDir.new(dir: Pathname(dir) / "repos"), search_root: search_root,
+    )
   end
 
   test "locate answers #{label}" do

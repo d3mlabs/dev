@@ -4,6 +4,7 @@
 require "pathname"
 require_relative "../lifecycle/git"
 require_relative "rebase"
+require_relative "repository_lock"
 
 module Dev
   module Plan
@@ -13,7 +14,8 @@ module Dev
     # the node's existing branch (dev#1333). The pass's cwd for the agent,
     # the sweep, the rebase, the commit and the push — its own tree, never
     # the driver's or the operator's (dev#1143). Every call goes through
-    # Lifecycle::Git over the worktree.
+    # Lifecycle::Git over the worktree; a fetch, which writes the
+    # checkout's shared `.git`, runs under the repository lock (dev#1368).
     class NodeWorktree
       extend T::Sig
 
@@ -59,11 +61,13 @@ module Dev
       # @param git [Dev::Lifecycle::Git] over the worktree
       # @param branch [String] the node's branch
       # @param base [Base] where the worktree stands
-      sig { params(git: Dev::Lifecycle::Git, branch: String, base: Base).void }
-      def initialize(git:, branch:, base:)
+      # @param repository_lock [RepositoryLock] the checkout's lock, held for each fetch
+      sig { params(git: Dev::Lifecycle::Git, branch: String, base: Base, repository_lock: RepositoryLock).void }
+      def initialize(git:, branch:, base:, repository_lock:)
         @git = git
         @branch = branch
         @base = base
+        @repository_lock = repository_lock
       end
 
       # @return [Pathname] the worktree
@@ -187,7 +191,7 @@ module Dev
         end
 
         if on_origin?(branch)
-          @git.capture(["fetch", "-q", REMOTE, "+refs/heads/#{branch}:refs/remotes/#{REMOTE}/#{branch}"])
+          @repository_lock.hold { @git.capture(["fetch", "-q", REMOTE, "+refs/heads/#{branch}:refs/remotes/#{REMOTE}/#{branch}"]) }
         end
         @git.capture(["push", "--force-with-lease", REMOTE, branch])
       end
@@ -213,7 +217,7 @@ module Dev
       # @raise [Rebase::FailedError] stopped for any reason but conflicts; the branch as it was
       sig { params(onto: String).returns(Rebase) }
       def rebase(onto:)
-        rebase = Rebase.new(git: @git, base: onto)
+        rebase = Rebase.new(git: @git, base: onto, repository_lock: @repository_lock)
         rebase.start!
         rebase
       end
