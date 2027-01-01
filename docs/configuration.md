@@ -11,8 +11,9 @@ Each key resolves through three layers, highest precedence first:
 1. **Environment variable** — `DEV_PLANS_REPO`, `DEV_KNOWLEDGE_REPO`,
    `DEV_DEPLOYMENT_FORMULA`, `DEV_CONTAINER_ENGINE`, `DEV_DEFAULT_ORG`,
    `DEV_ENGINE_RESOURCES`, `DEV_LIFECYCLE_RUNNER`, `DEV_PLAN_RUNNER`,
-   `DEV_PLAN_DRIVER_RUNNER`, `DEV_PLAN_JOBS`, `DEV_PLAN_WATCH_TICK`,
-   `DEV_PLAN_SPLIT_HOLD`, `DEV_AGENT_PROVIDER`, `DEV_AGENT_MODELS_DEFAULT`.
+   `DEV_PLAN_DRIVER_RUNNER`, `DEV_PLAN_DRIVER`, `DEV_PLAN_JOBS`,
+   `DEV_PLAN_WATCH_TICK`, `DEV_PLAN_SPLIT_HOLD`, `DEV_AGENT_PROVIDER`,
+   `DEV_AGENT_MODELS_DEFAULT`.
 2. **User file** — `~/.config/dev/config.yml` (or
    `$XDG_CONFIG_HOME/dev/config.yml`).
 3. **System file** — `<brew prefix>/etc/dev/config.yml`, installed by the
@@ -31,6 +32,7 @@ off.
 | `default_org` | The org a bare `dev clone <repo>` expands under. |
 | `lifecycle.runner` | The runner label a lifecycle verb dispatches to when this machine is not the build's environment. |
 | `plan.runner` | The runner label `dev plan build` dispatches a node's pass to: the build label of ai-flow's `agent` role, `ai-build`. A label names a role, not an owner's pool — a repo receives nodes when a pool of that role lists it in its `repos:`, whoever owns the repo. Unset: a dispatched build refuses and names `--local`. |
+| `plan.driver` | The GitHub login a plan driver on this machine drives as ([plans#139](https://github.com/d3mlabs/plans/issues/139#key-decisions), *identity is declared*): the identity `dev plan build <ref>` claims an unowned plan for, the one compared against each node's assignees to decide what this machine starts, and the `driver` input of every dispatch, written in the node's ⏳/✅ comment as `🪪 Driver` beside `Requested by`. Unset: the token's login — a laptop's `gh` login is the identity it already writes as, so a laptop declares nothing. Unset under a token with no user login (a job's App installation token) or under a `[bot]` login, which GitHub cannot assign, `build`, `open` and a dispatched pass refuse before anything is written, naming the setting and its three layers. A deployment that runs ticks sets it to `d3mlabs-buildhost` in the system file — the org's build user, the one identity a plan is handed to so the org's relays drive it; no host stores a login for it, and the claim on the pool is written by the App token, as every other mark is. A fact of the machine and its token, never a checkout's `dev.yml`. |
 | `plan.driver_runner` | **Deprecated, dropped next release** (plans#139): the pool a sub-plan's driver was dispatched to. A sub-plan is now derived from its nodes and never started, so nothing reads the key; set anywhere, `dev config list` marks it `unused` and `dev plan build`/`open` say so once — remove it (or unset `DEV_PLAN_DRIVER_RUNNER`). |
 | `plan.jobs` | This machine's cap on how many node passes `dev plan build --local` runs at once — a positive count; anything else is refused at load. Unset: no cap, every ready node runs as it becomes ready. `--jobs N` on one build wins over it. A fact of the machine, so the user file's, not the deployment's. |
 | `plan.watch_tick` | The seconds a watching plan driver on this machine waits between re-derivations while something moves: `dev plan build --watch` (and `--local`, which implies it) re-reads the plan off GitHub and says every node's state again this often, whether or not a pass ended, so a PR merged or an issue closed by hand shows on the board within a tick. A positive count of seconds; anything else is refused at load. Unset: `30`. A pass that changed nothing and started nothing doubles the next wait, up to eight ticks; a change brings it back to one. Each pass is one reach read against GitHub's hourly budget per driver, and a driver's reach crosses repos, so the tick is the machine's and its login's — every driver started here reads the one value, whichever checkout it stood in — never a checkout's `dev.yml`. |
