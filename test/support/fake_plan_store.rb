@@ -8,7 +8,8 @@ require "dev/plan"
 # with their facts (parent, blockers, labels, closure, PR, body); `fetch`
 # assembles a plan from them as GitHub would (the root and its direct
 # sub-issues), `fetch_leaf` the node alone, `open_plans` lists a repo's
-# open, parentless issues. Each fetch is recorded — a leaf read apart
+# open, parentless issues, `blocking` the issues whose blockers name the
+# ref. Each fetch is recorded — a leaf read apart
 # from a plan read, since they cost differently on GitHub (plans#136) —
 # so a test asserts what the reader loaded, not only what it showed; an
 # unknown ref is the store's refusal.
@@ -142,6 +143,11 @@ class FakePlanStore < Dev::Plan::Store
 
   def open_plans(owner_repo)
     @issues.keys.select { |ref| ref.owner_repo == owner_repo && @issues[ref][:parent].nil? && @issues[ref][:closure].nil? }
+  end
+
+  def blocking(ref)
+    refuse(ref)
+    @issues.keys.select { |candidate| @issues[candidate][:blocked_by].include?(ref) }
   end
 
   private

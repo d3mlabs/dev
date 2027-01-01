@@ -63,6 +63,55 @@ module Dev
         Walk.new(store: @store, scope: owner_repo, root: nil, roots: roots, subtree_only: false, deep: deep).run
       end
 
+      # A node's parent chain, the node first and its plan's root last,
+      # each read as a leaf — the cheapest read that names the parent
+      # (plans#136). What an event at the node reaches is read off it.
+      #
+      # @param ref [IssueRef]
+      # @return [Array<Node>]
+      # @raise [Store::UnreadableError] when the node or an ancestor cannot be read
+      sig { params(ref: IssueRef).returns(T::Array[Node]) }
+      def lineage(ref)
+        chain = T.let([], T::Array[Node])
+        next_ref = T.let(ref, T.nilable(IssueRef))
+        # A parent chain is a tree's path and GitHub keeps it acyclic; a
+        # store of hand-written files may not, and a loop reads once.
+        while next_ref && chain.none? { |node| node.ref == next_ref }
+          node = @store.fetch_leaf(next_ref)
+          chain << node
+          next_ref = node.parent
+        end
+        chain
+      end
+
+      # The roots of every plan a change at the node reaches (plans#121):
+      # its own plan's, and the plan of each issue that is blocked by the
+      # node or by an ancestor of it — a sub-plan another plan's node
+      # waits on moves when a node under it does. Each root once, the
+      # node's own first.
+      #
+      # @param ref [IssueRef]
+      # @return [Array<IssueRef>]
+      # @raise [Store::UnreadableError] when the node or an ancestor cannot be read
+      sig { params(ref: IssueRef).returns(T::Array[IssueRef]) }
+      def reached_roots(ref)
+        own = lineage(ref)
+        dependents = own.flat_map { |node| @store.blocking(node.ref) }.uniq
+        [T.must(own.last).ref, *dependents.map { |dependent| T.must(lineage(dependent).last).ref }].uniq
+      end
+
+      # Every open plan of a repo as its root node — what a `Reconcile`
+      # picks the driver's active plans from, each read as a leaf for its
+      # assignees and labels.
+      #
+      # @param owner_repo [String] "owner/repo"
+      # @return [Array<Node>]
+      # @raise [Store::UnreadableError] when an open plan cannot be read
+      sig { params(owner_repo: String).returns(T::Array[Node]) }
+      def open_roots(owner_repo)
+        @store.open_plans(owner_repo).map { |ref| @store.fetch_leaf(ref) }
+      end
+
       # One walk's accumulating state; built, run once, discarded.
       class Walk
         extend T::Sig

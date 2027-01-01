@@ -574,6 +574,25 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
     Store.new(executor: executor).fetch(ref("plans#5")).root.pull_request.patch_comment.nil?
   end
 
+  test "blocking reads the issues the ref blocks by cursor, in any repo, leaving out one the caller cannot see (GitHub's null)" do
+    Given "a node two issues depend on, over two pages, one of them unreadable"
+    executor = RecordingGraphqlExecutor.new([
+      page_response(Store::BLOCKING_PATH, [blocker_json(3, repo: "d3mlabs/ai-flow"), nil], next_cursor: "Mg"),
+      page_response(Store::BLOCKING_PATH, [blocker_json(11)]),
+    ])
+
+    When
+    dependents = Store.new(executor: executor).blocking(ref("plans#5"))
+
+    Then "every readable dependent is a ref; the first page asks with no cursor, the next from where the first ended"
+    dependents == [ref("ai-flow#3"), ref("dev#11")]
+    executor.calls.map { |call| request(call)["query"] } == [Store::BLOCKING_QUERY, Store::BLOCKING_QUERY]
+    executor.calls.map { |call| request(call)["variables"] } == [
+      { "owner" => "d3mlabs", "name" => "plans", "number" => 5, "after" => nil },
+      { "owner" => "d3mlabs", "name" => "plans", "number" => 5, "after" => "Mg" },
+    ]
+  end
+
   test "a ref GitHub answers NOT_FOUND for is the store's UnreadableError, through #{verb}" do
     Given
     body = JSON.generate("data" => { "repository" => { "issue" => nil } }, "errors" => [{ "type" => "NOT_FOUND", "message" => "Could not resolve to an Issue" }])
@@ -587,6 +606,7 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
     verb         | _
     :fetch       | nil
     :fetch_leaf  | nil
+    :blocking    | nil
   end
 
   test "a repository that resolves with a nil issue is unreadable too, through #{verb}" do
@@ -600,6 +620,7 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
     verb         | _
     :fetch       | nil
     :fetch_leaf  | nil
+    :blocking    | nil
   end
 
   test "#{label} is the store's Error, with the hint" do
@@ -667,6 +688,7 @@ class Dev::Plan::GitHubStoreTest < Minitest::Test
     "no data object"               | { "errors" => [] }                                          | ->(store) { store.fetch(PLAN_ONE) }
     "an issue without subIssues"   | { "data" => { "rateLimit" => PLAN_RATE_LIMIT, "repository" => { "issue" => { "number" => 1 } } } } | ->(store) { store.fetch(PLAN_ONE) }
     "a leaf without its fields"    | { "data" => { "rateLimit" => LEAF_RATE_LIMIT, "repository" => { "issue" => { "number" => 1 } } } } | ->(store) { store.fetch_leaf(PLAN_ONE) }
+    "an issue without blocking"    | { "data" => { "rateLimit" => LEAF_RATE_LIMIT, "repository" => { "issue" => { "number" => 1 } } } } | ->(store) { store.blocking(PLAN_ONE) }
     "issues without nodes"         | { "data" => { "rateLimit" => OPEN_PLANS_RATE_LIMIT, "repository" => { "issues" => {} } } } | ->(store) { store.open_plans("d3mlabs/plans") }
     "an answer without rateLimit"  | { "data" => { "repository" => { "issue" => { "number" => 1 } } } } | ->(store) { store.fetch(PLAN_ONE) }
     "a rateLimit without a reset"  | { "data" => { "rateLimit" => { "cost" => 4, "remaining" => 4547 }, "repository" => { "issue" => { "number" => 1 } } } } | ->(store) { store.fetch(PLAN_ONE) }

@@ -5,9 +5,12 @@ require "pathname"
 require "set"
 require_relative "../value_equality"
 require_relative "build_event"
+require_relative "check"
+require_relative "checks"
 require_relative "derivation"
 require_relative "dispatch"
 require_relative "driver_identity"
+require_relative "event"
 require_relative "executor"
 require_relative "graph_reader"
 require_relative "issue_ref"
@@ -26,11 +29,14 @@ module Dev
   module Plan
     # The readiness-driven driver (plans#104, *the driver is
     # readiness-driven*, *the driver holds nothing GitHub does not*): one
-    # `reconcile` reads the ref's reach off the store, asks the executor
+    # `reconcile` reads the ref's reach off the store, runs `graph
+    # --check`'s rules over it and says each finding, asks the executor
     # for the runs it knows, derives every node's state, reports each as a
     # `state` event, and starts — through the executor — every leaf of
     # the reach whose blockers are done or built, at any depth, as the
-    # node's pass. A sub-plan is derived from its nodes and never started
+    # node's pass; a plan with a check failure is derived and reported
+    # and starts nothing, since it does not build until fixed. A
+    # sub-plan is derived from its nodes and never started
     # (plans#139, *one driver per tree*): one driver drives the whole
     # tree, so no child driver, no child stream and no run is ever
     # recorded against a sub-plan. Nothing is stored between
@@ -42,6 +48,20 @@ module Dev
     # hand — a PR merged, an issue closed — reaches the stream by: no run
     # ends for it, so a derivation repeated only at a pass's end would
     # hold the last pass's answer until an unrelated node finished.
+    #
+    # `handle` is the same pass told where to look (plans#121, *the
+    # orchestrator is dev's*, *an event is a trigger, not a message*): an
+    # `Event` names a node, `affected_plans` resolves the plans a change
+    # there reaches — the node's own, and every plan with a node blocked
+    # by it or by a plan above it — and each is passed over under its
+    # tick lock, the states said and the dispatches made confined to the
+    # node, its plan chain and, transitively while readiness changes,
+    # what they block. Nothing of the event is believed beyond the ref:
+    # the store and the executor are read as on any pass, so a duplicate
+    # or a late delivery derives the same answer and dispatches nothing
+    # twice — a node running or done reads so. A `Reconcile` is the whole
+    # pass over every active plan of the driver identity: open, assigned
+    # to it, not held.
     #
     # What a pass schedules is every leaf of the ref's subtree — a leaf
     # itself, a plan's nodes and its sub-plans' nodes however deep — an
@@ -205,6 +225,10 @@ module Dev
         sig { returns(T::Boolean) }
         attr_reader :paused
 
+        # @return [Array<Check>] what `graph --check` found over the reach, failures and notices
+        sig { returns(T::Array[Check]) }
+        attr_reader :checks
+
         sig do
           params(
             reach: Reach,
@@ -213,15 +237,26 @@ module Dev
             members: T::Array[IssueRef],
             dispatched: T::Array[Dispatch],
             paused: T::Boolean,
+            checks: T::Array[Check],
           ).void
         end
-        def initialize(reach:, derived:, runs:, members:, dispatched:, paused:)
+        def initialize(reach:, derived:, runs:, members:, dispatched:, paused:, checks: [])
           @reach = reach
           @derived = derived
           @runs = runs
           @members = members
           @dispatched = dispatched
           @paused = paused
+          @checks = checks
+        end
+
+        # Whether the plan builds: no check failure stands over it. A
+        # failing plan is derived and reported, and starts nothing.
+        #
+        # @return [Boolean]
+        sig { returns(T::Boolean) }
+        def buildable?
+          checks.none?(&:failure?)
         end
 
         # @return [Hash{IssueRef => State}] each member's state
@@ -269,7 +304,52 @@ module Dev
         # @return [Pass]
         sig { params(runs: T::Hash[IssueRef, Run]).returns(Pass) }
         def with_runs(runs)
-          Pass.new(reach: reach, derived: derived, runs: runs, members: members, dispatched: dispatched, paused: paused)
+          Pass.new(reach: reach, derived: derived, runs: runs, members: members, dispatched: dispatched, paused: paused, checks: checks)
+        end
+      end
+
+      # What handling one event came to (plans#121): the pass over each
+      # plan the event reached, by the plan's root — what changed, for
+      # the relay to report, and what was dispatched.
+      class Handled
+        extend T::Sig
+
+        # @return [Event] the event handled
+        sig { returns(Event) }
+        attr_reader :event
+
+        # @return [Hash{IssueRef => Pass}] the pass over each affected plan, by its root
+        sig { returns(T::Hash[IssueRef, Pass]) }
+        attr_reader :passes
+
+        # @param event [Event]
+        # @param passes [Hash{IssueRef => Pass}]
+        sig { params(event: Event, passes: T::Hash[IssueRef, Pass]).void }
+        def initialize(event:, passes:)
+          @event = event
+          @passes = passes
+        end
+
+        # @return [Array<IssueRef>] the plans the event reached, in the order passed
+        sig { returns(T::Array[IssueRef]) }
+        def plans
+          passes.keys
+        end
+
+        # The states the event changed — each derived node's, over every
+        # plan passed: the event's node, its plan chain and what they
+        # block, or every member under a `Reconcile`.
+        #
+        # @return [Hash{IssueRef => State}]
+        sig { returns(T::Hash[IssueRef, State]) }
+        def states
+          passes.values.map(&:states).reduce({}) { |all, states| all.merge(states) }
+        end
+
+        # @return [Array<Dispatch>] everything the passes started, in order
+        sig { returns(T::Array[Dispatch]) }
+        def dispatched
+          passes.values.flat_map(&:dispatched)
         end
       end
 
@@ -453,7 +533,50 @@ module Dev
       # @raise [Store::UnreadableError] when the ref itself cannot be read
       sig { params(plan: IssueRef).returns(Pass) }
       def reconcile(plan)
-        @tick_lock.call(plan, -> { one_pass(plan) })
+        @tick_lock.call(plan, -> { one_pass(plan, focus: nil, refuse: true) })
+      end
+
+      # The plans an event reaches (plans#121): for an event of a node,
+      # the root of its own plan chain and the root of every plan with a
+      # node blocked by it or by a plan above it — read off the store
+      # through the reader, never off the event; for a `Reconcile`,
+      # every active plan of the repo — open, assigned to this driver's
+      # identity, not held. Each root once, the node's own first.
+      #
+      # @param event [Event]
+      # @return [Array<IssueRef>]
+      # @raise [Store::UnreadableError] when the event's node, an ancestor or an open plan cannot be read
+      sig { params(event: Event).returns(T::Array[IssueRef]) }
+      def affected_plans(event)
+        case event
+        when Event::Reconcile then active_plans(event.owner_repo)
+        when Event::NodeEvent then @graph_reader.reached_roots(event.node_ref)
+        else T.absurd(event)
+        end
+      end
+
+      # One event handled (plans#121): each affected plan passed over
+      # under its tick lock — read, checked, derived whole — the states
+      # said and the dispatches made confined to what the event could
+      # have moved: the node, its plan chain and, transitively while
+      # readiness changes, the nodes they block; every member under a
+      # `Reconcile`. What is dispatched is what became ready, is unheld
+      # and is driven by this identity, as on any pass; a node another
+      # identity drives is derived and said, never started. Nothing is
+      # kept between calls, and nothing of the event is believed beyond
+      # the ref: the same event handled twice derives the node as
+      # running the second time and dispatches once.
+      #
+      # @param event [Event]
+      # @return [Handled] the pass over each affected plan
+      # @raise [Store::UnreadableError] when the event's node or an affected plan cannot be read
+      sig { params(event: Event).returns(Handled) }
+      def handle(event)
+        focus = event.is_a?(Event::NodeEvent) ? event.node_ref : nil
+        passes = affected_plans(event).to_h do |plan|
+          [plan, @tick_lock.call(plan, -> { one_pass(plan, focus: focus, refuse: false) })]
+        end
+        Handled.new(event: event, passes: passes)
       end
 
       # The loop: reconcile, and while something is left to run — a pass
@@ -527,41 +650,114 @@ module Dev
 
       private
 
-      # One pass, the plan held (`reconcile`): read, derive, report, start
-      # what is ready, report what was started as its run now is, say the
-      # cost, hand the reach to the refresh.
+      # One pass, the plan held (`reconcile`, `handle`): read, check,
+      # derive, report, start what is ready, report what was started as
+      # its run now is, say the cost, hand the reach to the refresh. The
+      # whole reach is derived every time — the derivation is pure over
+      # what the read loaded — and `focus` narrows what is said and
+      # started to what an event at the node could have moved.
       #
       # @param plan [IssueRef] the ref the build stands on
+      # @param focus [IssueRef, nil] the node an event named; nil says and starts every member
+      # @param refuse [Boolean] whether a bare build of a blocked leaf is refused — a build's is, an event's pass reports it
       # @return [Pass]
-      # @raise [BlockedLeafError]
+      # @raise [BlockedLeafError] under `refuse`
       # @raise [Store::UnreadableError]
-      sig { params(plan: IssueRef).returns(Pass) }
-      def one_pass(plan)
+      sig { params(plan: IssueRef, focus: T.nilable(IssueRef), refuse: T::Boolean).returns(Pass) }
+      def one_pass(plan, focus:, refuse:)
         @wake_mark = @wake&.call
         @meter.reset
         reach = @graph_reader.reach(plan)
+        checks = say_checks(reach)
         runs, derivation = derive(reach)
         derived = derivation.call
-        members = members_of(reach)
-        refuse_blocked_leaf(reach, derived)
+        members = focus ? touched_by(reach, derivation, focus) : members_of(reach)
+        refuse_blocked_leaf(reach, derived) if refuse
         paused = @paused.call
         say_paused(reach, paused)
-        unless paused || @dry
-          reach = drop_stale_reworks(reach)
-          say_spent_reworks(reach, derived)
+        # A failing plan does not build until fixed: derived and said, nothing written or started.
+        halted = paused || checks.any?(&:failure?)
+        unless halted || @dry
+          reach = drop_stale_reworks(reach, members)
+          say_spent_reworks(reach, members, derived)
           reach, derived = claim_blockers(reach, runs, derived)
         end
         members.each { |ref| emit_state(reach, ref, derived.fetch(ref), runs[ref]) }
-        ready = paused ? [] : scheduled(reach).select { |ref| startable?(ref, derived) }
+        ready = halted ? [] : scheduled(reach, members).select { |ref| startable?(ref, derived) }
         started = T.let({}, T::Hash[IssueRef, [Dispatch, T.nilable(Run)]])
         ready.each do |ref|
           reach, dispatch, run = start(reach, ref, rework: derived.fetch(ref).state == State::Rework)
           started[ref] = [dispatch, run]
         end
-        report_started(reach, runs, derived, started.transform_values(&:last).compact)
+        report_started(reach, members, runs, derived, started.transform_values(&:last).compact)
         say_budget(reach)
         @refresh.call(reach)
-        Pass.new(reach: reach, derived: derived, runs: runs, members: members, dispatched: started.values.map(&:first), paused: paused)
+        Pass.new(
+          reach: reach, derived: derived, runs: runs, members: members, dispatched: started.values.map(&:first), paused: paused,
+          checks: checks,
+        )
+      end
+
+      # `graph --check` over the pass's reach, each finding said as a
+      # `check` event before the pass's states — the run's findings
+      # replace the last pass's on the stream whole, so a fixed one goes.
+      #
+      # @param reach [Reach]
+      # @return [Array<Check>]
+      sig { params(reach: Reach).returns(T::Array[Check]) }
+      def say_checks(reach)
+        checks = Checks.new(reach: reach).call
+        checks.each { |check| emit(BuildEvent::CheckFinding.new(check: check, plan: reach.scope)) }
+        checks
+      end
+
+      # The members an event at the node could have moved (plans#121):
+      # the node itself, every node beneath it when it is a plan — a
+      # hold, an assignee or a closure on a plan is read down to its
+      # nodes — and the plans above it, derived from their nodes; then
+      # each node one of those blocks, and on through every blocked node
+      # that itself lets its dependents proceed, since the change may
+      # have been the last thing they waited on. A node the reach never
+      # loaded — one it has since lost, a sub-issue moved away — moves
+      # every member. In the reach's order, so the states are said as a
+      # whole pass says them.
+      #
+      # @param reach [Reach]
+      # @param derivation [Derivation] the pass's, already called
+      # @param focus [IssueRef] the event's node
+      # @return [Array<IssueRef>]
+      sig { params(reach: Reach, derivation: Derivation, focus: IssueRef).returns(T::Array[IssueRef]) }
+      def touched_by(reach, derivation, focus)
+        members = members_of(reach)
+        return members unless reach.include?(focus)
+
+        seeds = [*reach.lineage(focus).map(&:ref), *reach.descendants(focus)]
+        touched = T.let(seeds.to_set, T::Set[IssueRef])
+        frontier = seeds.dup
+        until frontier.empty?
+          ref = T.must(frontier.shift)
+          reach.dependents(ref).each do |dependent|
+            next unless touched.add?(dependent)
+
+            frontier << dependent if derivation.satisfies_dependents?(dependent)
+          end
+        end
+        members.select { |ref| touched.include?(ref) }
+      end
+
+      # The active plans of a repo for this identity (plans#121): every
+      # open plan assigned to it and not held — what a `Reconcile`
+      # derives whole. A plan another identity drives is theirs to
+      # reconcile; a held one waits for a hand.
+      #
+      # @param owner_repo [String] "owner/repo"
+      # @return [Array<IssueRef>]
+      # @raise [Store::UnreadableError] when an open plan cannot be read
+      sig { params(owner_repo: String).returns(T::Array[IssueRef]) }
+      def active_plans(owner_repo)
+        @graph_reader.open_roots(owner_repo)
+          .select { |root| !root.held? && DriverIdentity.among(root.assignees) == @driver }
+          .map(&:ref)
       end
 
       # The watching loop after the first pass: while something is left
@@ -797,21 +993,23 @@ module Dev
       # Nothing under `dry`, which starts nothing and so has no run to say.
       #
       # @param reach [Reach]
+      # @param members [Array<IssueRef>] the nodes the pass says a state for
       # @param runs [Hash{IssueRef => Run}] the runs the pass derived from
       # @param derived [Hash{IssueRef => Derivation::Derived}] the pass's derivation before the starts
       # @param started [Hash{IssueRef => Run}] each started node's run
       # @return [void]
       sig do
         params(
-          reach: Reach, runs: T::Hash[IssueRef, Run], derived: T::Hash[IssueRef, Derivation::Derived], started: T::Hash[IssueRef, Run],
+          reach: Reach, members: T::Array[IssueRef], runs: T::Hash[IssueRef, Run], derived: T::Hash[IssueRef, Derivation::Derived],
+          started: T::Hash[IssueRef, Run],
         ).void
       end
-      def report_started(reach, runs, derived, started)
+      def report_started(reach, members, runs, derived, started)
         return if started.empty?
 
         derivation = derivation_of(reach, runs.merge(started))
         started.each { |ref, run| emit_state(reach, ref, derivation.of(ref), run) }
-        moved_plans = members_of(reach).select { |ref| reach.node(ref).plan? && derivation.of(ref).state != derived.fetch(ref).state }
+        moved_plans = members.select { |ref| reach.node(ref).plan? && derivation.of(ref).state != derived.fetch(ref).state }
         moved_plans.each { |ref| emit_state(reach, ref, derivation.of(ref), nil) }
       end
 
@@ -864,10 +1062,11 @@ module Dev
       # is a member and a row, derived from its nodes, and never started.
       #
       # @param reach [Reach]
+      # @param members [Array<IssueRef>] the pass's members — every one, or what an event touched
       # @return [Array<IssueRef>]
-      sig { params(reach: Reach).returns(T::Array[IssueRef]) }
-      def scheduled(reach)
-        reach.leaves(members_of(reach)).select { |ref| reach.driver_of(ref) == @driver }
+      sig { params(reach: Reach, members: T::Array[IssueRef]).returns(T::Array[IssueRef]) }
+      def scheduled(reach, members)
+        reach.leaves(members).select { |ref| reach.driver_of(ref) == @driver }
       end
 
       # The upstream leaves this driver starts under `reach`: what the
@@ -962,14 +1161,15 @@ module Dev
       # writing it again. Nothing without a ledger.
       #
       # @param reach [Reach]
+      # @param members [Array<IssueRef>] the pass's members
       # @param derived [Hash{IssueRef => Derivation::Derived}]
       # @return [void]
-      sig { params(reach: Reach, derived: T::Hash[IssueRef, Derivation::Derived]).void }
-      def say_spent_reworks(reach, derived)
+      sig { params(reach: Reach, members: T::Array[IssueRef], derived: T::Hash[IssueRef, Derivation::Derived]).void }
+      def say_spent_reworks(reach, members, derived)
         ledger = @rework_ledger
         return if ledger.nil?
 
-        scheduled(reach).each do |ref|
+        scheduled(reach, members).each do |ref|
           verdict = derived.fetch(ref).rework
           next unless verdict&.spent?
 
@@ -1004,11 +1204,12 @@ module Dev
       # so the pass's `state` events say the node carries no ask.
       #
       # @param reach [Reach]
+      # @param members [Array<IssueRef>] the pass's members
       # @return [Reach] the reach, its lifted nodes re-read
       # @raise [ReworkLabelError] a label still on a node after the lift
-      sig { params(reach: Reach).returns(Reach) }
-      def drop_stale_reworks(reach)
-        scheduled(reach).reduce(reach) do |current, ref|
+      sig { params(reach: Reach, members: T::Array[IssueRef]).returns(Reach) }
+      def drop_stale_reworks(reach, members)
+        scheduled(reach, members).reduce(reach) do |current, ref|
           node = current.node(ref)
           next current unless node.rework_requested? && !reworkable?(node)
 

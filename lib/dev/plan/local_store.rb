@@ -82,6 +82,15 @@ module Dev
         file_of(plan_files, ref).node
       end
 
+      # The files whose `blocked_by` names the ref: the directory is the
+      # whole graph the store knows, so the inverse edge is read off it.
+      sig { override.params(ref: IssueRef).returns(T::Array[IssueRef]) }
+      def blocking(ref)
+        files = plan_files
+        file_of(files, ref)
+        files.values.select { |file| file.facts.blocked_by.include?(ref) }.map(&:ref)
+      end
+
       sig { override.params(owner_repo: String).returns(T::Array[IssueRef]) }
       def open_plans(owner_repo)
         plan_files.values.select { |file| file.ref.owner_repo == owner_repo && file.facts.parent.nil? && file.facts.closure.nil? }

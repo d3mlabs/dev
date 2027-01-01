@@ -66,6 +66,19 @@ module Dev
       sig { abstract.params(ref: IssueRef).returns(Node) }
       def fetch_leaf(ref); end
 
+      # Every issue the ref blocks — the other end of each `blocked_by`
+      # edge pointing at it, in whatever repo (plans#121): what a change
+      # at the ref reaches beyond its own plan, read when an event names
+      # it, never with the node. An issue the caller cannot read is left
+      # out, as a blocker it cannot read is left out of `blocked_by`.
+      #
+      # @param ref [IssueRef]
+      # @return [Array<IssueRef>]
+      # @raise [UnreadableError] when the caller cannot read the issue
+      # @raise [RateLimitedError] when the store's budget is spent until a known instant
+      sig { abstract.params(ref: IssueRef).returns(T::Array[IssueRef]) }
+      def blocking(ref); end
+
       # Every open plan of a repo — its open issues that are no one's
       # sub-issue: the roots `--org` stands the graph on.
       #

@@ -43,6 +43,7 @@ class FixtureGitHub < Dev::Plan::CommandLine
     when Store::LEAF_QUERY then issue_answer(key) { |issue| node_fields(issue) }
     when Store::SUB_ISSUES_QUERY then issue_answer(key) { |issue| { "subIssues" => sub_issues_page(issue, Integer(after)) } }
     when Store::BLOCKERS_QUERY then issue_answer(key) { |issue| { "blockedBy" => page(issue.fetch("blockedBy"), :blockers, Integer(after)) } }
+    when Store::BLOCKING_QUERY then issue_answer(key) { |issue| { "blocking" => page(blocking_of(issue), :blockers, Integer(after || 0)) } }
     when Store::PULL_REQUESTS_QUERY then issue_answer(key) { |issue| { "closedByPullRequestsReferences" => pull_requests_page(issue, Integer(after)) } }
     when Store::PULL_REQUEST_LABELS_QUERY
       { "repository" => { "pullRequest" => { "labels" => page(@pull_requests.fetch(key).fetch("labels"), :labels, Integer(after)) } } }
@@ -59,6 +60,16 @@ class FixtureGitHub < Dev::Plan::CommandLine
   def node_fields(issue)
     issue.reject { |field, _| field == "subIssues" }
       .merge("blockedBy" => page(issue.fetch("blockedBy"), :blockers, 0), "closedByPullRequestsReferences" => pull_requests_page(issue, 0))
+  end
+
+  # The `blocking` connection GitHub derives from every other issue's
+  # `blockedBy`: the issues of this GitHub whose blockers name the issue.
+  def blocking_of(issue)
+    key = [issue.dig("repository", "nameWithOwner"), issue.fetch("number")]
+    dependents = @issues.values.select do |candidate|
+      candidate.dig("blockedBy", "nodes").any? { |blocker| [blocker.dig("repository", "nameWithOwner"), blocker.fetch("number")] == key }
+    end
+    { "nodes" => dependents.map { |dependent| { "number" => dependent.fetch("number"), "repository" => dependent.fetch("repository") } } }
   end
 
   def sub_issues_page(issue, from)
