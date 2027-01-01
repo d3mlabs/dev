@@ -392,7 +392,9 @@ class Dev::Plan::ApplyWorkflowsTest < Minitest::Test
       project_root: clone, ui: @ui, issues: @issues, pull_requests: ApplyWorkflowsPullRequests.new(PR_URL => detail),
       settings: ApplyWorkflowsSettings.new, host_service: ApplyWorkflowsHostService.new,
       workspace: StandingWorkspace.new(project_root: clone, origin_repo: REPO),
-      checkouts: Dev::Plan::Checkouts.new(project_root: clone, origin_repo: REPO, search_root: @root / "src"),
+      checkouts: Dev::Plan::Checkouts.new(
+        project_root: clone, origin_repo: REPO, repository_locks: Dev::Plan::LockDir.new(dir: @root / "repos"), search_root: @root / "src",
+      ),
     )
   end
 

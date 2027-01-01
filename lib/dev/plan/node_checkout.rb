@@ -4,6 +4,7 @@
 require "pathname"
 require_relative "../lifecycle/git"
 require_relative "node_worktree"
+require_relative "repository_lock"
 
 module Dev
   module Plan
@@ -16,7 +17,10 @@ module Dev
     # is on GitHub. The driver's tree and the operator's are
     # never inspected and never moved. Every call goes through
     # Lifecycle::Git: the checkout's, and the one made over each worktree
-    # once it is added.
+    # once it is added. Each write to the shared `.git` — a fetch into
+    # `refs/remotes/origin/<branch>`, the `worktree add` on it — runs
+    # under the checkout's repository lock (dev#1368), so passes of any
+    # plans standing up together on one checkout never race a ref.
     class NodeCheckout
       extend T::Sig
 
@@ -65,10 +69,12 @@ module Dev
       DEFAULT_GITS = T.let(->(root) { Dev::Lifecycle::Git.new(root:) }, Gits)
 
       # @param git [Dev::Lifecycle::Git] over the checkout
+      # @param repository_lock [RepositoryLock] the checkout's lock, held for each write to its shared `.git`
       # @param gits [Proc] what makes the git over a worktree's path
-      sig { params(git: Dev::Lifecycle::Git, gits: Gits).void }
-      def initialize(git:, gits: DEFAULT_GITS)
+      sig { params(git: Dev::Lifecycle::Git, repository_lock: RepositoryLock, gits: Gits).void }
+      def initialize(git:, repository_lock:, gits: DEFAULT_GITS)
         @git = git
+        @repository_lock = repository_lock
         @gits = gits
       end
 
@@ -109,23 +115,18 @@ module Dev
       # @raise [Dev::Lifecycle::Git::CommandFailedError] a fetch, add or merge that failed
       sig { params(number: Integer, branch: String, bases: T::Array[String], default_branch: String).returns(NodeWorktree) }
       def prepare(number:, branch:, bases:, default_branch:)
-        path = worktree_path(number)
-        @git.capture(["worktree", "remove", "--force", path.to_s]) if path.exist?
         present, gone = bases.partition { |base| remote_has?(base) }
         start = present.first || default_branch
-        fetch(start)
-        # `--force`: a path still registered from a tree removed by hand is
-        # no reason to refuse; the registration is replaced.
-        @git.capture(["worktree", "add", "--force", "--detach", path.to_s, "#{REMOTE}/#{start}"])
+        path = stand(number, start)
         worktree = @gits.call(path)
         present.drop(1).each do |base|
-          fetch(base)
+          @repository_lock.hold { fetch(base) }
           worktree.capture(["merge", "--no-edit", "#{REMOTE}/#{base}"], env: Dev::Lifecycle::Git::DEV_IDENTITY_ENV)
         end
         worktree.capture(["checkout", "-B", branch])
         sha = worktree.capture(%w[rev-parse HEAD]).strip
         base = NodeWorktree::Base.new(branch: present.last || default_branch, sha: sha, stacked: present, gone: gone, default_branch: default_branch)
-        NodeWorktree.new(git: worktree, branch: branch, base: base)
+        NodeWorktree.new(git: worktree, branch: branch, base: base, repository_lock: @repository_lock)
       end
 
       # The head of a branch as origin has it now, fetched and read: what
@@ -140,7 +141,7 @@ module Dev
       def head_of(branch:)
         raise BranchGoneError, "#{REMOTE} no longer has #{branch} — nothing to rework" unless remote_has?(branch)
 
-        fetch(branch)
+        @repository_lock.hold { fetch(branch) }
         sha, name, email = @git.capture(["log", "-1", "--format=#{HEAD_FORMAT}", "#{REMOTE}/#{branch}"]).lines(chomp: true)
         Head.new(sha: T.must(sha), author_name: T.must(name), author_email: T.must(email))
       end
@@ -164,15 +165,11 @@ module Dev
       def prepare_rework(number:, branch:, default_branch:)
         raise BranchGoneError, "#{REMOTE} no longer has #{branch} — nothing to rework" unless remote_has?(branch)
 
-        path = worktree_path(number)
-        @git.capture(["worktree", "remove", "--force", path.to_s]) if path.exist?
-        fetch(branch)
-        @git.capture(["worktree", "add", "--force", "--detach", path.to_s, "#{REMOTE}/#{branch}"])
-        worktree = @gits.call(path)
+        worktree = @gits.call(stand(number, branch))
         worktree.capture(["checkout", "-B", branch])
         sha = worktree.capture(%w[rev-parse HEAD]).strip
         base = NodeWorktree::Base.new(branch: default_branch, sha: sha, stacked: [], gone: [], default_branch: default_branch)
-        NodeWorktree.new(git: worktree, branch: branch, base: base)
+        NodeWorktree.new(git: worktree, branch: branch, base: base, repository_lock: @repository_lock)
       end
 
       # Remove a node's worktree and the local branch it held: what a pass
@@ -199,6 +196,28 @@ module Dev
 
       private
 
+      # Stand the node's worktree detached on a branch as origin has it:
+      # the tree a previous pass left at the path removed, the branch
+      # fetched, the worktree added — one write to the shared `.git`,
+      # under the repository lock.
+      #
+      # @param number [Integer] the node's issue number
+      # @param branch [String] the branch the worktree stands on
+      # @return [Pathname] the worktree's path
+      # @raise [Dev::Lifecycle::Git::CommandFailedError] a removal, fetch or add that failed
+      sig { params(number: Integer, branch: String).returns(Pathname) }
+      def stand(number, branch)
+        path = worktree_path(number)
+        @repository_lock.hold do
+          @git.capture(["worktree", "remove", "--force", path.to_s]) if path.exist?
+          fetch(branch)
+          # `--force`: a path still registered from a tree removed by hand is
+          # no reason to refuse; the registration is replaced.
+          @git.capture(["worktree", "add", "--force", "--detach", path.to_s, "#{REMOTE}/#{branch}"])
+        end
+        path
+      end
+
       # @param branch [String]
       # @return [Boolean] whether the remote has the branch
       sig { params(branch: String).returns(T::Boolean) }
@@ -207,7 +226,8 @@ module Dev
       end
 
       # Fetch one branch into its remote-tracking ref, whatever the
-      # remote's configured refspec.
+      # remote's configured refspec. A write to the shared `.git`: every
+      # caller holds the repository lock around it.
       #
       # @param branch [String]
       # @return [void]

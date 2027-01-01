@@ -2781,7 +2781,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       project_root: Pathname.new(project), ui: ui, issues: issues, settings: settings,
       merge_base: Dev::Plan::MergeBase.new(state_dir: File.join(dir, "state")),
       host_service: NoopHostService.new, store: store, executor_factory: ->(_local, _jobs, _err, _ui, _record) { executor },
-      build_records: build_records(dir), node_locks: node_locks(dir), tick_locks: tick_locks(dir), screen_factory: -> { screen },
+      build_records: build_records(dir), node_locks: node_locks(dir), tick_locks: tick_locks(dir), repository_locks: repository_locks(dir), screen_factory: -> { screen },
       clock: clock, sleeper: sleeper,
     )
     [accessor, issues, executor, Dev::Plan::Workspace.new(project_root: Pathname.new(project)).plans_dir]
@@ -2809,6 +2809,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
   # The per-plan tick locks under `dir`, beside the node locks (plans#139).
   def tick_locks(dir)
     Dev::Plan::IssueLocks.new(dir: Pathname(dir) / "ticks")
+  end
+
+  # The per-checkout repository locks under `dir`, beside both (dev#1368).
+  def repository_locks(dir)
+    Dev::Plan::LockDir.new(dir: Pathname(dir) / "repos")
   end
 
   # The environment of a driver the plan workflow dispatched: GitHub's
@@ -3241,6 +3246,9 @@ class Dev::Plan::AccessorTest < Minitest::Test
     ticks = tick_locks(dir)
     ticks.acquire(demo_ref(2)).close
     tick_holder = ChildLockHolder.new(ticks.path(Dev::Plan::IssueRef.new(owner_repo: "d3mlabs/other", number: 5))).hold
+    repos = repository_locks(dir)
+    repos.take("d3mlabs--demo").close
+    repo_holder = ChildLockHolder.new(repos.path("d3mlabs--other")).hold
     listing_ui = RecordingUi.new
     listing, _issues, _executor = build_plan_env(dir, linear_plan_store, ui: listing_ui)
 
@@ -3248,19 +3256,21 @@ class Dev::Plan::AccessorTest < Minitest::Test
     accessor.drive("1", record: "20261223T120000Z-ab12", dry: true, environment: {})
     listing.watch
 
-    Then "the two old finished or abandoned records are gone with the released locks of both kinds; the rest stands, the new driver's record beside it " \
+    Then "the two old finished or abandoned records are gone with the released locks of all three kinds; the rest stands, the new driver's record beside it " \
          "and the tick lock its own pass held"
     records.all.map(&:id).sort == ["20261214T100000Z-0004", "20261223T100000Z-0003", "20261223T120000Z-ab12"]
     !old_finished.dir.exist?
     !old_abandoned.dir.exist?
     locks.dir.children.map { |path| path.basename.to_s } == ["d3mlabs--demo--11.lock"]
     ticks.dir.children.map { |path| path.basename.to_s }.sort == ["d3mlabs--demo--1.lock", "d3mlabs--other--5.lock"]
+    repos.dir.children.map { |path| path.basename.to_s } == ["d3mlabs--other.lock"]
     notes(listing_ui).map { |row| row[/— (\S+)/, 1] } == ["20261223T120000Z-ab12", "20261223T100000Z-0003", "20261214T100000Z-0004"]
     notes(listing_ui).none? { |row| row.include?("next build removes it") }
 
     Cleanup
     holder.release
     tick_holder.release
+    repo_holder.release
     FileUtils.rm_rf(dir)
   end
 
@@ -3864,7 +3874,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
         received << jobs
         executor
       },
-      build_records: build_records(dir), node_locks: node_locks(dir), tick_locks: tick_locks(dir), screen_factory: -> { nil },
+      build_records: build_records(dir), node_locks: node_locks(dir), tick_locks: tick_locks(dir), repository_locks: repository_locks(dir), screen_factory: -> { nil },
     )
   end
 
@@ -3944,11 +3954,11 @@ class Dev::Plan::AccessorTest < Minitest::Test
     issues = FakePlanIssues.new
     issues.define_singleton_method(:viewer_login) { "operator" }
     store = linear_plan_store.add("d3mlabs/elsewhere#5", title: "Far", parent: "#{REPO}#1")
-    checkouts = Dev::Plan::Checkouts.new(project_root: Pathname.new(project), origin_repo: REPO, search_root: Pathname(dir) / "src")
+    checkouts = Dev::Plan::Checkouts.new(project_root: Pathname.new(project), origin_repo: REPO, repository_locks: repository_locks(dir), search_root: Pathname(dir) / "src")
     accessor = Dev::Plan::Accessor.new(
       workspace: StandingWorkspace.new(project_root: Pathname(project), origin_repo: REPO),
       project_root: Pathname.new(project), ui: ui, issues: issues, settings: FakePlanSettings.new,
-      host_service: NoopHostService.new, store: store, build_records: build_records(dir), node_locks: node_locks(dir), tick_locks: tick_locks(dir), checkouts: checkouts,
+      host_service: NoopHostService.new, store: store, build_records: build_records(dir), node_locks: node_locks(dir), tick_locks: tick_locks(dir), repository_locks: repository_locks(dir), checkouts: checkouts,
       screen_factory: -> { nil },
     )
 
@@ -4014,7 +4024,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       workspace: StandingWorkspace.new(project_root: Pathname(project), origin_repo: REPO),
       project_root: Pathname(project), ui: ui, issues: issues, settings: FakePlanSettings.new,
       host_service: NoopHostService.new, store: store, executor_factory: executor_factory, build_records: build_records(dir),
-      node_locks: node_locks(dir), tick_locks: tick_locks(dir),
+      node_locks: node_locks(dir), tick_locks: tick_locks(dir), repository_locks: repository_locks(dir),
     )
   end
 
@@ -4115,7 +4125,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     issues.define_singleton_method(:viewer_login) { "operator" }
     executor_factory = lambda do |_local, jobs, _err, child_ui, record|
       Dev::Plan::InProcessExecutor.new(
-        checkouts: Dev::Plan::Checkouts.new(project_root: Pathname(project), origin_repo: REPO), record: record,
+        checkouts: Dev::Plan::Checkouts.new(project_root: Pathname(project), origin_repo: REPO, repository_locks: repository_locks(dir)), record: record,
         ui: child_ui, jobs: jobs, dev: [fake_dev.to_s], locks: node_locks(dir), poll_interval: 0.05,
       )
     end
@@ -4123,7 +4133,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
       workspace: StandingWorkspace.new(project_root: Pathname(project), origin_repo: REPO),
       project_root: Pathname(project), ui: ui, issues: issues, settings: FakePlanSettings.new,
       host_service: NoopHostService.new, store: store, executor_factory: executor_factory,
-      build_records: build_records(dir), node_locks: node_locks(dir), tick_locks: tick_locks(dir), screen_factory: -> { nil },
+      build_records: build_records(dir), node_locks: node_locks(dir), tick_locks: tick_locks(dir), repository_locks: repository_locks(dir), screen_factory: -> { nil },
     )
 
     When
@@ -5158,7 +5168,8 @@ class Dev::Plan::AccessorTest < Minitest::Test
   # wherever the suite runs).
   test "the accessor's record root, locks dirs and screen defaults are probed by name; lifted, the root follows DEV_PLAN_BUILDS_DIR, " \
        "the locks XDG_STATE_HOME, and a pipe is no terminal" do
-    Given "an accessor with nothing injected, one with the records injected but not the locks nor the screen, and one with the node locks but not the tick locks"
+    Given "an accessor with nothing injected, one with the records injected but not the locks nor the screen, one with the node locks but not the tick locks, " \
+          "and one with both but not the repository locks"
     dir = Dir.mktmpdir("ai-flow-acc-test-")
     ui = RecordingUi.new
     project = Dir.mktmpdir("repo-", dir)
@@ -5180,12 +5191,18 @@ class Dev::Plan::AccessorTest < Minitest::Test
       store: linear_plan_store, executor_factory: ->(_local, _jobs, _err, _ui, _record) { FakePlanExecutor.new },
       build_records: build_records(dir), node_locks: node_locks(dir),
     )
+    repo_blind = Dev::Plan::Accessor.new(
+      project_root: Pathname.new(project), ui: ui, issues: issues, settings: FakePlanSettings.new, host_service: NoopHostService.new,
+      store: linear_plan_store, executor_factory: ->(_local, _jobs, _err, _ui, _record) { FakePlanExecutor.new },
+      build_records: build_records(dir), node_locks: node_locks(dir), tick_locks: tick_locks(dir),
+    )
     build_records(dir).create(id: "20261223T100000Z-0001", driver: driver_facts(started_at: Time.utc(2026, 12, 23, 14)))
     machine_builds = Pathname(dir) / "machine-builds"
     machine_state = Pathname(dir) / "machine-state"
     released_lock = machine_state / "dev" / "plan-locks" / "d3mlabs--demo--10.lock"
     released_tick_lock = machine_state / "dev" / "plan-ticks" / "d3mlabs--demo--3.lock"
-    [released_lock, released_tick_lock].each do |lock|
+    released_repository_lock = machine_state / "dev" / "plan-repos" / "d3mlabs--demo.lock"
+    [released_lock, released_tick_lock, released_repository_lock].each do |lock|
       FileUtils.mkdir_p(lock.dirname)
       FileUtils.touch(lock)
     end
@@ -5198,6 +5215,7 @@ class Dev::Plan::AccessorTest < Minitest::Test
     screen_probed = assert_raises(Dev::HostProbeGuard::ProbedError) { blind.watch("20261223T100000Z-0001") }
     locks_probed = assert_raises(Dev::HostProbeGuard::ProbedError) { blind.drive("1", record: "20261223T100000Z-0002", dry: true, environment: {}) }
     tick_locks_probed = assert_raises(Dev::HostProbeGuard::ProbedError) { half_blind.drive("1", record: "20261223T100000Z-0003", dry: true, environment: {}) }
+    repository_locks_probed = assert_raises(Dev::HostProbeGuard::ProbedError) { repo_blind.drive("1", record: "20261223T100000Z-0004", dry: true, environment: {}) }
     guard = allow_host_probes
     ENV["DEV_PLAN_BUILDS_DIR"] = machine_builds.to_s
     ENV["XDG_STATE_HOME"] = machine_state.to_s
@@ -5206,15 +5224,17 @@ class Dev::Plan::AccessorTest < Minitest::Test
     no_terminal = assert_raises(Dev::Plan::Accessor::NoTerminalError) { blind.watch("20261223T100000Z-0001") }
     blind.drive("1", record: "20261223T100000Z-0002", dry: true, environment: {})
 
-    Then "both locks defaults follow XDG_STATE_HOME: the driver's sweep took the released lock of each kind there"
+    Then "the three locks defaults follow XDG_STATE_HOME: the driver's sweep took the released lock of each kind there"
     root_probed.message.include?("build_records:")
     screen_probed.message.include?("screen_factory:")
     locks_probed.message.include?("node_locks:")
     tick_locks_probed.message.include?("tick_locks:")
+    repository_locks_probed.message.include?("repository_locks:")
     notes(ui).fetch(0) == "no builds under #{machine_builds} — `dev plan build <ref> --local` or `--watch` leaves one"
     no_terminal.message == "`dev plan watch 20261223T100000Z-0001` draws a board: it needs a terminal"
     !released_lock.exist?
     !released_tick_lock.exist?
+    !released_repository_lock.exist?
 
     Cleanup
     STDIN.reopen(stdin_before)

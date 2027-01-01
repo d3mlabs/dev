@@ -86,7 +86,9 @@ class Dev::Plan::InProcessExecutorTest < Minitest::Test
   # the test's dir.
   def checkouts
     [project, other_checkout].each { |checkout| (checkout / ".git").mkpath }
-    DirectoryCheckouts.new(project_root: project, origin_repo: REPO, search_root: Pathname(@dir) / "src")
+    DirectoryCheckouts.new(
+      project_root: project, origin_repo: REPO, repository_locks: Dev::Plan::LockDir.new(dir: Pathname(@dir) / "repos"), search_root: Pathname(@dir) / "src",
+    )
   end
 
   def project

@@ -28,7 +28,7 @@ class Dev::Plan::RebaseTest < Minitest::Test
     super
   end
 
-  test "a branch of one commit whose base moved elsewhere applies cleanly: the one commit sits on the base's new head, its author kept and dev the committer, nothing squashed, no conflicts, not in progress" do
+  test "a branch of one commit whose base moved elsewhere applies cleanly: the one commit sits on the base's new head, its author kept and dev the committer, nothing squashed, no conflicts, not in progress; the base's fetch went under the repository lock" do
     Given "the branch one commit ahead, main moved in another file"
     origin, clone = fixture
     commit(clone, "thing.txt", "thing\n", "add thing")
@@ -36,10 +36,11 @@ class Dev::Plan::RebaseTest < Minitest::Test
     advance_main(origin, "other.txt", "other\n")
 
     When
-    rebase = Dev::Plan::Rebase.new(git: Dev::Lifecycle::Git.new(root: clone), base: "main")
+    rebase = rebase_onto_main(clone)
     rebase.start!
 
     Then
+    (@dir / "repos" / "d3mlabs--demo.lock").exist?
     !rebase.in_progress?
     rebase.conflicts == []
     rebase.squashed == 0
@@ -61,7 +62,7 @@ class Dev::Plan::RebaseTest < Minitest::Test
     advance_main(origin, "other.txt", "other\n")
 
     When
-    rebase = Dev::Plan::Rebase.new(git: Dev::Lifecycle::Git.new(root: clone), base: "main")
+    rebase = rebase_onto_main(clone)
     rebase.start!
 
     Then
@@ -81,7 +82,7 @@ class Dev::Plan::RebaseTest < Minitest::Test
     advance_main(origin, "other.txt", "other\n")
 
     When
-    rebase = Dev::Plan::Rebase.new(git: Dev::Lifecycle::Git.new(root: clone), base: "main")
+    rebase = rebase_onto_main(clone)
     rebase.start!
 
     Then
@@ -94,7 +95,7 @@ class Dev::Plan::RebaseTest < Minitest::Test
     origin, clone = fixture
     commit(clone, "shared.txt", "one\nbranch\nthree\n", "branch side")
     advance_main(origin, "shared.txt", "one\nbase\nthree\n")
-    rebase = Dev::Plan::Rebase.new(git: Dev::Lifecycle::Git.new(root: clone), base: "main")
+    rebase = rebase_onto_main(clone)
 
     When
     rebase.start!
@@ -123,7 +124,7 @@ class Dev::Plan::RebaseTest < Minitest::Test
     commit(clone, "shared.txt", "one\nbranch\nthree\n", "second")
     head_before = git(clone, "rev-parse", "HEAD")
     advance_main(origin, "shared.txt", "one\nbase\nthree\n")
-    rebase = Dev::Plan::Rebase.new(git: Dev::Lifecycle::Git.new(root: clone), base: "main")
+    rebase = rebase_onto_main(clone)
 
     When
     rebase.start!
@@ -146,7 +147,7 @@ class Dev::Plan::RebaseTest < Minitest::Test
     commit(clone, "shared.txt", "one\nbranch\nthree\n", "branch side")
     head_before = git(clone, "rev-parse", "HEAD")
     advance_main(origin, "shared.txt", "one\nbase\nthree\n")
-    rebase = Dev::Plan::Rebase.new(git: Dev::Lifecycle::Git.new(root: clone), base: "main")
+    rebase = rebase_onto_main(clone)
     rebase.start!
 
     When
@@ -167,7 +168,7 @@ class Dev::Plan::RebaseTest < Minitest::Test
     commit(clone, "shared.txt", "one\nbranch\nthree\n", "branch side")
     head_before = git(clone, "rev-parse", "HEAD")
     advance_main(origin, "shared.txt", "one\nbase\nthree\n")
-    rebase = Dev::Plan::Rebase.new(git: Dev::Lifecycle::Git.new(root: clone), base: "main")
+    rebase = rebase_onto_main(clone)
     rebase.start!
 
     When
@@ -194,7 +195,7 @@ class Dev::Plan::RebaseTest < Minitest::Test
     (clone / "thing.txt").write("edited\n")
 
     When
-    Dev::Plan::Rebase.new(git: Dev::Lifecycle::Git.new(root: clone), base: "main").start!
+    rebase_onto_main(clone).start!
 
     Then
     error = raises(Dev::Plan::Rebase::FailedError)
@@ -212,7 +213,7 @@ class Dev::Plan::RebaseTest < Minitest::Test
     head_before = git(clone, "rev-parse", "HEAD")
     advance_main(origin, "other.txt", "other\n")
     (clone / "a.txt").write("edited\n")
-    rebase = Dev::Plan::Rebase.new(git: Dev::Lifecycle::Git.new(root: clone), base: "main")
+    rebase = rebase_onto_main(clone)
 
     When
     rebase.start!
@@ -235,7 +236,7 @@ class Dev::Plan::RebaseTest < Minitest::Test
     hook.dirname.mkpath
     hook.write("#!/bin/sh\necho 'the hook refuses' >&2\nexit 1\n")
     hook.chmod(0o755)
-    rebase = Dev::Plan::Rebase.new(git: Dev::Lifecycle::Git.new(root: clone), base: "main")
+    rebase = rebase_onto_main(clone)
 
     When
     rebase.start!
@@ -263,7 +264,7 @@ class Dev::Plan::RebaseTest < Minitest::Test
     rebase_merge_onto_main(origin, dependency_head)
 
     When
-    rebase = Dev::Plan::Rebase.new(git: Dev::Lifecycle::Git.new(root: clone), base: "main")
+    rebase = rebase_onto_main(clone)
     rebase.start!
 
     Then "the fork point is the dependency's head — lifted: the merge-base is beneath it, main holding the patches under other shas; the two own commits squashed — the dependency's message never taken — and replayed without a conflict"
@@ -282,7 +283,7 @@ class Dev::Plan::RebaseTest < Minitest::Test
     origin, clone = fixture
     commit(clone, "thing.txt", "thing\n", "add thing")
     advance_main(origin, "other.txt", "other\n")
-    rebase = Dev::Plan::Rebase.new(git: Dev::Lifecycle::Git.new(root: clone), base: "main")
+    rebase = rebase_onto_main(clone)
     rebase.start!
 
     When
@@ -293,6 +294,16 @@ class Dev::Plan::RebaseTest < Minitest::Test
   end
 
   private
+
+  # The rebase under test: the clone's branch onto `main`, the base's
+  # fetch under a repository lock kept under the test's dir (dev#1368).
+  #
+  # @param clone [Pathname]
+  # @return [Dev::Plan::Rebase]
+  def rebase_onto_main(clone)
+    lock = Dev::Plan::RepositoryLock.new(locks: Dev::Plan::LockDir.new(dir: @dir / "repos"), owner_repo: "d3mlabs/demo")
+    Dev::Plan::Rebase.new(git: Dev::Lifecycle::Git.new(root: clone), base: "main", repository_lock: lock)
+  end
 
   # A bare origin with `main` (README.md, shared.txt of three lines) and a
   # clone of it on the node's branch, one commit behind nothing yet.

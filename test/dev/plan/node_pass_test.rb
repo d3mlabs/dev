@@ -264,6 +264,15 @@ class StandingCheckout < Dev::Plan::NodeCheckout
   end
 end
 
+# The repository lock of a worktree or rebase with no repository beneath:
+# keyed to a checkout nowhere, never held, since the doubles over it make
+# no git move.
+class NowhereLock < Dev::Plan::RepositoryLock
+  def initialize
+    super(locks: Dev::Plan::LockDir.new(dir: Pathname("/nowhere")), owner_repo: "d3mlabs/nowhere")
+  end
+end
+
 # A rebase as a rework pass drives it (dev#1333), scripted: stopped on
 # `conflicts` or applied when the worktree starts it; continued or
 # aborted on the pass's word, each move logged. A `refusal` is what
@@ -272,7 +281,7 @@ class ScriptedRebase < Dev::Plan::Rebase
   BASE_HEAD = "feedface00000000feedface00000000feedface"
 
   def initialize(base:, log:, conflicts: [], refusal: nil)
-    super(git: Dev::Lifecycle::Git.new(root: Pathname("/nowhere")), base: base)
+    super(git: Dev::Lifecycle::Git.new(root: Pathname("/nowhere")), base: base, repository_lock: NowhereLock.new)
     @log = log
     @refusal = refusal
     @conflicts = conflicts
@@ -307,7 +316,7 @@ class ReworkWorktree < Dev::Plan::NodeWorktree
 
   def initialize(path:, branch:, sha:, rebase:, log:, changes: [true], carried: nil, withheld: nil)
     base = Dev::Plan::NodeWorktree::Base.new(branch: "main", sha: sha, stacked: [], gone: [], default_branch: "main")
-    super(git: Dev::Lifecycle::Git.new(root: path), branch: branch, base: base)
+    super(git: Dev::Lifecycle::Git.new(root: path), branch: branch, base: base, repository_lock: NowhereLock.new)
     @rebase = rebase
     @log = log
     @changes = changes
@@ -1626,11 +1635,16 @@ class Dev::Plan::NodePassTest < Minitest::Test
     agent: ScriptedAgent.new(write: { "x" => "x\n" }), clone:)
     node_pass(
       store: store, issues: issues, pull_requests: pull_requests, agent: agent, ui: RecordingUi.new,
-      checkout: Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone)),
+      checkout: Dev::Plan::NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: clone), repository_lock: repository_lock),
       toolchain: Dev::Plan::WorktreeToolchain.new(
         dev: [fake_dev.to_s], err: StringIO.new, containers: Dev::BuildContainer.new(engine: FakeContainerEngine.new, ui: RecordingUi.new),
       ),
     )
+  end
+
+  # The clone's repository lock, under the test's dir (dev#1368).
+  def repository_lock
+    Dev::Plan::RepositoryLock.new(locks: Dev::Plan::LockDir.new(dir: @dir / "repos"), owner_repo: REPO)
   end
 
   # Where the pass's worktree for the node lives under the clone.

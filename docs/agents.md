@@ -1263,7 +1263,16 @@ another's dispatch-to-listing window; the one waiting says so once
 (`waiting for another driver of plans#106 on this machine to end its
 pass — \`dev plan watch\` lists it`), and a starting driver sweeps the
 tick locks nobody holds as it sweeps the node locks. The lock is the
-machine's answer to the stub's `plan-tick-<plan>` group. `--local`
+machine's answer to the stub's `plan-tick-<plan>` group. The third
+lock is the pass's, not the driver's: the **repository lock** under
+`plan-repos`, one per checkout, which a pass holds for each write it
+makes to the checkout's shared `.git` — the fetch and `worktree add`
+that stand its worktree, a push's fetch, a rework's base fetch — so
+several passes dispatched together on one checkout, of this plan or
+any other, never race `refs/remotes/origin/<branch>` into `cannot lock
+ref`; a pass waiting on it says so once (`waiting for another pass's
+write to the checkout's shared .git — lock <path>`), and it is never
+held across the agent's run. `--local`
 implies `--watch`: a node finishes inside the
 driver, so the loop runs until the tally — and ticks as any watching
 driver does, the passes' output streaming on between ticks. A failed
@@ -1761,10 +1770,19 @@ finished (its tally is in) or is abandoned (its pid is gone) and whose
 newest file is older than the cache TTL — `Dev::CacheTtl::DEFAULT`,
 seven days, the span `dev cache gc` judges an unused tree by; there is
 no setting and no verb for it. A running record is never removed,
-whatever its age. The same start removes every node lock file under
-`$XDG_STATE_HOME/dev/plan-locks` and every tick lock under
-`plan-ticks` no process holds: each is taken non-blocking and removed
-only under the lock the sweep got, so a lock a driver holds stays. `dev plan watch` shows each record's age — since
+whatever its age. The same start removes every lock file no process
+holds under the three lock directories beside the records: the node
+locks under `$XDG_STATE_HOME/dev/plan-locks` (one per node, held for
+its pass's life), the tick locks under `plan-ticks` (one per plan, held
+for one pass of a local driver) and the repository locks under
+`plan-repos` (one per checkout, `<owner>--<repo>.lock`, held by a pass
+for each write it makes to that checkout's shared `.git` — the base
+fetch and `worktree add` that stand its worktree, the push's fetch, a
+rework's base fetch — so passes of any plans standing up together on
+one checkout never race `refs/remotes/origin/<branch>`; a pass waiting
+on it says so on its log line, naming the path). Each is taken
+non-blocking and removed only under the lock the sweep got, so a lock
+a driver or a pass holds stays. `dev plan watch` shows each record's age — since
 its last write — and says *next build removes it* on the ones the next
 start sweeps, so a failed pass's log is announced before it goes; the
 kept worktree, not the record, is the durable trace of a failure.

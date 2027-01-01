@@ -36,6 +36,7 @@ require_relative "github_pull_requests"
 require_relative "github_runs"
 require_relative "in_process_executor"
 require_relative "jobs_cap"
+require_relative "lock_dir"
 require_relative "node_checkout"
 require_relative "node_job"
 require_relative "issue_locks"
@@ -49,6 +50,7 @@ require_relative "provenance"
 require_relative "pull_request"
 require_relative "reach_mirror"
 require_relative "read_meter"
+require_relative "repository_lock"
 require_relative "requester"
 require_relative "resumable_mark"
 require_relative "rework_ledger"
@@ -313,6 +315,10 @@ module Dev
       #   local driver holds for each pass (plans#139), under the state home
       #   beside the node locks by default — resolved on first use, through
       #   the guard, as the node locks are
+      # @param repository_locks [Dev::Plan::LockDir, nil] the per-checkout locks a
+      #   pass holds for each write to a shared `.git` (dev#1368), under the
+      #   state home beside the node and tick locks by default — resolved on
+      #   first use, through the guard, as they are
       # @param checkouts [Dev::Plan::Checkouts, nil] where this machine's checkouts
       #   of other repos are — under `$DEV_CD_ROOT` by default, resolved on first
       #   use through the host-probe guard, since the search root is this machine's
@@ -349,6 +355,7 @@ module Dev
           build_records: T.nilable(BuildRecords),
           node_locks: T.nilable(IssueLocks),
           tick_locks: T.nilable(IssueLocks),
+          repository_locks: T.nilable(LockDir),
           checkouts: T.nilable(Checkouts),
           screen_factory: T.nilable(ScreenFactory),
           dev: T::Array[String],
@@ -361,13 +368,14 @@ module Dev
       def initialize(project_root:, ui:, command_line: CommandLine.new, workspace: nil, issues: nil,
                      settings: nil, merge_base: nil, host_service: nil, store: nil, pull_requests: nil, agent: nil,
                      node_pass: nil, executor_factory: nil, runs: nil, workflow_runs: nil, build_records: nil, node_locks: nil,
-                     tick_locks: nil, checkouts: nil, screen_factory: nil, dev: ChildDev::OWN_DEV, clock: Orchestrator::DEFAULT_CLOCK,
-                     poll_interval: POLL_INTERVAL, sleeper: DEFAULT_SLEEPER, drivers: DriverProcess)
+                     tick_locks: nil, repository_locks: nil, checkouts: nil, screen_factory: nil, dev: ChildDev::OWN_DEV,
+                     clock: Orchestrator::DEFAULT_CLOCK, poll_interval: POLL_INTERVAL, sleeper: DEFAULT_SLEEPER, drivers: DriverProcess)
         @project_root = project_root
         @ui = ui
         @build_records = build_records
         @node_locks = node_locks
         @tick_locks = tick_locks
+        @repository_locks = repository_locks
         @checkouts = checkouts
         @dev = dev
         @clock = clock
@@ -1988,7 +1996,7 @@ module Dev
       sig { returns(Checkouts) }
       def checkouts
         @checkouts ||= HostProbeGuard.probe("the search root (Checkouts.default_search_root)", inject: "checkouts:") do
-          Checkouts.new(project_root: @project_root, origin_repo: @workspace.origin_repo)
+          Checkouts.new(project_root: @project_root, origin_repo: @workspace.origin_repo, repository_locks: repository_locks, waiting: repository_wait)
         end
       end
 
@@ -2029,6 +2037,30 @@ module Dev
         end
       end
 
+      # This machine's per-checkout repository locks (dev#1368), resolved
+      # on first use as the tick locks are: the one dir a pass holds its
+      # checkout under for each write to the shared `.git` and a starting
+      # driver sweeps. Keyed by checkout, not issue — a `LockDir` the
+      # `RepositoryLock` of each checkout names its file in.
+      #
+      # @return [LockDir]
+      sig { returns(LockDir) }
+      def repository_locks
+        @repository_locks ||= HostProbeGuard.probe("the state home (IssueLocks.repos_dir)", inject: "repository_locks:") do
+          LockDir.new(dir: IssueLocks.repos_dir(env: ENV.to_h))
+        end
+      end
+
+      # How a pass waiting on a checkout's repository lock says so: one
+      # line naming the lock's path, as a driver waiting on a tick lock
+      # does, so the pass's log says what it is waiting for and where.
+      #
+      # @return [Proc] told the lock's path once before the wait
+      sig { returns(LockDir::Waiting) }
+      def repository_wait
+        ->(path) { @ui.note("{{i}} waiting for another pass's write to the checkout's shared .git — lock #{path}") }
+      end
+
       # How a local driver's pass holds its plan (plans#139): under the
       # machine's tick lock on the plan, told once when another driver of
       # the plan holds it — the wait ends as that driver's pass does, so
@@ -2050,7 +2082,7 @@ module Dev
       # builds is bounded here, the one moment something already runs
       # for every build. Finished and abandoned records older than the
       # cache TTL go — a running one stays whatever its age — and so does
-      # every node lock and tick lock no process holds; nothing is said,
+      # every node, tick and repository lock no process holds; nothing is said,
       # since `dev plan watch` names what the next start removes before
       # it does.
       # The plan files a driver left under `.cursor/plans/` go by the
@@ -2065,6 +2097,7 @@ module Dev
         build_records.prune(ttl: RECORD_TTL, now:)
         node_locks.prune
         tick_locks.prune
+        repository_locks.prune
         @reach_mirror.sweep(ttl: RECORD_TTL, now:)
       end
 
@@ -2319,7 +2352,8 @@ module Dev
       end
 
       # The pass, built on first use: its agent launcher reads the layered
-      # settings, which only this verb needs.
+      # settings, which only this verb needs. Its checkout is this one,
+      # under the machine's repository lock on this repo (dev#1368).
       #
       # @return [NodePass]
       sig { returns(NodePass) }
@@ -2327,7 +2361,10 @@ module Dev
         @node_pass ||= NodePass.new(
           ui: @ui, graph_reader: @graph_reader, store: @store, issues: @issues, pull_requests: @pull_requests,
           provenance: Provenance.new(issues: @issues),
-          checkout: NodeCheckout.new(git: Dev::Lifecycle::Git.new(root: @project_root)),
+          checkout: NodeCheckout.new(
+            git: Dev::Lifecycle::Git.new(root: @project_root),
+            repository_lock: RepositoryLock.new(locks: repository_locks, owner_repo: @workspace.origin_repo, waiting: repository_wait),
+          ),
           toolchain: WorktreeToolchain.new,
           agent: @agent || Dev::Agent::Accessor.new(settings: @settings),
         )
