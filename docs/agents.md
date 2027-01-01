@@ -38,19 +38,19 @@ pull refuses, naming both.
 
 | Verb | What it does |
 |---|---|
-| `dev plan new "<title>" [--blank] [--org \| --repo <owner/repo>] [--parent <ref>] [--blocked-by <ref>]...` | Create an issue and a linked plan — in this repo, the org plans repo (`--org`), or the repo `--repo` names (`owner/repo`, or a bare `repo` under `default_org`): a node of a plan whose work lands elsewhere, filed from this checkout. Templated from dev's bundled tech-design template, whichever repo it lands in; `--blank` scaffolds only the title. `--parent` makes it a native sub-issue of that plan and prefills Background with the parent's anchors and Out with its other children; each `--blocked-by` adds a blocked-by edge and a Consumes placeholder. |
-| `dev plan link <ref> [<file>]` / `link <file> [--org \| --repo <owner/repo>]` `[--parent <ref>] [--blocked-by <ref>]...` | Attach a draft to an existing issue in any repo, or create an issue from it where `new` would; placed the same way. `--repo` beside a ref is refused: the ref names its repo. |
+| `dev plan new "<title>" [--blank] [--org \| --repo <owner/repo>] [--parent <ref>] [--blocked-by <ref>]...` | Create an issue and a linked plan — in this repo, the org plans repo (`--org`), or the repo `--repo` names (`owner/repo`, or a bare `repo` under `default_org`): a node of a plan whose work lands elsewhere, filed from this checkout. Templated from dev's bundled tech-design template, whichever repo it lands in; `--blank` scaffolds only the title. `--parent` makes it a native sub-issue of that plan and prefills Background with the parent's anchors and Out with its other children; each `--blocked-by` adds a blocked-by edge and a Consumes placeholder. The plan is created unheld and unassigned: nobody drives it until it is assigned. |
+| `dev plan link <ref> [<file>]` / `link <file> [--org \| --repo <owner/repo>]` `[--parent <ref>] [--blocked-by <ref>]...` | Attach a draft to an existing issue in any repo, or create an issue from it where `new` would; placed the same way, and unheld the same way. `--repo` beside a ref is refused: the ref names its repo. |
 | `dev plan pull <ref> [--merge] [--org]` | Fetch the issue body; 3-way merge when both sides changed. Any ref form: `pull ai-flow#268` from a dev checkout writes `gh-ai-flow-268-<slug>.plan.md` with `issue: d3mlabs/ai-flow#268` in its header — the file is named by the ref's repo, so one number in two repos never collides. A split plan's native sub-issues (open/closed, assignee, blocked-by) are rendered under the body as a read-only section, refreshed on every pull, and the header's `store:` block is written whole from what the store read (see above). |
 | `dev plan push [<file>\|<ref>] [--org] [--force]` | Update the issue body. A ref finds the linked plan by its repo and number (`push 268` with only ai-flow#268 pulled is refused naming `d3mlabs/dev#268`, the ref to pull first). Refuses to overwrite newer remote edits. Never sends the sub-issues section. A plan with nodes pushes through the drift report: the nodes whose linked sections changed are listed, and the push refuses while one of them is dispatched or running unless `--force` (see [Drift](#drift)). After the update, the `blocked_by` edges the body's Consumes entries name and the issue lacks are written, then `graph --check` runs over the pushed issue's reach and each failure prints as a notice; the push never refuses on one. |
 | `dev plan status` | clean / ahead / behind / diverged, per linked plan. |
-| `dev plan graph <ref> [--reach] [--deep] [--check] [--json]` / `graph --org […]` | The plan printed — what an agent, a script or a pipe reads, where `open` draws: the plan's DAG read off GitHub, every node of the ref's subtree in topological order with its derived state, blockers and links, the ready set, the check findings; `--reach` adds what the subtree waits on, across plans. See [The graph](#the-graph). |
-| `dev plan open <ref> [--reach] [--local]` | The plan on the terminal — the front door to [the board](#the-board): a driver of the ref started paused and the board over it, every node and finding drawn, nothing dispatched until `b`, the ref's hold kept. The driver dispatches to the pools as `build` does, or runs the nodes here under `--local`; either way it pulls every node it reached into `.cursor/plans/` before its first pass and refreshes those files after every pass. `q` with nothing in flight ends the driver; with a pass in flight it detaches. Needs a terminal; off one, refuses naming `graph`. See [Opening a plan](#opening-a-plan). |
+| `dev plan graph <ref> [--reach] [--deep] [--check] [--json]` / `graph --org […]` | The plan printed — what an agent, a script or a pipe reads, where `open` draws: the plan's DAG read off GitHub, every node of the ref's subtree in topological order with its derived state, its driver (` — driver <login>`, ` — no driver`), blockers and links, the ready set, the check findings; `--reach` adds what the subtree waits on, across plans. See [The graph](#the-graph). |
+| `dev plan open <ref> [--reach] [--local]` | The plan on the terminal — the front door to [the board](#the-board): a driver of the ref started paused and the board over it, every node and finding drawn, nothing dispatched and nothing claimed until `b`, the ref's hold kept. A plan nobody drives says `b` claims it; a plan another identity drives opens in observe mode, drawn and never driven from here. The driver dispatches to the pools as `build` does, or runs the nodes here under `--local`; either way it pulls every node it reached into `.cursor/plans/` before its first pass and refreshes those files after every pass. `q` with nothing in flight ends the driver; with a pass in flight it detaches. Needs a terminal; off one, refuses naming `graph`. See [Opening a plan](#opening-a-plan). |
 | `dev plan split <ref> [--apply] [--model <id>]` | Decompose a plan into the nodes that build it: the agent proposes, the proposal is staged in the plan's `## Subtasks` section (one line per node) with a draft plan file per node beside the pulled plan, the staged plan is judged by `graph --check`, and `--apply` creates the nodes as sub-issues with their `blocked_by` edges, blockers first, rewriting the section as the map of slugs to issues. See [Splitting a plan](#splitting-a-plan). |
-| `dev plan build <ref> [--reach] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json]` | Drive a plan: every node of the ref's subtree run as its blockers finish — `--reach` follows the blockers into other plans — each node as a `build-node` pass dispatched to its repo's plan workflow (`--local`: run in its checkout on this machine), each sub-plan as a driver of its own; under `--watch` or `--local` the driver is a process of its own that `q` leaves building while a pass is in flight (and ends, as `stop` would, when nothing is) and Ctrl-C stops; on a terminal the local driver stays driving through a lull until the plan is complete. Lifts the hold on the ref first. See [Driving a plan](#driving-a-plan). |
-| `dev plan build-node <plan> <node> [--model <id>] [--local] [--rework]` | One node's agent pass in this checkout: the brief from the plan, one `dev agent run`, and one of two ends — a PR on `ai/<n>-…`, or the node closed as completed under the agent's `Complete:` reason; a pass that leaves neither fails. `--rework` is the pass on the node's existing PR branch, rebased onto its base, under a job or `--local` alike. See [Building a node](#building-a-node). |
+| `dev plan build <ref> [--reach] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json]` | Drive a plan as one identity: every leaf of the ref's subtree, at any depth, run as its blockers finish — `--reach` follows the blockers into other plans — each as a `build-node` pass dispatched to its repo's plan workflow (`--local`: run in its checkout on this machine); a sub-plan is derived from its nodes and never started. Claims the ref first when nobody drives it, refuses it when another identity does, then lifts its hold; starts only the leaves it drives. Under `--watch` or `--local` the driver is a process of its own that `q` leaves building while a pass is in flight (and ends, as `stop` would, when nothing is) and Ctrl-C stops; on a terminal the local driver stays driving through a lull until the plan is complete. See [Driving a plan](#driving-a-plan). |
+| `dev plan build-node <plan> <node> [--model <id>] [--local] [--rework]` | One node's agent pass in this checkout: the brief from the plan, one `dev agent run`, and one of two ends — a PR on `ai/<n>-…`, or the node closed as completed under the agent's `Complete:` reason; a pass that leaves neither fails. Under a job the pass reads its driver and its requester off the dispatch (`DEV_PLAN_DISPATCH_DRIVER`, `DEV_PLAN_REQUESTER`) and names both in the node's mark. `--rework` is the pass on the node's existing PR branch, rebased onto its base, under a job or `--local` alike. See [Building a node](#building-a-node). |
 | `dev plan watch [<ref> \| <dispatch id>]` | This machine's builds — `build --local`'s and `build --watch`'s: the listing, newest first (a running build whose driver is paused listed as `paused`), or the board of one — the newest build of a ref, or a build by its dispatch id — re-attached from the record its driver writes; `q` leaves the board — the driver building while a pass is in flight, ended when nothing is. See [The board](#the-board). |
 | `dev plan stop <ref> \| <dispatch id>` | Stop a detached build — the newest build of a ref, or a build by its dispatch id — as Ctrl-C at its watcher would: the driver ends its passes (a dispatched driver leaves its runs to GitHub) and writes its tally, which is printed. A build whose driver is not running is refused. See [The board](#the-board). |
-| `dev plan hold <ref>` / `dev plan resume <ref>` | Put the `held` label on an issue / take `held` and `failed` off it, saying which. A held node never runs; a held plan holds every node under it; a node whose pass failed carries `failed` until `resume` clears it. `new` and `link` hold the plan they create; `build <ref>` lifts both marks on its ref alone. |
+| `dev plan hold <ref>` / `dev plan resume <ref>` | Put the `held` label on an issue / take `held` and `failed` off it, saying which. A held node never runs; a held plan holds every node under it; a node whose pass failed carries `failed` until `resume` clears it. The hold is the owner's pause and the split's review gate (`split --apply` holds an unheld plan before its first node); `new` and `link` set none — an unassigned plan is not driven, so there is nothing to park. `build <ref>` lifts both marks on its ref alone. |
 | `dev plan apply-workflows <pr> [--dry]` | Push the workflow patch a dispatched pass withheld — the changes under `.github/workflows/**` it could not push as the App — onto the PR's head with your credentials, and lift the `workflows-patch` label; `<pr>` is `owner/repo#n`, `repo#n`, `n` or the PR's URL. `--dry` prints the patch and the files it touches. See [The workflow patch](#the-workflow-patch). |
 | `dev plan init` | Write or refresh the plan workflow stub at `.github/workflows/dev-plan.yml` (see [The plan workflow stub](#the-plan-workflow-stub)). Only a file still carrying dev's marker comment is overwritten; drop the marker to own it. Review with `git diff`, then commit. |
 
@@ -145,8 +145,9 @@ prints nothing after the pushed line.
 ### The plan workflow stub
 
 `.github/workflows/dev-plan.yml` is the job a `dev plan build` driver
-dispatches on the repo, once per node of a plan that lands here and once
-per sub-plan whose driver it delegates. The stub is dev's
+dispatches on the repo, once per leaf of a plan that lands here, at any
+depth — one driver drives the whole tree, and a sub-plan is derived,
+never started. The stub is dev's
 `share/workflows/dev-plan.yml` verbatim, as the lifecycle stub is: the
 `workflow_dispatch` inputs, `run-name`, `concurrency`, read-only
 `permissions`, and one job `uses:
@@ -157,39 +158,62 @@ carrying the `runner` label. dev is an adopter too: its own
 `.github/workflows/dev-plan.yml` is the stub `dev plan init` wrote, which
 is why the body is not at the stub's path as the lifecycle body is.
 
-Inputs (`Dev::Plan::DispatchWorkflow`, nine of GitHub's ten): `plan` and
-`node` as `owner/repo#n` (both required: a sub-plan is never dispatched,
-plans#139; a stub from before it still sends an empty `node`, which the
-body runs one release under a `::warning::` before refusing it),
-`bases` (the node's dependencies' PR heads, comma-separated),
-`requester`, `id` (the dispatch id the driver minted), `model` (passed
-through from `--model`), `driver_run` (the driver's run URL, empty from a
-laptop), `runner`, and `rework` — `true` for a rework of the node's PR
-(*A conflicting or red PR*, below), which the body runs as `build-node
---rework` and for which the node's open PR is the input, not a sign of
-work underway. The body hands the verb every input but `runner` on the
-environment as `DEV_PLAN_*` (`DEV_PLAN_DISPATCH_ID` for `id`). A build
+Inputs (`Dev::Plan::DispatchWorkflow`, all ten of GitHub's ten — the
+next input retires one first): `plan` and `node` as `owner/repo#n` (both
+required: a sub-plan is never dispatched, plans#139; a stub from before
+it still sends an empty `node`, which the body runs one release under a
+`::warning::` before refusing it), `bases` (the node's dependencies' PR
+heads, comma-separated), `requester` (the logins the build is for,
+comma-separated — the node's human assignees, else its plan's, else the
+ticking event's sender, else the driver; requested as reviewers on the
+PR, a machine user never, and named on the node's start comment),
+`driver` (the GitHub login the driver drives as — `plan.driver`, or the
+token's login on a laptop — recorded in the start comment beside the
+requester; required, so a stub from before the input is refused by the
+verb naming `dev plan init`), `id` (the dispatch id the driver minted),
+`model` (passed through from `--model`), `driver_run` (the driver's run
+URL, empty from a laptop), `runner`, and `rework` — `true` for a rework
+of the node's PR (*A conflicting or red PR*, below), which the body runs
+as `build-node --rework` and for which the node's open PR is the input,
+not a sign of work underway. The body hands the verb every input but
+`runner` on the environment as `DEV_PLAN_*` (`DEV_PLAN_DISPATCH_ID` for
+`id`, `DEV_PLAN_DISPATCH_DRIVER` for `driver` — apart from
+`DEV_PLAN_DRIVER`, which is the machine's own `plan.driver`). A build
 dispatch never sends `rework`, so a stub from before the input keeps
 building; a rework dispatched to one is GitHub's refusal naming the
 input, and `dev plan init` there refreshes the stub.
 
 `workflow_dispatch` returns no run id, so the run is named from the
 inputs and the driver finds it by that name (`Dev::Plan::Dispatch#run_name`
-computes the same string): `plan build-node <plan> <node> <id>`, or `plan
-build <plan> <id>` for a driver. The concurrency group
-(`Dispatch#concurrency_group`) is `plan-node-<node>` for a node and
-`plan-<plan>` for a driver, `cancel-in-progress: false`: GitHub queues a
-second dispatch of one node behind the first, and the job's first step
-after setup exits *already underway* — no mark, the driver watches the
-other run — when an open PR on `ai/<n>-…` or an earlier in-progress run
-of the same name exists. A surface running a driver in its own job
-declares `plan-<plan>` on that job so GitHub serialises it with a
-dispatched driver of the same plan (ai-flow#255).
+computes the same string): `plan build-node <plan> <node> <id>`. The
+driver lists the node's runs under that name *before* it dispatches: one
+in flight is the node's run, and nothing starts — two relays of one
+identity converge on one pass. Two concurrency groups stand behind that
+read, keyed on the two things a driver works on. `plan-node-<node>`
+(`Dispatch#concurrency_group`), the stub's, `cancel-in-progress: false`:
+GitHub queues a second dispatch of one node behind the first, and the
+job's first step after setup exits *already underway* — no mark, the
+driver watches the other run — when an open PR on `ai/<n>-…` or an
+earlier in-progress run of the same name exists; the backstop for the
+window between a dispatch and its listing. `plan-tick-<plan>` is the
+group a job that runs a driver's pass of the plan declares — one job per
+tick, in the relay's own workflow — so two ticks of one plan queue and
+never dispatch inside one another's window; it is not this job's group,
+since a node's pass is not a tick and the group on it would run a plan's
+leaves one at a time. On a machine, the same serialisation is the plan's
+tick lock (*The executor*, below).
 
 Two identities, as in the lifecycle workflow: the job's own token reads
 (checkout, the PR and run listings) and writes nowhere; the identity step
 mints the App token from the adopter's secrets and hands the verb step
-alone `GH_TOKEN`. dev never holds the key. A dispatch creates no branch:
+alone `GH_TOKEN`. dev never holds the key. The App is the pass's
+*writer* — the PR's author is `ai-flow[bot]`, every mark is its — and
+never its driver: the driver is the `driver` input's login, and
+`@d3mlabs-buildhost`, the org's build user, drives and never writes. A
+pass under either writer may not push `.github/workflows/**` (*The
+workflow patch*, below): a workflow a pass wrote would run on its
+branch's next push with the repo's secrets, before any review. A
+dispatch creates no branch:
 the stub runs on the default branch and `dev plan build-node` fetches its
 bases.
 
@@ -216,13 +240,15 @@ What `<ref>` shows is its **subtree** — what a bare `build <ref>` drives
 **reach**: the subtree plus, transitively, every node its nodes are
 blocked by, in whatever plan — what `build --reach` drives. One row per
 node, in topological order — the state's glyph and word, the ref, the
-title, the PR or run link; what explains the state (what blocks the
-node, what holds it) is a line of its own under the row, at the title
-column behind `↳`, so a long title never pushes it off the edge:
+title, the node's driver (` — driver <login>`, or ` — no driver`; *The
+driver*, under *Driving a plan*), the PR or run link; what explains the
+state (what blocks the node, what holds it) is a line of its own under
+the row, at the title column behind `↳`, so a long title never pushes it
+off the edge:
 
 ```
-🟢 ready       ai-flow#252  Executor port (plans#105)
-⛔ blocked     ai-flow#253  Drive
+🟢 ready       ai-flow#252  Executor port (plans#105) — driver d3mlabs-buildhost
+⛔ blocked     ai-flow#253  Drive — driver d3mlabs-buildhost
                             ↳ blocked by ai-flow#231 (ready), ai-flow#252 (ready)
 ```
 
@@ -256,15 +282,16 @@ every open plan of the org plans repo and takes no ref.
 | `no_changes` | ➖ | closed as not planned, by a person; a pass never closes a node this way (a pass that changed nothing and stated no completion fails instead) |
 | `built` | 🛠️ | an open PR on its `ai/<n>-…` branch |
 | `running` / `queued` | ⏳ / 🕒 | its run is in progress / accepted and waiting — the executor's fact |
-| `held` | ⏸️ | the `held` label on the node, or on its plan's root (*held by its plan*) — set by `new`/`link` at creation and by `hold`, lifted by `resume` or by `build` on its own ref |
+| `held` | ⏸️ | the `held` label on the node, or on its plan's root (*held by its plan*) — set by `hold` and by `split --apply` on an unheld plan, lifted by `resume` or by `build` on its own ref; the owner's pause and the split's review gate, never a statement of who drives |
 | `failed` | ❌ | the `failed` label on the node — set by its pass beside the ❌ comment, lifted by `resume` or by `build` on its own ref, taken off by the next pass at its ⏳; under the label, a latest run that failed without exiting — killed, or gone with its driver — or a failed run on GitHub, which says nothing of how its pass ended: the executor's fact, for a pass that could not write the label. A local pass that exited is judged by its label alone, so a node `resume` lifted runs again whatever its last record says |
 | `busy` | 🔒 | its latest run exited 75 (`EX_TEMPFAIL`) — the executor's fact |
-| `unmarked` | ⌛ | a leaf whose latest run succeeded and whose mark — the PR or the completed closure its pass left — the store has yet to show; the row says so (*its pass succeeded — the PR or completed closure it left is not yet read*), and the driver does not start it again in the gap. The executor's fact, for a leaf alone: a sub-plan's run is its driver's, and its success says nothing of the nodes |
+| `unmarked` | ⌛ | a leaf whose latest run succeeded and whose mark — the PR or the completed closure its pass left — the store has yet to show; the row says so (*its pass succeeded — the PR or completed closure it left is not yet read*), and the driver does not start it again in the gap. The executor's fact, for a leaf alone: a sub-plan has no run, and is derived from its nodes |
 | `blocked` | ⛔ | a blocker that is none of done, no_changes, built on a PR that can merge; each named with why |
 | `manual` | ✋ | the `manual` label (set by `split --apply` on a `manual` entry of the plan's `## Subtasks`, or by hand), nothing left to wait for |
 | `placeholder` | ⚠️ | open and unblocked, in a repo this machine has no checkout of — the executor's fact; `dev plan build` alone derives it |
 | `rework` | 🔁 | built, its PR 💥 `conflicting` or ❌ `red`, the last commit on its branch a pass of this driver's, and the passes spent on the PR under the checkout's `plan: rework:` cap (three unsaid) — a local `dev plan build` derives it and dispatches it as it does a `ready` node; a sub-plan with a `rework` node reads `rework` |
-| `ready` | 🟢 | open, unblocked, nothing dispatched |
+| `driven-by` | 🪪 | a leaf that would be ready, under a driver whose identity is not the leaf's driver — another login's (``driven by `alice` ``) or nobody's (*no driver — not driven until one is assigned*): the driver's refusal to start what it does not drive. The relay's fact, for a leaf alone: `graph` and a pass's preflight derive under no identity and never show it, while the board derives under its driver's record identity and shows it as the pass would; a sub-plan is `ready` while any leaf under it is this driver's, `driven-by` when every startable leaf is another's. Every other state outranks it — a held, blocked, manual, built or running leaf reads the same whoever drives it |
+| `ready` | 🟢 | open, unblocked, nothing dispatched — and, under a driver, driven by it |
 
 A blocker that is `built` is a base, not a wait, when its PR can merge:
 its dependent stacks on the open PR. The PR's standing is read with the
@@ -337,7 +364,8 @@ to read. Schema `dev-plan-graph/1`:
     { "ref": "d3mlabs/ai-flow#252", "title": "Executor port", "repo": "d3mlabs/ai-flow",
       "plan": "d3mlabs/plans#105", "state": "ready", "glyph": "🟢", "reason": null, "depth": 0,
       "manual": false, "templated": true, "sub_plan": false, "external": true,
-      "blocked_by": [], "pr": null, "run": null, "assignees": [] }
+      "blocked_by": [], "pr": null, "run": null, "assignees": [],
+      "driver": "d3mlabs-buildhost", "requester": ["alice"] }
   ],
   "ready": ["d3mlabs/ai-flow#252"],
   "critical_path": ["d3mlabs/ai-flow#231", "d3mlabs/ai-flow#253"],
@@ -348,7 +376,11 @@ to read. Schema `dev-plan-graph/1`:
 `glyph` is the state's, from the table above; `depth` is the longest
 blocker chain under the node, for ordering; `critical_path` the longest
 chain among the shown nodes; `external` marks a node outside the ref's
-subtree. The code is `Dev::Plan`: `Plan`,
+subtree; `driver` is the login that drives the node (null for none) and
+`requester` the logins a pass of it is for — the node's human assignees
+less its driver, else its plan's up the ancestors, else the driver; null
+when nothing names one (*Three roles on a pass*, under *Driving a
+plan*). The code is `Dev::Plan`: `Plan`,
 `Node`, `Edge`, `State`, `Reach`, the derivation and the `Plan::Store`
 port form a core that requires only itself and the standard library;
 `GitHubStore` (one GraphQL query per plan through `gh api graphql`) is
@@ -531,12 +563,17 @@ brief as the prompt, and leaves one of two ends on GitHub — a PR, or the
 node closed as completed under the agent's stated reason — or fails
 when the agent left neither. `<node>` is the plan itself
 for a leaf (a plan with no sub-issues). In a job the dispatch inputs
-arrive on the environment (`DEV_PLAN_REQUESTER`, `DEV_PLAN_DISPATCH_ID`,
-`DEV_PLAN_BASES`, `DEV_PLAN_MODEL`, `DEV_PLAN_DRIVER_RUN`) and the run is
-read from GitHub's own variables; `--local` runs the same pass on this
-machine with the token's user as the requester, a fresh dispatch id, and
-the bases derived from the node's built blockers. Outside a job without
-`--local` the verb refuses, naming the input it lacks.
+arrive on the environment (`DEV_PLAN_REQUESTER`, `DEV_PLAN_DISPATCH_DRIVER`,
+`DEV_PLAN_DISPATCH_ID`, `DEV_PLAN_BASES`, `DEV_PLAN_MODEL`,
+`DEV_PLAN_DRIVER_RUN`) and the run is read from GitHub's own variables —
+the requester and the driver the relay derived and declared, never
+re-derived by the pass; `--local` runs the same pass on this machine for
+the operator, who is then the requester and drives as this machine's
+identity (`plan.driver`, else the token's login), with a fresh dispatch
+id and the bases derived from the node's built blockers. Outside a job
+without `--local` the verb refuses, naming the input it lacks — an empty
+`driver` is a stub from before the input, and the refusal names `dev
+plan init`.
 
 The verb refuses before touching GitHub when the node is not `ready`
 (naming the state and its reason: `is blocked (blocked by dev#1071
@@ -607,9 +644,12 @@ nodes of one repo run at once in two worktrees.
 
 **The result.** The agent's changes are swept into one commit on
 `ai/<n>-<slug>` (a nested checkout's gitlink is left out), the branch
-pushed, and a PR opened on the last base with the requester as
-requested reviewer — or, when the branch already has an open PR, that
-PR's body refreshed. The base is asked of origin as the PR opens, not
+pushed with the trailers `Requested by @a, @b` and `Driver @login` on
+its commit, and a PR opened on the last base whose body ends `Requested
+by @a, @b.` with the requester's humans as requested reviewers — a
+machine user among them (the build user, a `[bot]`) is never asked, the
+pass noting *no review asked … the requester … is a machine user* — or,
+when the branch already has an open PR, that PR's body refreshed. The base is asked of origin as the PR opens, not
 as the worktree was stood: a base whose PR merged while the agent
 worked is a branch GitHub has deleted, so the PR opens on the default
 branch instead, with a note. The
@@ -645,10 +685,14 @@ under its PR.
 
 **Marks.** A pass leaves one comment on the node. After the job's
 *already underway* check, the verb's first GitHub act posts it as a
-three-line blockquote — ⏳ Building with the run link and dispatch id
-(or "on <requester>'s machine" under `--local`), 🎮 Driven by the
-driver's command, 🗣️ Requested by `` `@login` `` (backticked: no
-mention). The driver line names what was run: `dev plan build <plan
+four-line blockquote — ⏳ Building with the run link and dispatch id
+(or "on <driver>'s machine" for a pass with no run: the driver's
+machine, since the requester may be a human who ran nothing), 🎮 Driven
+by the driver's command, 🗣️ Requested by `` `@login` `` (every login of
+the requester, backticked: no mention), 🪪 Driver `` `@login` `` (the
+identity the pass was driven as — always present, so a node started by
+a relay that is not its driver reads off the mark). The driver line
+names what was run: `dev plan build <plan
 number> [--model <id>]` reconstructed from the inputs for a dispatched
 job, `dev plan build <ref> --local [--model <id>]` with the ref as the
 operator typed it (`dev#1078`, `plans#104`, `1078`) for a `build-node
@@ -759,13 +803,21 @@ hold no patch is refused naming both the PR and its node.
 dev plan build <ref> [--reach] [--dry] [--local [--jobs N]] [--watch] [--model <id>] [--json]
 ```
 
-The readiness-driven driver, what ai-flow's `/build` runs: one pass reads
-the ref's graph off GitHub, asks the executor for the runs it knows,
-derives every node's state (the table above), reports each of the
-selection, and starts every selected node whose blockers are done or
-built — a leaf as a `build-node` pass stacked on its blockers' open PRs,
-a sub-plan as a `plan build <sub>` driver of its own. Then, while
-something is left to run, it waits for a run to finish — at most one
+The readiness-driven driver. A **driver** is the identity that drives a
+plan — a GitHub login among its assignees (*The driver*, below) — and a
+process that derives and dispatches for an identity is a **relay**: this
+verb's long driver, a laptop's `open`, the tick jobs plans#121 plans.
+This section says *driver* for the process where the distinction does
+not matter, as the verbs and the board do. One pass reads the ref's
+graph off GitHub, asks the executor for the runs it knows, derives
+every node's state (the table above) under the identity it drives as,
+reports each of the selection, and starts every leaf it drives whose
+blockers are done or built — at any depth, as a `build-node` pass
+stacked on its blockers' open PRs; one driver drives the whole tree,
+and a sub-plan is derived from its nodes and never started
+([plans#139](https://github.com/d3mlabs/plans/issues/139#key-decisions),
+*one driver per tree*). Then, while something is left to run, it waits
+for a run to finish — at most one
 **tick**, this machine's `plan.watch_tick` setting in seconds
 ([Configuration](configuration.md#settings); `DEV_PLAN_WATCH_TICK`, the
 user file, the system file; 30 unset — the machine's and its login's,
@@ -775,8 +827,9 @@ ends on a tally. Nothing is read back between passes: a restarted driver derives
 the same answer from GitHub and the executor — the plan files a local
 driver leaves in `.cursor/plans/` (*The plan's files*, below) are what
 it read, for the editor and the board, never its input — and two
-drivers on one node converge through the executor's lock — a node in
-flight is never started twice. The tick is why a mark made by hand shows: a PR merged
+relays of one identity converge through the executor: a dispatch is
+found by name before one is started, and a node in flight is never
+started twice (*The executor*, below). The tick is why a mark made by hand shows: a PR merged
 on GitHub, an issue closed there, a node's PR opened by another driver
 end no run of this driver's, and a derivation repeated only when a pass
 ends would hold the last pass's answer until an unrelated node
@@ -835,7 +888,7 @@ passing again, the wait stretching as under any idle pass, so a mark
 made by hand — a PR merged, a hold lifted, a `failed` cleared — is read
 within eight ticks and the node it readies dispatched by the pass that
 finds it, as any pass dispatches; a mark made at its board — `h`, `r`,
-`p`, `b`, or `f` asking for a pass — within a second: the wait is
+`a`, `u`, `p`, `b`, or `f` asking for a pass — within a second: the wait is
 slept in one-second slices, each asking whether the record's `wake`
 moved since the pass began, and ends on the touch (dev#1281), the
 next pass the `reconcile` the driver would have run anyway, reading
@@ -877,24 +930,120 @@ No question is asked, on a terminal or off one. `--reach`
 selects the **reach** instead: the subtree plus, transitively, every
 node its nodes are blocked by, in whatever plan; before the first pass
 the verb names each plan it enters and the nodes it runs there (`enters
-plans#105 — runs ai-flow#252`), as information, and an external node of
-the stream carries its own `plan`. Building a leaf and building a leaf
-with its requirements are two operations, and the flag names the
+plans#105 — runs ai-flow#252`) and each plan it waits on with the
+blockers another identity drives there (``waits on plans#107 —
+ai-flow#270 (driven by `alice`)``), as information, and an external
+node of the stream carries its own `plan`. Building a leaf and building
+a leaf with its requirements are two operations, and the flag names the
 second; a build spawns agents and opens PRs, so the verb whose bare form
 could run nodes in a plan the ref does not contain takes a flag for
 that, not a prompt. `--subtree` and `--yes` are gone: bare is the
 subtree, and nothing asks — either spelling is refused naming `--reach`.
 
-**Sub-plans and holds.** A sub-plan the selection covers runs as its own
-driver, and its nodes are reported with their plan on every pass, never
-started by the outer driver; that driver builds the sub-plan's subtree —
-the selection was the operator's, once, at the root, and no driver a
-driver dispatches carries a selection flag. A held issue — `held` on the
-node or on its plan's root — is never started and never lifted by a
-build that recurses into it: `new` and `link` hold the plan they create so nothing runs
-before a human means it; `build <ref>` lifts the hold on its ref alone,
+**The driver.** A node's **driver** is the driving identity among its
+assignees, inherited from the nearest ancestor when it has none; a root
+with none has no driver and is not driven
+([plans#139](https://github.com/d3mlabs/plans/issues/139#key-decisions),
+*the driver is the assignee*). The *driving identity* among an issue's
+assignees (`DriverIdentity.among`) is `d3mlabs-buildhost`, the org's
+build user, when it is one of them — the humans beside it own the work
+and never drive it, as plans#87 has assignees — else the first assignee
+listed, a developer whose laptop drives; `Reach#driver_of` walks up the
+plans the reach loaded as `plan_root_of` does, so a node assigned to
+nobody is its plan's driver's, and a plan handed whole is handed at its
+root. It is the one cross-machine, human-meaningful, GitHub-native fact
+that says who drives: the act a lead performs to hand work to a person
+or an agent (`gh issue edit <n> --add-assignee d3mlabs-buildhost`, the
+board's `a`), an event both the App's receiver and an Actions trigger
+see, and a mark that needs no release on failure — a dead relay leaves
+the owner intact, and the owner's next tick continues from the facts.
+A driver **drives as one declared identity** (*identity is declared*,
+dev#1293): `plan.driver` in dev's settings
+([Configuration](configuration.md#settings); `DEV_PLAN_DRIVER`, the
+user file, the system file the deployment formula installs). Unset
+under a user token, the token's login — a laptop's `gh` login is the
+identity it already writes as, so a laptop declares nothing; unset
+under a token with no user login (a job's App installation token) or
+under a `[bot]` login, which GitHub cannot assign, `build`, `open` and a
+dispatched pass refuse before anything is written, naming the setting
+and its three layers (`DriverIdentity::NotAssignableError`). The
+deployment's system file sets `d3mlabs-buildhost` on every host that
+runs ticks; no host stores a login for it, and no new credential exists.
+The identity is the machine's declaration and the assignee is what it
+is compared against: a pass derives every node under the identity
+(`Derivation` with `identity:`), a ready leaf whose driver is another
+login's — or nobody's — derives 🪪 `driven-by` (*The graph*'s table)
+and is reported, never started, so two relays reading one plan agree on
+every node's driver without asking each other and a driver starts
+nothing it does not drive. **Driving is claiming** (dev#1296): a relay
+that drives a tree it was not handed takes it. `build <ref>` and the
+board's `b` read the ref's driver off the reach — `BoardActs#drive`,
+the one act behind both — and, in order: another identity's is refused
+naming them, nothing written (`Accessor::DrivenByAnotherError`, the
+ref's `driven-by` state event on the stream first, so a `--json` reader
+sees whose the plan is before the exit); nobody's is claimed —
+`Plan::Issues#assign(ref, login)`, one login added beside the issue's
+assignees, and `DriverIdentity.among` over the assignees GitHub answers
+decides whose it is now, another relay's claim that landed first reading
+back as theirs (``is driven by `alice` after the write``) — said in one
+line (``✓ claimed plans#1 for `jp` — its driver until released``); then
+the ref's marks are lifted as `resume` lifts them; then, at a board,
+the record's pause. GitHub silently leaves out a login it cannot
+assign, so the readback is the verdict: a login absent after an
+`assign`, or present after an `unassign`, is
+`Issues::AssigneeUnchangedError`, never a silent success. `--dry` says
+what it would (``would claim plans#1 for `jp` ``; ``plans#1 is driven by
+`alice` — a build would refuse``) and writes nothing; `open` claims
+nothing (*Opening a plan*, below). A `--reach` driver claims as it
+starts: in each pass, under `--reach` alone, every upstream leaf derived
+`driven-by` nobody is claimed — the leaf, the blocker it would start,
+never its plan, which a hand hands whole — the readback put onto the
+reach and the pass derived again, so the states said and the starts
+made carry the claim; a readback naming another relay leaves the leaf
+theirs, `driven-by` them, waited on as an external blocker, never
+started here. `u` on the board releases the driving identity among an
+issue's own assignees (`Issues#unassign`), so a node inherits its
+parent's driver again and a root becomes nobody's.
+
+**Three roles on a pass**, named apart (dev#1293, dev#1298). The
+*driver* is the identity above: the `driver` input of every dispatch,
+`DEV_PLAN_DISPATCH_DRIVER` to the verb, the mark's `🪪 Driver` line and
+the commit's `Driver @login` trailer. The *writer* is the token the pass
+holds — the App on the pool, whose PRs `ai-flow[bot]` authors; the
+operator's `gh` on a laptop — and `@d3mlabs-buildhost` drives and never
+writes. The *requester* is attribution and the PR's reviewer
+(`Plan::Requester`, derived by `Reach#requester_of`): the node's human
+assignees — its assignees less its driver and any machine login, the
+build user or a `[bot]` — else its plan's the same way up the
+ancestors, else the sender of the event that ticked the pass when it
+has one (`DEV_PLAN_REQUESTER` on a relay's environment; the long driver
+has none), else the driver; so a machine login is the requester only as
+the last fallback, and a review is asked of the requester's humans
+alone — the pass notes *no review asked … the requester … is a machine
+user* otherwise. The `requester` input carries every login, comma
+separated; the PR's body ends `Requested by @a, @b.`, the commit the
+`Requested by @a, @b` trailer, the mark `🗣️ Requested by`; `graph
+--json` carries `requester` per node, and a pass with no run reads *on
+<driver>'s machine*, since the requester may be a human who ran nothing.
+
+**Sub-plans and holds.** A sub-plan the selection covers is one node of
+its parent whose state is derived from its own nodes — `ready` while a
+leaf under it is this driver's to start, `done` when every node is —
+and it is never started: the driver of the root starts every leaf of
+its reach at any depth, each reported with its plan on every pass, a
+grandchild leaf starting the pass its blockers are built. There is no
+child driver, no second record and no second stream: one driver, one
+record, one board. A held issue — `held` on the node or on its plan's
+root — is never started and never lifted by a build that recurses into
+it. The hold is the owner's pause and the split's review gate, apart
+from who drives (*The driver*, below): `split --apply` holds an unheld
+plan before its first node so the nodes wait for a review — under an
+assigned plan they would start the moment they exist — while `new` and
+`link` set no hold, since a plan nobody is assigned to is not driven
+and needs no parking; `build <ref>` lifts the hold on its ref alone,
 says so (`✓ lifted the hold on plans#95 — its nodes may run; a held plan
 it reaches stays held.`), and `hold` / `resume` set and lift it by hand.
+A held plan keeps its driver and resumes under the same one.
 A `failed` label is lifted the same way — by `resume`, or by `build
 <ref>` on its own ref (`✓ cleared `failed` on dev#1207 — it may run
 again.`) — and `resume`'s last line names what it lifted (`resumed
@@ -910,11 +1059,12 @@ the first pass, a PR or a closure outranks it; the driver does not retry
 it. A node whose run exited busy keeps that state the same way. A leaf
 whose run succeeded reads `unmarked` while GitHub has yet to show its
 mark, and is not started again: the next read shows the PR or the
-closure. A sub-plan is never unmarked — its run is its driver's, and a
-driver that ended at a lull or its tally leaves the sub-plan derived
-from its nodes, ready again for a driver while a leaf under it is
-(dev#1280's stall, fixed by dev#1291). The driver starts what derives
-`ready`, and reads nothing of a run's outcome itself.
+closure. A sub-plan is never unmarked — it has no run: `Run::Outcome`
+is a pass's outcome and nothing else, and a sub-plan is derived from
+its nodes, ready while a leaf under it is (dev#1280's stall, which a
+child driver's `success` meant, fixed by dev#1291 and dev#1292). The
+driver starts what derives `ready`, and reads nothing of a run's
+outcome itself.
 
 **A conflicting or red PR.** A built node whose PR reads 💥
 `conflicting` (its head does not merge into its base) or ❌ `red` (a
@@ -923,8 +1073,10 @@ up on its own, under a rule (plans#128's phase 1, dev#1338): the node
 derives 🔁 **`rework`** — `Derivation#of_leaf`'s branch for a `built`
 node, through `ReworkRule#verdict` — when the last commit on its branch
 is a pass of this driver's (a pass commits as dev, `dev <dev@d3mlabs>`,
-with a `Requested by @<login>` trailer, and the trailer names the
-driver's requester — the login `dev plan open` read for it) and the
+with the trailers `Requested by @a, @b` and `Driver @<login>`; the
+`Driver` trailer names the identity the pass was driven as — a commit
+from before the trailer, its one `Requested by` login — and a pass is
+this driver's when that login is its identity) and the
 passes spent on the PR are under the cap, the checkout's `plan:
 rework:` in its dev.yml (three unsaid; `ProjectPolicy`). A `rework`
 node is dispatched as a `ready` one is — `State#startable?` admits both
@@ -1022,7 +1174,7 @@ on: a rework it then needs is done by hand, or the patch is applied
 after the rework rather than before. A branch origin no longer has is
 the same refusal as `prepare_rework`'s (`origin no longer has <branch>
 — nothing to rework`). The derivation above is the same rule read
-before any pass: a head commit that is dev's but another requester's
+before any pass: a head commit that is dev's but another driver's
 pass, or a hand's, reads `taken by \`login\`` on the row, and only a
 hand's request dispatches a pass on it.
 
@@ -1030,24 +1182,27 @@ hand's request dispatches a pass on it.
 is a `workflow_dispatch` of the plan workflow stub (`dev-plan.yml`, the
 copy [`dev plan init`](#the-plan-workflow-stub) installs) on the node
 repo's default branch, with the dispatch's inputs — the plan, the node,
-the id, the requester, the runner label from `plan.runner` (the org's
-`ai-build`) and the bases — and the run is found in the listing by the
-name the stub computes from them. A sub-plan is never dispatched
-(plans#139): its leaves are the one driver's, each sent as `build-node
-<sub-plan> <node>` in the sub-plan's repo, and its state is derived from
-theirs; the label comes from the deployment's configuration
-(`DEV_PLAN_RUNNER`), and a build without it refuses and names `--local`
-(`plan.driver_runner`, the retired sub-plan driver's pool, is reported
-as an unused alias this release and dropped the next). The lock is
-GitHub's: the stub's concurrency group is `plan-node-<n>` per node, the body's
-first step exits green *already underway* when an older run of the group
-is still going, and the executor keeps nothing GitHub does not — a
-driver killed after `gh workflow run` returned and before the run was
-listed re-derives the node as `ready`, dispatches again, and the second
-run queues behind the first and exits already underway while the driver
-watches the first; two drivers whose reaches share a node converge on
-the one run the same way. A driver dispatched from GitHub reads its
-requester and its own run URL off the job's environment; one started on
+the id, the requester, the driver, the runner label from `plan.runner`
+(the org's `ai-build`) and the bases — and the run is found in the
+listing by the name the stub computes from them. A sub-plan is never
+dispatched (plans#139): its leaves are the one driver's, each sent as
+`build-node <sub-plan> <node>` in the sub-plan's repo, and its state is
+derived from theirs; the label comes from the deployment's configuration
+(`DEV_PLAN_RUNNER`), and a build without it refuses and names `--local`.
+**A dispatch is found by name before one is started**
+([plans#139](https://github.com/d3mlabs/plans/issues/139#key-decisions)):
+`Executor#dispatch` lists the node's runs at that moment — never what an
+earlier `status` cached — and a run in flight under the node's name is
+the node's run, nothing started; only then does it dispatch and locate
+the run by name. Two relays of one identity converge on one pass through
+that read, and a driver killed after `gh workflow run` returned and
+before the run was listed re-derives the node as `ready`, lists, and
+finds its own run. The backstop for the window between a dispatch and
+its listing is GitHub's: the stub's concurrency group is `plan-node-<n>`
+per node, the body's first step exits green *already underway* when an
+older run of the group is still going, and the executor keeps nothing
+GitHub does not. A driver dispatched from GitHub reads its requester,
+its driver and its own run URL off the job's environment; one started on
 a laptop first looks for a running driver of the plan in the listing and
 refuses with its link when there is one (`a driver of plans#106 is in
 progress on GitHub — <url>`). A node in a repo without the stub, or one
@@ -1092,7 +1247,17 @@ runs the code that drove it, whatever `dev` the node repo's PATH would
 find. The lock is a `flock` per node under
 `$XDG_STATE_HOME/dev/plan-locks` (default `~/.local/state`), so two
 drivers on one machine converge: the second reads the node as `running`
-and waits. `--local` implies `--watch`: a node finishes inside the
+and waits. Beside the node locks sits the plan's **tick lock**
+(`Plan::IssueLocks`, the same shape keyed by any issue ref, under
+`plan-ticks`): every local driver — `--local`, `--watch`, `open` —
+holds its plan's for the duration of each pass, so two drivers of one
+plan on one machine pass one at a time and never dispatch inside one
+another's dispatch-to-listing window; the one waiting says so once
+(`waiting for another driver of plans#106 on this machine to end its
+pass — \`dev plan watch\` lists it`), and a starting driver sweeps the
+tick locks nobody holds as it sweeps the node locks. The lock is the
+machine's answer to the stub's `plan-tick-<plan>` group. `--local`
+implies `--watch`: a node finishes inside the
 driver, so the loop runs until the tally — and ticks as any watching
 driver does, the passes' output streaming on between ticks. A failed
 node's run carries the worktree its pass kept, read back from the
@@ -1111,7 +1276,9 @@ carrying `build`'s flags, `--paused` (the record's flag written
 before the first pass) and `--attended` (a board sits over the driver:
 it idles at a lull instead of ending, dev#1232; passed by a local
 watcher with a screen, never to a dispatched driver), the one way a
-driver starts here; `--watch`
+driver starts here (`dev plan build-driver`, its former name, is a
+deprecated alias this release: it parses its flags, says so on stderr
+and drives nothing; gone the next); `--watch`
 passes it `--dispatched`, and the driver sends the nodes to the pools
 as the one-pass verb would — in a process group the driver leads, its
 stdin the null device, its stdout and stderr the record's `driver.log`
@@ -1234,14 +1401,32 @@ its first pass the driver pulls what it reached into `.cursor/plans/`
 fresh after every pass, so the plan you opened is in your editor too
 (*The plan's files*, below).
 
-Opening lifts nothing. `build <ref>` takes the ref's `held` and
-`failed` marks off as it starts; `open` keeps them, so a plan `new`
-left held opens held, its nodes reading `held by its plan`. From the
-board, `r` on a node lifts that node's own marks, and `r` on the plan's
-root — the top row of its tree (*The board*, below), where the hold
-reads `⏸️ held` — lifts the plan's; `dev plan resume <ref>` is the same
-write from the shell, and `dev plan build <ref>` lifts it and drives.
-`b` lifts the pause alone: a held plan under `b` derives and
+Opening lifts nothing and claims nothing
+([plans#139](https://github.com/d3mlabs/plans/issues/139#key-decisions),
+*driving is claiming* — *opening is looking*). `build <ref>` claims the
+ref for its identity when nobody drives it and takes the ref's `held`
+and `failed` marks off as it starts; `open` does neither, so a plan
+`split --apply` left held opens held, its nodes reading `held by its
+plan`, and a plan nobody drives opens nobody's. The board derives under
+the identity the driver's record names (`plan.driver`, else the `gh`
+login), as the pass would, and what the footer opens with says whose
+the plan is. **A plan nobody drives**: `no driver — b claims and
+drives`, and `b` is `build <ref>`'s act from the board (*The board*,
+below) — the identity assigned to the ref and read back, the marks
+lifted, the pause lifted, the first pass dispatching. **A plan another
+identity drives** opens in **observe mode**: `observing — driver alice,
+nothing dispatched here`; every pass derives and draws the plan under
+that plan's facts — the nodes `driven-by` the owner, the runs the
+owner's relay dispatched listed by name and drawn as they move — and
+starts nothing; `b` is refused naming the owner (``plans#1 is driven by
+`alice` ``), while `h`, `r`, `a` and `u` still write to the issues, as
+they are issue writes, not the driver's. **A plan this identity drives**
+opens `paused — nothing dispatched until b`, and `b` lifts the pause
+alone — the plan is already claimed. From the board, `r` on a node
+lifts that node's own marks, and `r` on the plan's root — the top row
+of its tree, where the hold reads `⏸️ held` — lifts the plan's; `dev
+plan resume <ref>` is the same write from the shell, and `dev plan
+build <ref>` lifts it and drives. A held plan under `b` derives and
 dispatches nothing, and the footer reads `driving`.
 
 The driver picks its executor as `build`'s does (dev#1238). `open
@@ -1341,10 +1526,9 @@ its children indent under it in topological order. The plan's own
 hold is a row, one `r` away. The title line names the driver — its
 status and dispatch id, `running · 20261223T101502Z-1f3a` — and no
 ref: with several top rows one ref describes none of them, and the
-row it would duplicate already carries it. A sub-plan's row links the
-run its driver runs under (`local:<id>`); its nodes derive from the
-files as every row does, so a sub-plan whose driver has not started
-reads its nodes' states all the same. A built node's open PR
+row it would duplicate already carries it. A sub-plan's row links no
+run — it has none; its nodes derive from the files as every row does,
+and its state from theirs. A built node's open PR
 is a row of its own under the node, indented as a plan's children
 are: the PR's standing in the state column (⏳ `pending` while checks
 run or mergeability is not yet computed, 💥 `conflicting` when its
@@ -1404,10 +1588,34 @@ A written act shows its consequence as the key lifts (dev#1281):
 derived again over them — and the presenter shows the frame, so `h`
 reads `held` and its dependents `blocked by … (held)` before the key is
 released, and `r` the state the node derives to — `ready`, or `blocked
-by …` — never what the key asked. `p` sets the record's `paused` flag
-and `b` lifts it, the footer reading the flag as the record read it
-back; `b` while a failure finding stands is refused (`cannot build — 2
-failures, ✗ rows`). Every written act also touches the record's
+by …` — never what the key asked. `a` **hands** the focused row's
+issue to the agent (plans#139, dev#1299): `d3mlabs-buildhost`, the
+org's build user, is added to its assignees — a node's or a plan's,
+the hold untouched: `r` lifts that, and each is an event the pool's
+relay ticks on — the assignees read back, the footer ``handed plans#1
+to `d3mlabs-buildhost` `` (or ``plans#1 is already handed to
+`d3mlabs-buildhost` ``), the rows deriving their driver again. `u`
+**releases** it: the driving identity among the issue's own assignees
+is removed, so a node inherits its parent's driver again and a root
+becomes nobody's — ``released demo#10 from `jp` ``, or `demo#10 has no
+driver of its own to release` when the row's driver is inherited; a
+readback that does not show the write is the footer's refusal. Both
+read the assignees off the pulled files, so a board over a record from
+before the files says ``cannot assign — no plan files to read plans#1's
+assignees from; `f` refreshes them`` (`cannot release …` for `u`,
+``cannot build — no plan files to read plans#1's driver from …`` for
+`b`). `b` **drives**: on a plan nobody
+drives it is `build <ref>`'s claim — the driver's identity assigned to
+the plan and read back (``driving plans#1 — claimed for `jp` and lifted
+held``), another relay's claim that landed first reading back as theirs
+— then the marks lifted, then the record's `paused` flag lifted; on a
+plan another identity drives it is refused naming them (``plans#1 is
+driven by `alice` ``), and on a plan this identity already drives it
+lifts the pause alone, the footer reading the flag as the record read
+it back. `p` sets the `paused` flag. `b` while a failure finding stands
+is refused (`cannot build — 2 failures, ✗ rows`), and over a record from
+before the identity was written it says it has nothing to claim with.
+Every written act also touches the record's
 `wake`, an empty file whose mtime the waiting driver reads every
 second: its next pass is at once, and it reads the same facts the
 board already shows. `f` touches the wake alone — the driver passes
@@ -1429,18 +1637,18 @@ pass — and the footer names what starts one (`no driver of plans#106
 is running — build <id> is finished; \`dev plan open plans#106 --local\`
 starts one`). The keys line
 names what the focused row and the driver answer: `h` on a row that is
-not held, `r` on a `held` or `failed` one, nothing of the kind on a PR
-row; `x` on a node whose PR is 💥 or ❌ and on that PR row, while the
-driver runs; `p` while a running driver drives, `b` while it is paused,
-`f` while it runs, none of the four once the driver ended; always
-`↑↓ ⏎ ←→ o q`.
+not held, `r` on a `held` or `failed` one, `a` and `u` on any node or
+plan row, nothing of the kind on a PR row; `x` on a node whose PR is 💥
+or ❌ and on that PR row, while the driver runs; `p` while a running
+driver drives, `b` while it is paused, `f` while it runs, none of the
+four once the driver ended; always `↑↓ ⏎ ←→ o q`.
 
 ```
 running · 20261223T101502Z-1f3a · 2 findings (1 failure)
   ▾ ⏳ running     plans#105    Runner verbs — 1 of 3
       🛠️ built       ai-flow#252  Executor port
         ✋ mergeable   ai-flow#260  Executor port: the Plan::Executor port — https://github.com/d3mlabs/ai-flow/pull/260
-❯   ▾ ⏳ running     plans#106    Drive a plan — 0 of 3 — local:20261223T101502Z-7c21
+❯   ▾ ⏳ running     plans#106    Drive a plan — 0 of 3
         🛠️ built       ai-flow#253  Drive
           ❌ red         ai-flow#261  Drive: the orchestrator's loop — https://github.com/d3mlabs/ai-flow/pull/261
         ⏳ running     ai-flow#254  Tally — local:20261223T101631Z-0b4e
@@ -1452,7 +1660,7 @@ running · 20261223T101502Z-1f3a · 2 findings (1 failure)
                                   i is opaque (no `### Scope` subsections) — no contract to check
 
 driving
-↑↓ move · ⏎ fold · ← → fold · h hold · p pause · f refresh · o open link · q detach
+↑↓ move · ⏎ fold · ← → fold · h hold · a assign · u release · p pause · f refresh · o open link · q detach
 ```
 
 **The details view.** Enter on a leaf opens the node whole, a third
@@ -1497,8 +1705,8 @@ the driver prints is a fact a watcher cannot reproduce from what it
 left.
 
 **The record.** Every driver started on this machine — the local one
-you start, the dispatched one `--watch` starts, and each sub-plan
-driver the in-process executor starts — writes
+you start, the dispatched one `--watch` starts, the paused one `open`
+starts; one per tree, since a sub-plan starts none — writes
 `$XDG_STATE_HOME/dev/plan-builds/<dispatch id>/` (default
 `~/.local/state/dev/plan-builds/…`, `DEV_PLAN_BUILDS_DIR` to move it):
 `driver.json` (the ref, the driver's pid, its command line, when it
@@ -1509,7 +1717,10 @@ its passes on this machine rather than dispatching them; a record from
 before the field reads it off its command — and `rework`, the rework
 rule a local driver derives by, its `cap` and the `identity` its passes
 commit for; null on a dispatched driver's and on a record from before
-the field),
+the field — and `identity`, the login the driver drives as
+(`plan.driver`, else the token's), which the board derives under and
+`b` claims for; a record from before it reads nil, and `b` over one
+says it has nothing to claim with),
 `stream.ndjson` (its own `--json`
 stream, every event, appended as emitted), `driver.log` (the driver's
 own stdout and stderr — the log above, as the watcher that started it
@@ -1527,10 +1738,9 @@ while a hand's rework is asked and not yet dispatched, `rework/<node
 number>` — one empty file per node, written by the board's `x` or `dev
 plan rework <node>`, read by the driver at each pass and removed as it
 dispatches the rework or drops the request (*A conflicting or red
-PR*). A sub-plan's
-driver writes its record under the id its parent dispatched it by
-(`DEV_PLAN_DISPATCH_ID` on its environment); a driver in a job on
-GitHub writes nothing. The record is not the build: delete any record
+PR*). A sub-plan's leaves log and record under the one driver's record
+— there is no second; a driver in a job on GitHub writes nothing. The
+record is not the build: delete any record
 freely once its tally is in (the last line of its stream) — nothing
 reads it back but `dev plan watch`, `dev plan stop`, the board and the
 run-record read below; a record deleted while its driver runs costs
@@ -1541,9 +1751,9 @@ newest file is older than the cache TTL — `Dev::CacheTtl::DEFAULT`,
 seven days, the span `dev cache gc` judges an unused tree by; there is
 no setting and no verb for it. A running record is never removed,
 whatever its age. The same start removes every node lock file under
-`$XDG_STATE_HOME/dev/plan-locks` no process holds: each is taken
-non-blocking and removed only under the lock the sweep got, so a lock
-a driver holds stays. `dev plan watch` shows each record's age — since
+`$XDG_STATE_HOME/dev/plan-locks` and every tick lock under
+`plan-ticks` no process holds: each is taken non-blocking and removed
+only under the lock the sweep got, so a lock a driver holds stays. `dev plan watch` shows each record's age — since
 its last write — and says *next build removes it* on the ones the next
 start sweeps, so a failed pass's log is announced before it goes; the
 kept worktree, not the record, is the durable trace of a failure.
@@ -1667,13 +1877,14 @@ frame, spins and notes go to stderr). Every line carries `schema`
 
 ```json
 {"schema":"dev-plan-build/1","event":"check","plan":"d3mlabs/plans#95","level":"notice","ref":"d3mlabs/ai-flow#253","message":"…"}
-{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"ready","glyph":"🟢","reason":null,"pr":null,"pull_request":null,"run":null,"external":true,"sub_plan":false,"nodes":0,"rework_requested":false}
-{"schema":"dev-plan-build/1","event":"dispatch","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","id":"20261221T134737Z-aa49","driver_run":null,"run":"https://github.com/d3mlabs/ai-flow/actions/runs/1234","sub_plan":false,"bases":[],"dry":false}
-{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"queued","glyph":"🕒","reason":null,"pr":null,"pull_request":null,"run":"https://github.com/d3mlabs/ai-flow/actions/runs/1234","external":true,"sub_plan":false,"nodes":0,"rework_requested":false}
-{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"built","glyph":"🛠️","reason":null,"pr":"https://github.com/d3mlabs/ai-flow/pull/260","pull_request":{"ref":"d3mlabs/ai-flow#260","url":"https://github.com/d3mlabs/ai-flow/pull/260","head":"ai/252-executor-port","title":"Executor port: the Plan::Executor port","mergeable":"mergeable","checks":"pending","workflows_patch":false,"patch_comment":null,"standing":"pending","glyph":"⏳"},"run":null,"external":true,"sub_plan":false,"nodes":0,"rework_requested":false}
+{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"ready","glyph":"🟢","reason":null,"pr":null,"pull_request":null,"run":null,"external":true,"sub_plan":false,"nodes":0,"rework_requested":false,"rework":null,"driver":"jp"}
+{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#254","plan":"d3mlabs/plans#105","title":"Tally","state":"driven-by","glyph":"🪪","reason":"driven by `alice`","pr":null,"pull_request":null,"run":null,"external":true,"sub_plan":false,"nodes":0,"rework_requested":false,"rework":null,"driver":"alice"}
+{"schema":"dev-plan-build/1","event":"dispatch","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","id":"20261221T134737Z-aa49","driver_run":null,"run":"https://github.com/d3mlabs/ai-flow/actions/runs/1234","bases":[],"dry":false}
+{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"queued","glyph":"🕒","reason":null,"pr":null,"pull_request":null,"run":"https://github.com/d3mlabs/ai-flow/actions/runs/1234","external":true,"sub_plan":false,"nodes":0,"rework_requested":false,"rework":null,"driver":"jp"}
+{"schema":"dev-plan-build/1","event":"state","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","title":"Executor port","state":"built","glyph":"🛠️","reason":null,"pr":"https://github.com/d3mlabs/ai-flow/pull/260","pull_request":{"ref":"d3mlabs/ai-flow#260","url":"https://github.com/d3mlabs/ai-flow/pull/260","head":"ai/252-executor-port","title":"Executor port: the Plan::Executor port","mergeable":"mergeable","checks":"pending","workflows_patch":false,"patch_comment":null,"standing":"pending","glyph":"⏳"},"run":null,"external":true,"sub_plan":false,"nodes":0,"rework_requested":false,"rework":null,"driver":"jp"}
 {"schema":"dev-plan-build/1","event":"pause","plan":"d3mlabs/plans#95","paused":true}
 {"schema":"dev-plan-build/1","event":"rework","ref":"d3mlabs/ai-flow#252","plan":"d3mlabs/plans#105","dropped":true,"pr":"https://github.com/d3mlabs/ai-flow/pull/260","standing":"mergeable"}
-{"schema":"dev-plan-build/1","event":"tally","plan":"d3mlabs/plans#95","built":["d3mlabs/ai-flow#231"],"failed":["d3mlabs/ai-flow#253"],"busy":[],"held":[],"not_planned":[],"manual":[],"stopped":[],"worktrees":{"d3mlabs/ai-flow#253":"/Users/me/src/github.com/d3mlabs/ai-flow/.git/dev/worktrees/253"},"logs":{"d3mlabs/ai-flow#253":"/Users/me/.local/state/dev/plan-builds/20261221T134737Z-aa49/253.log"}}
+{"schema":"dev-plan-build/1","event":"tally","plan":"d3mlabs/plans#95","built":["d3mlabs/ai-flow#231"],"failed":["d3mlabs/ai-flow#253"],"busy":[],"held":[],"driven_by":["d3mlabs/ai-flow#254"],"not_planned":[],"manual":[],"stopped":[],"worktrees":{"d3mlabs/ai-flow#253":"/Users/me/src/github.com/d3mlabs/ai-flow/.git/dev/worktrees/253"},"logs":{"d3mlabs/ai-flow#253":"/Users/me/.local/state/dev/plan-builds/20261221T134737Z-aa49/253.log"}}
 ```
 
 `check` is one finding of the validity rules, before anything runs (a
@@ -1684,9 +1895,13 @@ replacing that scope's set whole, and draws them under their rows;
 derived state on one pass, every node of the reach including a
 sub-plan's descendants, each with its `plan`, the state's `glyph`
 (the one [the graph](#the-graph) prints — a surface prints it, never
-translates the word) and `nodes`, a sub-plan's node count (0 on a
-leaf), which the board counts against before the sub-plan's own stream
-exists, and — on a `built` node — its open PR as `pull_request`: the
+translates the word), `nodes`, a sub-plan's node count (0 on a leaf),
+`driver`, the login of the identity that drives the node — read from
+its assignees and its ancestors', null when nobody does — so the
+stream says whose each node is and a `driven-by` state (its `reason`
+``driven by `alice` `` or `no driver — not driven until one is
+assigned`) is the driver's refusal to start another's, and — on a
+`built` node — its open PR as `pull_request`: the
 PR's `ref` (`owner/repo#n`), `url`, `head`, `title`, the `mergeable`
 (`mergeable` / `conflicting` / `unknown`) and `checks` (`pending` /
 `success` / `failure` / `none`) GitHub read, `workflows_patch` (true
@@ -1705,7 +1920,7 @@ another's commit heads the branch), `passes` spent so far, the `cap`,
 and `author` (who took it, null otherwise) — null on every other node
 and on every node of a driver without the rule (a dispatched one). The
 `pull_request` object also carries `head_commit` (`author`, the login
-or name; `pass`, whether dev committed it for that requester) and the
+or name; `pass`, whether dev committed it as that driver's pass) and the
 count read off the PR under `rework` (`passes`, `spent`, `comment_id`,
 `comment_url`), both null on a PR that is not open and 💥/❌ — the
 facts are read for those alone; `dispatch` is one run
@@ -1733,7 +1948,10 @@ of ai-flow#252 dropped — its PR is mergeable — <pr url>`); a request
 the pass dispatches is said as its `dispatch`, the pass being `dev plan
 build-node … --rework`; `tally` closes the stream
 with the refs that ended built, failed, busy,
-held, not planned or manual, under `stopped` the refs whose pass a stop
+held, driven by another identity or nobody (`driven_by`, the work under
+this driver's scope it left to them; the empty row reads *nothing
+built, failed, busy, held, driven by, not planned or manual*), not
+planned or manual, under `stopped` the refs whose pass a stop
 ended (empty on a build that ran to its end; a reader of an older
 stream treats the key as absent), under `worktrees` and `logs` the
 worktree each failed or stopped pass kept on this machine and the log
@@ -1831,7 +2049,29 @@ it (spawn into its own group, interrupt, exit status) and
 `Plan::BoardModel` and the `Plan::BoardView` it draws through (*The
 board*) — with Ctrl-C trapped and forwarded for its
 duration. `Plan::CommandLine` is the `gh`/`git` capture wrapper the
-stores use; it is not the executor.
+stores use; it is not the executor. The driver's identity is
+`Plan::DriverIdentity` (`resolve(declared:) { token login }`, `among`,
+`machine?`), the requester `Plan::Requester`, the claim and the board's
+hands `Plan::BoardActs` over `Plan::Issues#assign`/`#unassign`, the
+tick lock `Plan::IssueLocks`.
+
+**A laptop driver and the pool.** One model, two relays — what differs
+is who, where and whose
+([plans#139](https://github.com/d3mlabs/plans/issues/139#tldr); the
+whole relay table, the App's receiver and the Actions tick job beside
+these, is plans#121's and lands in `docs/plan.md` with it):
+
+| | A laptop driver (`build --local`, `build --watch`, `open`) | The pool (the stub's job, dispatched by a relay whose `plan.driver` is the build user) |
+|---|---|---|
+| Drives as | the operator's `gh` login — `plan.driver` unset; a plan assigned to you is yours | `d3mlabs-buildhost`, from the deployment's system file; a plan assigned to the build user is the org's relays' |
+| Writes as | the operator's `gh` token — the claim, the marks, the PR and its commits are yours | the App installation token the body mints for the run — PRs authored by `ai-flow[bot]`, every mark the App's; the build user drives and never writes |
+| A pass runs | on the laptop, as a `build-node` child in a worktree of the repo's checkout under `--local`; on a runner, as a `workflow_dispatch` of `dev-plan.yml`, under `--watch` | on a runner, as a `workflow_dispatch` of `dev-plan.yml`, the job admitted to the pool `plan.runner` names |
+| Whose budget | the operator's login — every read of the tick, shared with everything else the operator does with `gh`; the driver paces itself to the hour's remainder | the App installation's — the tick's reads and the pass's writes; a node job's own reads, its repository's `GITHUB_TOKEN` |
+
+Both derive the same facts from the same store, both list a node's runs
+by name before they dispatch, and neither starts a leaf the other
+drives: a plan is the one relay's whose identity is assigned to it, and
+a board opened over the other's observes.
 
 ## dev agent run
 
