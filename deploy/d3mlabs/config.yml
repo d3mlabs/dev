@@ -21,6 +21,7 @@ default_org: d3mlabs
 # a pool of that role lists it in its `repos:`, whoever owns the repo.
 # `dev plan build --local` runs without it.
 plan.runner: ai-build
+plan.driver: d3mlabs-buildhost
 # The ACP agent `dev agent run` drives (a row of dev-core's
 # share/agent-providers.yml). The org's choice; a laptop overrides it in
 # its user config.yml. Its CLI is installed by the agent role's host
