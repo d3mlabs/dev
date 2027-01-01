@@ -135,3 +135,7 @@ The driver is the assignee
   a repository lock (`$XDG_STATE_HOME/dev/plan-repos/<owner>--<repo>.lock`,
   beside the node and tick locks, swept with them), and a pass waiting
   for it says so on its log, naming the path.
+- The board no longer drops keys that arrive together: a wheel notch
+  scrolls three rows and a held arrow moves on every repeat. One read of
+  the terminal was taken as one key, so the presses of a burst parsed to
+  nothing and were lost.

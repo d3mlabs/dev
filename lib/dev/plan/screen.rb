@@ -8,8 +8,9 @@ module Dev
   module Plan
     # The terminal the board draws on (dev#1155) — the one place the
     # board touches the console: the alternate screen, raw mode, the
-    # caret hidden, `SIGWINCH` noted, one key read without blocking,
-    # one frame written in place, and a URL opened in the browser. Over
+    # caret hidden, `SIGWINCH` noted, the keys read as they arrive and
+    # answered one at a time, one frame written in place, and a URL
+    # opened in the browser. Over
     # `io/console`, no curses. Raw mode keeps `ISIG`, so Ctrl-C is still
     # the driver's interrupt, and everything opened is restored on every
     # way out of {#open}. Writes go to the output as handed — the
@@ -27,8 +28,10 @@ module Dev
       CLEAR_BELOW = "\e[J"
       # The signal a terminal sends on resize.
       RESIZE_SIGNAL = "WINCH"
-      # How much one key press may deliver: an escape sequence is a few bytes.
-      KEY_BYTES = 16
+      # How much one read takes off the input: every press since the last
+      # read — a wheel notch's three arrows, a held arrow's repeats — so a
+      # burst is never cut in the middle of a sequence.
+      READ_BYTES = 4096
       # What `size` answers when the terminal will not say.
       DEFAULT_SIZE = T.let([24, 80].freeze, [Integer, Integer])
       # What opens a URL in the browser, by OS (`Platform.os`); the
@@ -65,6 +68,9 @@ module Dev
         resize_reader, resize_writer = IO.pipe
         @resize_reader = T.let(resize_reader, IO)
         @resize_writer = T.let(resize_writer, IO)
+        # The keys of the last read not yet answered: one read holds every
+        # press since the one before it, and {#read_key} answers one per call.
+        @pending = T.let([], T::Array[Key])
       end
 
       # The alternate screen in raw mode, the caret hidden, the resize
@@ -90,23 +96,27 @@ module Dev
         rows.to_i.positive? && columns.to_i.positive? ? [rows.to_i, columns.to_i] : DEFAULT_SIZE
       end
 
-      # One key, waiting at most `timeout` seconds for it — or less, when
-      # the terminal is resized meanwhile: the caller redraws either way.
-      # What the resize signal wrote to the self-pipe is read off it, so
-      # the next wait is a wait again.
+      # One key: the next of the last read's, at once, while it left any;
+      # else one read, waiting at most `timeout` seconds for it — or
+      # less, when the terminal is resized meanwhile: the caller redraws
+      # either way. What the resize signal wrote to the self-pipe is read
+      # off it, so the next wait is a wait again.
       #
       # @param timeout [Float] seconds
       # @return [Key, nil] the key pressed; nil with none, one the board has
       #   no use for, a resize, or an input at its end
       sig { params(timeout: Float).returns(T.nilable(Key)) }
       def read_key(timeout)
+        return @pending.shift unless @pending.empty?
+
         ready, = IO.select([@input, @resize_reader], nil, nil, timeout)
         return nil if ready.nil?
 
-        @resize_reader.read_nonblock(KEY_BYTES) if ready.include?(@resize_reader)
+        @resize_reader.read_nonblock(READ_BYTES) if ready.include?(@resize_reader)
         return nil unless ready.include?(@input)
 
-        Key.parse(@input.read_nonblock(KEY_BYTES))
+        @pending = Key.scan(@input.read_nonblock(READ_BYTES))
+        @pending.shift
       rescue IO::WaitReadable, EOFError
         nil
       end
