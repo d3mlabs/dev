@@ -116,6 +116,29 @@ class Dev::Plan::RebaseTest < Minitest::Test
     !(clone / ".git/rebase-merge").exist?
   end
 
+  # dev's `.gitattributes` marks docs/DECISIONS.md `merge=union` (dev#1378):
+  # the one file every node appends to, where two writers after the same
+  # line would otherwise stop each rebase. The attribute is the tree's,
+  # read by the rebase's merge as it is by any other.
+  test "two branches that each appended a paragraph after the same line of a `merge=union` file rebase cleanly with both paragraphs — the rebase honours the tree's .gitattributes" do
+    Given "a decisions log, the branch and main each appending a note after its first entry"
+    decisions = "# Decisions\n\n**Note 1.** One.\n\n**Note 2.** Two.\n"
+    origin, clone = fixture(files: { ".gitattributes" => "docs/DECISIONS.md merge=union\n", "docs/DECISIONS.md" => decisions })
+    commit(clone, "docs/DECISIONS.md", decisions.sub("\n**Note 2.**", "\n**Note B.** Branch.\n\n**Note 2.**"), "branch: note B")
+    advance_main(origin, "docs/DECISIONS.md", decisions.sub("\n**Note 2.**", "\n**Note A.** Main.\n\n**Note 2.**"))
+
+    When
+    rebase = Dev::Plan::Rebase.new(git: Dev::Lifecycle::Git.new(root: clone), base: "main")
+    rebase.start!
+
+    Then "applied with both notes — union joins the two hunks, folding the blank line they shared"
+    !rebase.in_progress?
+    rebase.conflicts == []
+    git(clone, "rev-parse", "HEAD~1") == git(origin, "rev-parse", "main")
+    (clone / "docs/DECISIONS.md").read == "# Decisions\n\n**Note 1.** One.\n\n**Note A.** Main.\n**Note B.** Branch.\n\n**Note 2.** Two.\n"
+    git(clone, "status", "--porcelain") == ""
+  end
+
   test "abort! on a stopped rebase leaves the branch as it was, the squash before it undone: every commit back under its sha, the tree clean" do
     Given "two commits on the branch, one of them conflicting with main"
     origin, clone = fixture
@@ -298,12 +321,16 @@ class Dev::Plan::RebaseTest < Minitest::Test
   # clone of it on the node's branch, one commit behind nothing yet.
   #
   # @return [Array(Pathname, Pathname)] the origin, the clone
-  def fixture
+  def fixture(files: {})
     seed = @dir / "seed"
     seed.mkpath
     git(seed, "init", "-q", "-b", "main")
     (seed / "README.md").write("readme\n")
     (seed / "shared.txt").write(THREE_LINES)
+    files.each do |path, content|
+      (seed / path).dirname.mkpath
+      (seed / path).write(content)
+    end
     git(seed, *IDENTITY, "add", "-A")
     git(seed, *IDENTITY, "commit", "-q", "-m", "one")
     origin = @dir / "origin.git"

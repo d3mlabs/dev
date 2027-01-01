@@ -1168,6 +1168,28 @@ driver a hand's request counts on the PR's comment like a derived pass
 does (`rework 4 of 3` past the cap is a fact, not a refusal); a
 dispatched driver carries no rule and counts nothing.
 
+A rework of a PR that is 💥 alone — conflicting, no check failed —
+whose rebase applied cleanly runs without the agent: the rebase was the
+whole of what the PR waited on, and the PR's CI judges the rebased tree.
+The pass still strips the carried workflows and runs `dev up`, but
+assembles no brief and runs no agent turn, pushes the rebased branch
+back under the PR as it is, and marks the node ✅ with the rebase named
+and `no agent turn` (`rebased onto main cleanly — no agent turn`); the
+PR's body is restamped with `model:none`, the spelling `BuildStamp`
+reads back as no model, and the job summary's model line says the pass
+was `a rebase alone, no agent turn`. Should the rebased tree turn out
+❌, the next pass derives as any rework does, with the agent. A ❌ PR,
+conflicting or not, gets the agent's turn whether its rebase was clean
+or stopped — the turn is what mends a red check; and a 💥 PR whose
+rebase stops gets the resolution turn then the rework turn, as above.
+To keep the one file every node appends to from stopping each rebase,
+dev's `.gitattributes` marks `docs/DECISIONS.md merge=union`: two
+paragraphs appended after the same line are both kept, the rebase
+applies, and the one seam is that git's union folds the blank line the
+two hunks shared — the later paragraph sits directly under the earlier
+one, and a reader straightens it. The attribute is the tree's and the
+rebase reads it as any merge does; no other file carries it.
+
 A rework is refused, before any mark, for a branch a hand took: every
 commit dev makes on a node's branch is authored `dev <dev@d3mlabs>`
 under either executor — the App is the pusher there, never the author —

@@ -1,0 +1,6 @@
+# docs/DECISIONS.md is only ever appended to — one paragraph per decision,
+# each writer after the same line — so two writers' paragraphs are both
+# kept rather than stopping a rebase (dev#1378; plans#128): a rework pass
+# of a 💥-only PR whose rebase applies cleanly is pushed without a model
+# turn, and this is the one file that conflicts by construction.
+docs/DECISIONS.md merge=union

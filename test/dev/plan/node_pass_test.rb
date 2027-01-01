@@ -446,16 +446,28 @@ class Dev::Plan::NodePassTest < Minitest::Test
   TAKEN_HEAD = Dev::Plan::NodeCheckout::Head.new(sha: "5eaf00d000000000000000000000000000000000", author_name: "Jo", author_email: "jo@example.com")
 
   # The plan with the node built: its open PR on BRANCH, its blocker done.
-  def rework_store(merged: false)
+  # The PR is ✋ mergeable and green unless its standing is named — a
+  # test about what the rework runs names it (dev#1378).
+  def rework_store(merged: false, mergeable: Dev::Plan::PullRequest::Mergeability::Mergeable, checks: Dev::Plan::PullRequest::Checks::Success)
     store(blocker: :done).add(
       NODE, title: "Second thing", parent: PLAN, blocked_by: ["d3mlabs/demo#11"], body: "# Second thing\n\nModel: acme-mini\n\nDo the second thing.\n",
-      pull_request: PlanPullRequests.pull_request(url: NODE_PR, head: BRANCH, merged: merged),
+      pull_request: PlanPullRequests.pull_request(url: NODE_PR, head: BRANCH, merged: merged, mergeable: mergeable, checks: checks),
     )
   end
 
+  MERGEABLE = Dev::Plan::PullRequest::Mergeability::Mergeable
+  CONFLICTING = Dev::Plan::PullRequest::Mergeability::Conflicting
+  GREEN = Dev::Plan::PullRequest::Checks::Success
+  RED = Dev::Plan::PullRequest::Checks::Failure
+
+  # The plan with the node's PR 💥 alone: conflicting, its checks `checks` — anything but a failure.
+  def conflicting_store(checks: Dev::Plan::PullRequest::Checks::Success)
+    rework_store(mergeable: CONFLICTING, checks: checks)
+  end
+
   # A `--rework --local` job of the node.
-  def rework_job
-    job(bases: nil, run_url: nil, rework: true)
+  def rework_job(summary_path: nil)
+    job(bases: nil, run_url: nil, rework: true, summary_path: summary_path)
   end
 
   def node_issues(**options)
@@ -1140,13 +1152,14 @@ class Dev::Plan::NodePassTest < Minitest::Test
   # logged to `log` in order — the worktree's, the rebase's, the agent's
   # turns, `dev up`. `rebase` is the scripted rebase the worktree
   # answers, or the error it raises; `carried` and `withheld` the
-  # workflow diffs the worktree answers a pass under the App (dev#1339).
+  # workflow diffs the worktree answers a pass under the App (dev#1339);
+  # `store` the plan, its PR's standing what the rework reads (dev#1378).
   def rework_pass(rebase, log:, issues: node_issues, pull_requests: RecordingNodePullRequests.new, agent: ScriptedAgent.new(write: { "x" => "x\n" }),
-    changes: [true], carried: nil, withheld: nil)
+    changes: [true], carried: nil, withheld: nil, store: rework_store)
     worktree = ReworkWorktree.new(path: path_of, branch: BRANCH, sha: BASE_SHA, rebase: rebase, log: log, changes: changes, carried: carried, withheld: withheld)
     checkout = standing_checkout(worktree)
     agent.during = -> { log << :agent }
-    pass = node_pass(store: rework_store, issues: issues, pull_requests: pull_requests, agent: agent, checkout: checkout, toolchain: LoggingToolchain.new(log: log))
+    pass = node_pass(store: store, issues: issues, pull_requests: pull_requests, agent: agent, checkout: checkout, toolchain: LoggingToolchain.new(log: log))
     [pass, checkout]
   end
 
@@ -1409,6 +1422,122 @@ class Dev::Plan::NodePassTest < Minitest::Test
     issues.start_comment.start_with?("> ⏳ Reworking – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n")
     result.pull_request_url == NODE_PR
     log.include?([:push, BASE_SHA])
+  end
+
+  # --- the rebase alone (dev#1378) ---------------------------------------
+
+  # A 💥-only PR whose rebase applied cleanly has nothing for a turn to
+  # fix: the pass pushes the rebased branch and the PR's CI judges it.
+  test "a rework of a 💥-only PR (#{label}) whose rebase applies cleanly is a rebase alone: `dev up` run, no brief assembled and no agent run, the rebased head pushed under the lease with no commit; ✅ Built naming the rebase and no agent turn; the stamp's model `none`; the job summary saying the pass was a rebase alone" do
+    Given "the PR conflicts, its checks #{label}"
+    log = []
+    issues = node_issues
+    pull_requests = RecordingNodePullRequests.new
+    agent = ScriptedAgent.new
+    summary = @dir / "summary.md"
+    pass, checkout = rework_pass(ScriptedRebase.new(base: "main", log: log), log: log, issues: issues, pull_requests: pull_requests, agent: agent,
+      changes: [false], store: conflicting_store(checks: checks))
+
+    When
+    result = pass.call(rework_job(summary_path: summary))
+
+    Then "the order: clean, rebase, up, stage, push — no agent between"
+    log == [:ensure_clean, [:rebase, "main"], [:up, path_of], :stage, [:push, BASE_SHA]]
+    agent.calls.empty?
+    notes.include?("#{NODE_PR} was 💥 alone and the rebase applied cleanly — no agent turn: the PR's CI judges the rebased tree.")
+    @ui.events.none? { |event| event.text.to_s.include?("Assembling") }
+
+    # the marks: ⏳ Reworking edited into ✅ Built with the PR and the rebase's line ending on no agent turn
+    issues.writes.map(&:first) == [:comment, :edit_comment]
+    issues.start_comment.start_with?("> ⏳ Reworking – on d3mlabs-buildhost's machine · dispatch 20261219T091502Z-7f3a\n")
+    issues.comment_bodies == ["> ✅ Built – on d3mlabs-buildhost's machine · dispatch 20261219T091502Z-7f3a\n> #{NODE_PR}\n> rebased onto main cleanly — no agent turn"]
+
+    # the PR's body restamped on the base's head, its model `none`, read back by the stamp's pattern
+    pull_requests.writes.size == 1
+    rework_body(pull_requests.writes.fetch(0))
+    pull_requests.writes.fetch(0)[2].include?("model:none ")
+    Dev::Plan::BuildStamp.parse(pull_requests.writes.fetch(0)[2]).model.nil?
+
+    # the result, the record of the run, the tree
+    result.rebase_alone
+    result.model.nil?
+    result.pull_request_url == NODE_PR
+    result.line == "{{v}} reworked #{NODE_PR} — rebased onto main cleanly — no agent turn; the PR's CI judges the rebased tree"
+    summary.read == <<~SUMMARY
+      ### `dev plan build-node #{PLAN} #{NODE}`
+
+      - reworked #{NODE_PR} — rebased onto main cleanly — no agent turn; the PR's CI judges the rebased tree
+      - model: `none — a rebase alone, no agent turn`
+      - base: `#{ScriptedRebase::BASE_HEAD}`
+      - parent `synced_at`: `2026-12-19T09:15:02Z`
+      - dispatch: `20261219T091502Z-7f3a`
+    SUMMARY
+    checkout.removed.size == 1
+    !path_of.exist?
+
+    Where
+    label       | checks
+    "green"     | Dev::Plan::PullRequest::Checks::Success
+    "pending"   | Dev::Plan::PullRequest::Checks::Pending
+    "unchecked" | Dev::Plan::PullRequest::Checks::None
+  end
+
+  test "the turns a rework runs are decided by the PR's standing and the rebase's stop — #{label}: #{turns} agent #{turns == 1 ? "turn" : "turns"}, the push either way" do
+    Given
+    log = []
+    agent = ScriptedAgent.new(write: {})
+    rebase = ScriptedRebase.new(base: "main", log: log, conflicts: conflicts)
+    pass, = rework_pass(rebase, log: log, agent: agent, changes: [false, false], store: rework_store(mergeable: mergeable, checks: checks))
+
+    When
+    result = pass.call(rework_job)
+
+    Then
+    agent.calls.size == turns
+    log.count(:agent) == turns
+    log.last == [:push, BASE_SHA]
+    result.rebase_alone == turns.zero?
+    result.line.include?("no agent turn") == turns.zero?
+    result.line.include?("model acme-large-v2") == !turns.zero?
+
+    Where
+    label                                              | mergeable   | checks | conflicts    | turns
+    "💥 alone, the rebase clean"                        | CONFLICTING | GREEN  | []           | 0
+    "💥 alone, the rebase stopped"                      | CONFLICTING | GREEN  | ["lib/a.rb"] | 2
+    "❌ alone, the rebase clean"                        | MERGEABLE   | RED    | []           | 1
+    "❌ and 💥, the rebase clean"                        | CONFLICTING | RED    | []           | 1
+    "❌ and 💥, the rebase stopped"                      | CONFLICTING | RED    | ["lib/a.rb"] | 2
+    "a hand's ask on a mergeable PR, the rebase clean" | MERGEABLE   | GREEN  | []           | 1
+  end
+
+  test "a dispatched rebase alone of a branch carrying a workflow change: stripped after the rebase, withheld again as the pass's patch without a commit, the PR labelled and its body pointing at the comment — the App's identity carries the change across with no agent turn" do
+    Given
+    log = []
+    issues = node_issues
+    pull_requests = RecordingNodePullRequests.new
+    agent = ScriptedAgent.new
+    pass, = rework_pass(ScriptedRebase.new(base: "main", log: log), log: log, issues: issues, pull_requests: pull_requests, agent: agent,
+      changes: [false], carried: WORKFLOW_PATCH, withheld: WORKFLOW_PATCH, store: conflicting_store)
+
+    When
+    result = pass.call(dispatched_rework_job)
+
+    Then
+    log == [:ensure_clean, [:rebase, "main"], [:strip, ScriptedRebase::BASE_HEAD], [:up, path_of], :stage, :withhold, [:push, BASE_SHA]]
+    agent.calls.empty?
+    issues.writes.map(&:first) == [:comment, :add_labels, :edit_comment]
+    issues.labels(ref("d3mlabs/demo#41")) == ["workflows-patch"]
+    issues.comment_bodies.fetch(0).lines.first(4) == [
+      "> ✅ Built – ⚙️ [workflow run](#{RUN}) · dispatch 20261219T091502Z-7f3a\n",
+      "> #{NODE_PR}\n",
+      "> rebased onto main cleanly — no agent turn\n",
+      "> 🧩 Workflow patch – the changes under `.github/workflows/` await an operator: `dev plan apply-workflows #{NODE_PR}`\n",
+    ]
+    rework_body(pull_requests.writes.fetch(0), patch_comment_url: "https://github.com/d3mlabs/demo/issues/12#issuecomment-1")
+    result.rebase_alone
+    result.workflows_patch.files == [".github/workflows/ci.yml"]
+    result.line == "{{v}} reworked #{NODE_PR} — rebased onto main cleanly — no agent turn; the PR's CI judges the rebased tree; " \
+      "🧩 workflow patch awaits `dev plan apply-workflows #{NODE_PR}`"
   end
 
   # --- over a real checkout ---------------------------------------------

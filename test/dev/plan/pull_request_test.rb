@@ -47,6 +47,22 @@ class Dev::Plan::PullRequestTest < Minitest::Test
     PullRequest::Mergeability::Unknown     | PullRequest::Checks::Failure | PullRequest::Standing::Red         | "❌"   | false
   end
 
+  test "a rebase alone mends a PR that conflicts with no check failed — #{mergeable.serialize} and checks #{checks.serialize}: #{rebase_alone} (dev#1378)" do
+    Expect
+    pull_request(mergeable, checks).rebase_alone? == rebase_alone
+
+    Where
+    mergeable                              | checks                       | rebase_alone
+    PullRequest::Mergeability::Conflicting | PullRequest::Checks::Success | true
+    PullRequest::Mergeability::Conflicting | PullRequest::Checks::Pending | true
+    PullRequest::Mergeability::Conflicting | PullRequest::Checks::None    | true
+    PullRequest::Mergeability::Conflicting | PullRequest::Checks::Failure | false
+    PullRequest::Mergeability::Mergeable   | PullRequest::Checks::Success | false
+    PullRequest::Mergeability::Mergeable   | PullRequest::Checks::Failure | false
+    PullRequest::Mergeability::Unknown     | PullRequest::Checks::Success | false
+    PullRequest::Mergeability::Unknown     | PullRequest::Checks::Failure | false
+  end
+
   test "every standing has a glyph of its own, serialized as its word" do
     Expect
     PullRequest::Standing.values.map(&:serialize) == ["patch", "pending", "conflicting", "red", "mergeable"]
