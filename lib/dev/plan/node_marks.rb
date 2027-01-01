@@ -47,21 +47,32 @@ module Dev
       COMMENT_LIMIT = 65_536
 
       # What a rework's rebase came to (dev#1333), as the built comment's
-      # line under the PR's says it.
+      # line under the PR's says it — and whether the agent's turn
+      # followed it (dev#1378): a 💥-only PR whose rebase applied cleanly
+      # is pushed without one.
       class Rebased < T::Struct
         extend T::Sig
+
+        # What the line ends on when the pass was a rebase alone.
+        NO_AGENT_TURN = "no agent turn"
 
         # @return [String] the base the branch was rebased onto
         const :base, String
         # @return [Array<String>] the paths the rebase stopped on, resolved; none for a clean one
         const :conflicts, T::Array[String]
+        # @return [Boolean] whether the agent's rework turn ran after the rebase
+        const :agent_turn, T::Boolean, default: true
 
-        # @return [String] `rebased onto <base> — N conflicts resolved (<paths>)`, or `rebased onto <base> cleanly`
+        # @return [String] `rebased onto <base> — N conflicts resolved (<paths>)`, or `rebased onto <base> cleanly`,
+        #   ending ` — no agent turn` when the pass was the rebase alone
         sig { returns(String) }
         def line
-          return "rebased onto #{base} cleanly" if conflicts.empty?
-
-          "rebased onto #{base} — #{conflicts.size} conflict#{"s" unless conflicts.size == 1} resolved (#{conflicts.join(", ")})"
+          rebased = if conflicts.empty?
+            "rebased onto #{base} cleanly"
+          else
+            "rebased onto #{base} — #{conflicts.size} conflict#{"s" unless conflicts.size == 1} resolved (#{conflicts.join(", ")})"
+          end
+          agent_turn ? rebased : "#{rebased} — #{NO_AGENT_TURN}"
         end
       end
 
@@ -187,18 +198,20 @@ module Dev
       end
 
       # The job summary's markdown: the facts the summary page keeps once
-      # the log is gone.
+      # the log is gone. A pass that was a rebase alone (dev#1378) says so
+      # where the model would be: none ran.
       #
       # @param stamp [BuildStamp]
       # @param result [String] the result line
+      # @param rebase_alone [Boolean] whether the pass ran no agent turn
       # @return [String]
-      sig { params(stamp: BuildStamp, result: String).returns(String) }
-      def job_summary(stamp, result:)
+      sig { params(stamp: BuildStamp, result: String, rebase_alone: T::Boolean).returns(String) }
+      def job_summary(stamp, result:, rebase_alone: false)
         <<~SUMMARY
           ### `dev plan build-node #{@job.plan} #{@job.node}`
 
           - #{result}
-          - model: `#{stamp.model || "unreported by the provider"}`
+          - model: `#{model_line(stamp, rebase_alone)}`
           - base: `#{stamp.base}`
           - parent `synced_at`: `#{stamp.parent_synced_at || "none"}`
           - dispatch: `#{@job.dispatch_id}`
@@ -206,6 +219,17 @@ module Dev
       end
 
       private
+
+      # @param stamp [BuildStamp]
+      # @param rebase_alone [Boolean]
+      # @return [String] the model that built the pass; what a rebase alone
+      #   spells instead (`none — a rebase alone, no agent turn`)
+      sig { params(stamp: BuildStamp, rebase_alone: T::Boolean).returns(String) }
+      def model_line(stamp, rebase_alone)
+        return "#{BuildStamp::NONE} — a rebase alone, #{Rebased::NO_AGENT_TURN}" if rebase_alone
+
+        stamp.model || "unreported by the provider"
+      end
 
       # Every mark's first line: the mark, this run and the dispatch id.
       #

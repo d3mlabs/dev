@@ -301,6 +301,18 @@ module Dev
         Standing.of(@mergeable, @checks, workflows_patch: workflows_patch?)
       end
 
+      # Whether a rebase alone mends what the PR waits on (dev#1378): its
+      # head does not merge and no check failed — a 💥-only PR, whose
+      # rework has nothing for a model turn to fix once the rebase
+      # applied; the PR's CI judges the rebased tree. A ❌ PR, conflicting
+      # or not, needs the turn.
+      #
+      # @return [Boolean]
+      sig { returns(T::Boolean) }
+      def rebase_alone?
+        @mergeable == Mergeability::Conflicting && @checks != Checks::Failure
+      end
+
       # The row's text after the ref: the title, the notice when a
       # workflow patch awaits its push, then the page.
       #

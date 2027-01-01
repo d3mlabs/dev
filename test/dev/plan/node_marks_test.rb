@@ -136,6 +136,12 @@ class Dev::Plan::NodeMarksTest < Minitest::Test
     ["lib/a.rb", "test/a_test.rb"]    | "rebased onto main — 2 conflicts resolved (lib/a.rb, test/a_test.rb)"
   end
 
+  test "Rebased#line of a rebase alone ends on `no agent turn` — the reader of the ✅ mark sees no model touched the branch (dev#1378)" do
+    Expect
+    Dev::Plan::NodeMarks::Rebased.new(base: "main", conflicts: [], agent_turn: false).line == "rebased onto main cleanly — no agent turn"
+    Dev::Plan::NodeMarks::Rebased.new(base: "main", conflicts: []).agent_turn
+  end
+
   test "a built mark with what the rebase came to carries its line under the PR's; with a workflow patch too, the patch's line and section follow it" do
     Given
     marks = Dev::Plan::NodeMarks.new(job: job, node: node)
@@ -265,6 +271,22 @@ class Dev::Plan::NodeMarksTest < Minitest::Test
       - model: `unreported by the provider`
       - base: `abc1234`
       - parent `synced_at`: `2026-12-19T09:15:02Z`
+      - dispatch: `20261219T091502Z-7f3a`
+    SUMMARY
+  end
+
+  test "the job summary of a rebase alone says so on its model line — the record of the run tells a pass with no model from one whose provider kept quiet (dev#1378)" do
+    Given
+    stamp = Dev::Plan::BuildStamp.new(node: NODE, base: "abc1234", model: nil, parent_synced_at: nil)
+
+    Expect
+    Dev::Plan::NodeMarks.new(job: job, node: node).job_summary(stamp, result: "reworked https://github.com/d3mlabs/dev/pull/9", rebase_alone: true) == <<~SUMMARY
+      ### `dev plan build-node d3mlabs/plans#104 d3mlabs/dev#1075`
+
+      - reworked https://github.com/d3mlabs/dev/pull/9
+      - model: `none — a rebase alone, no agent turn`
+      - base: `abc1234`
+      - parent `synced_at`: `none`
       - dispatch: `20261219T091502Z-7f3a`
     SUMMARY
   end

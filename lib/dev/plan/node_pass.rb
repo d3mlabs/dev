@@ -85,6 +85,17 @@ module Dev
     # left in the tree, where the sweep withholds them with the agent's
     # own as this pass's patch under the built comment; the PR is labelled
     # `workflows-patch` again and its body points at the patch.
+    #
+    # A rework of a 💥-only PR — its head did not merge, no check failed —
+    # whose rebase applied cleanly is a push, not a turn (dev#1378): the
+    # carried workflows stripped and `dev up` run as for any rework, then
+    # no brief and no agent, the rebased branch pushed back under the PR,
+    # the built comment naming the rebase and *no agent turn*, the stamp's
+    # `model:` spelling the absence (`none`). The PR's CI is what judges
+    # the rebased tree, and a ❌ there derives the next rework, with the
+    # agent. A ❌ PR gets the turn whatever the rebase came to; a 💥 PR
+    # whose rebase stopped gets the resolution turn and then the rework
+    # turn, as above.
     class NodePass
       extend T::Sig
 
@@ -129,17 +140,25 @@ module Dev
       # What the result line says when the ⏳ comment could not be edited
       # and the terminal mark is a comment of its own.
       MARK_APPENDED = "the ⏳ comment could not be edited, so the mark is a new comment"
+      # What a rework's result line ends on when the pass was a rebase
+      # alone (dev#1378): who judges the tree instead of a turn.
+      REBASE_ALONE_JUDGE = "the PR's CI judges the rebased tree"
 
       # What the pass left.
       class Result < T::Struct
         # @return [String, nil] the PR's URL; nil for a closure
         const :pull_request_url, T.nilable(String)
-        # @return [String, nil] the resolved model id
+        # @return [String, nil] the resolved model id; nil when the agent's
+        #   own default ran, or when no agent ran
         const :model, T.nilable(String)
         # @return [String] the result line as noted
         const :line, String
         # @return [WorkflowsPatch, nil] the workflow diff withheld from the commit
         const :workflows_patch, T.nilable(WorkflowsPatch), default: nil
+        # @return [Boolean] whether the pass was a rebase alone (dev#1378):
+        #   a 💥-only PR's rework whose rebase applied cleanly, pushed
+        #   without an agent turn
+        const :rebase_alone, T::Boolean, default: false
       end
 
       # @param ui [Dev::Ui]
@@ -297,8 +316,9 @@ module Dev
       # The rework pass proper (dev#1333), in a worktree on the PR's head:
       # rebased onto the PR's base — the agent resolving a stop, the
       # rebase continued — the carried workflow changes taken out of the
-      # rebased commit under the App (dev#1339), made runnable, worked in,
-      # pushed back, the PR's body refreshed, marked, removed.
+      # rebased commit under the App (dev#1339), made runnable, worked in
+      # — unless the pass is a rebase alone (dev#1378), which skips the
+      # turn — pushed back, the PR's body refreshed, marked, removed.
       #
       # @param pull_request [PullRequest] the node's open PR
       # @param comment [Issues::Comment] the ⏳ comment, edited into the outcome
@@ -314,18 +334,42 @@ module Dev
         resolve_conflicts(job, reach, node, pull_request, worktree, rebase) if rebase.in_progress?
         carried = strip_carried_workflows(job, worktree, rebase)
         make_runnable(worktree)
-        brief = @ui.spin("Assembling #{node.ref}'s brief") do
-          @assembler.assemble(reach, node, bases: [], rework: rework_of(pull_request, node, rebase, stopped: false, carried: carried))
-        end
-        run = run_agent(job, node, brief, worktree)
-        rebased = NodeMarks::Rebased.new(base: detail.base, conflicts: rebase.conflicts)
-        stamp = BuildStamp.new(node: node.ref, base: rebase.base_head, model: run.model, parent_synced_at: parent_synced_at(reach, node))
+        run = rework_turn(job, reach, node, pull_request, worktree, rebase, carried)
+        rebased = NodeMarks::Rebased.new(base: detail.base, conflicts: rebase.conflicts, agent_turn: !run.nil?)
+        stamp = BuildStamp.new(node: node.ref, base: rebase.base_head, model: run&.model, parent_synced_at: parent_synced_at(reach, node))
         pushed = push_rework(job, node, marks, detail, worktree, run, stamp, comment, rebased)
         result = mark_outcome(node, marks, comment, pushed, rebased: rebased)
         remove(worktree)
         write_summary(job, marks, stamp, result)
         @ui.note(result.line)
         result
+      end
+
+      # The agent's rework turn — the fix-loop brief over the rebased tree,
+      # run in the worktree — or none (dev#1378): a PR that was 💥 alone
+      # (its head did not merge, no check failed) whose rebase applied
+      # without a stop leaves a turn nothing to fix, and its checks would
+      # run again in the PR's CI on the same tree. A ❌ there derives the
+      # next rework, with the agent.
+      #
+      # @param carried [WorkflowsPatch, nil] the workflow changes the pass left uncommitted in the tree
+      # @return [Dev::Agent::RunResult, nil] nil when the pass is a rebase alone
+      # @raise [AgentStoppedError]
+      sig do
+        params(
+          job: NodeJob, reach: Reach, node: Node, pull_request: PullRequest, worktree: NodeWorktree, rebase: Rebase, carried: T.nilable(WorkflowsPatch),
+        ).returns(T.nilable(Dev::Agent::RunResult))
+      end
+      def rework_turn(job, reach, node, pull_request, worktree, rebase, carried)
+        if pull_request.rebase_alone? && rebase.conflicts.empty?
+          @ui.note("#{pull_request.url} was 💥 alone and the rebase applied cleanly — #{NodeMarks::Rebased::NO_AGENT_TURN}: #{REBASE_ALONE_JUDGE}.")
+          return nil
+        end
+
+        brief = @ui.spin("Assembling #{node.ref}'s brief") do
+          @assembler.assemble(reach, node, bases: [], rework: rework_of(pull_request, node, rebase, stopped: false, carried: carried))
+        end
+        run_agent(job, node, brief, worktree)
       end
 
       # Under the App identity, the workflow changes the rebased commit
@@ -406,15 +450,18 @@ module Dev
       # meanwhile refuses the push; then the PR's body refreshed (the
       # stamp and fork-point marker on the base the branch now sits on, a
       # pointer at the patch when one waits) and its `workflows-patch`
-      # label set or lifted by the patch.
+      # label set or lifted by the patch. A rebase alone (dev#1378) pushes
+      # the rebased head the same way, the carried workflows its one
+      # possible patch.
       #
       # @param detail [GithubPullRequests::Detail] the PR, as read before the rebase
+      # @param run [Dev::Agent::RunResult, nil] the agent's turn; nil for a rebase alone
       # @param comment [Issues::Comment] the pass's comment, where the patch will sit
       # @return [Result]
       sig do
         params(
-          job: NodeJob, node: Node, marks: NodeMarks, detail: GithubPullRequests::Detail, worktree: NodeWorktree, run: Dev::Agent::RunResult,
-          stamp: BuildStamp, comment: Issues::Comment, rebased: NodeMarks::Rebased,
+          job: NodeJob, node: Node, marks: NodeMarks, detail: GithubPullRequests::Detail, worktree: NodeWorktree,
+          run: T.nilable(Dev::Agent::RunResult), stamp: BuildStamp, comment: Issues::Comment, rebased: NodeMarks::Rebased,
         ).returns(Result)
       end
       def push_rework(job, node, marks, detail, worktree, run, stamp, comment, rebased)
@@ -426,9 +473,10 @@ module Dev
           @pull_requests.update_body(node.repo, detail.number, body: marks.pull_request_body(stamp, patch_comment_url: patch && comment.url))
         end
         label_patch(node, detail, patch, refreshed: true)
-        line = "{{v}} reworked #{detail.html_url} — #{rebased.line}; model #{model_label(run)}, #{run.usage_label}"
+        turn = run ? "model #{model_label(run)}, #{run.usage_label}" : REBASE_ALONE_JUDGE
+        line = "{{v}} reworked #{detail.html_url} — #{rebased.line}; #{turn}"
         line = "#{line}; 🧩 workflow patch awaits `dev plan apply-workflows #{detail.html_url}`" if patch
-        Result.new(pull_request_url: detail.html_url, model: run.model, line: line, workflows_patch: patch)
+        Result.new(pull_request_url: detail.html_url, model: run&.model, line: line, workflows_patch: patch, rebase_alone: run.nil?)
       end
 
       # The ⏳ comment edited into the outcome's mark — ✅ Built with the
@@ -444,7 +492,10 @@ module Dev
         text = url ? marks.built_comment(url, patch: result.workflows_patch, rebased: rebased) : marks.completed_comment
         return result if finish_mark(node, comment, text)
 
-        Result.new(pull_request_url: url, model: result.model, line: "#{result.line}; #{MARK_APPENDED}", workflows_patch: result.workflows_patch)
+        Result.new(
+          pull_request_url: url, model: result.model, line: "#{result.line}; #{MARK_APPENDED}", workflows_patch: result.workflows_patch,
+          rebase_alone: result.rebase_alone,
+        )
       end
 
       # @return [NodeWorktree] the pass's worktree, stood on the bases
@@ -746,7 +797,7 @@ module Dev
         path = job.summary_path
         return if path.nil?
 
-        path.open("a") { |file| file.write(marks.job_summary(stamp, result: result.line.delete_prefix("{{v}} "))) }
+        path.open("a") { |file| file.write(marks.job_summary(stamp, result: result.line.delete_prefix("{{v}} "), rebase_alone: result.rebase_alone)) }
       end
 
       # Edit the pass's comment into its terminal mark. A comment that
