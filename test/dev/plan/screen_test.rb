@@ -76,6 +76,35 @@ class Dev::Plan::ScreenTest < Minitest::Test
     master.close
   end
 
+  # A wheel notch in the alternate screen is three arrows in one write; a
+  # held arrow piles its repeats up between two ticks. Every key of the
+  # read is answered, one per call, the rest without a wait.
+  test "read_key answers every key one read delivered, one per call and the following ones at once, before waiting on the terminal again" do
+    Given "a terminal whose operator's side writes three Downs and a q at once"
+    master, slave = PTY.open
+    screen = Screen.new(input: slave, output: slave, opener: "true")
+    master.write("\e[B\e[B\e[Bq")
+
+    When "inside the sitting: four reads, then one more with nothing left"
+    first, rest, elapsed, idle = screen.open do
+      first = screen.read_key(1.0)
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      rest = Array.new(3) { screen.read_key(1.0) }
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+      [first, rest, elapsed, screen.read_key(0.05)]
+    end
+
+    Then "Down, Down, Down, Quit — the last three without a wait — then nothing"
+    first == Key::Down
+    rest == [Key::Down, Key::Down, Key::Quit]
+    elapsed < 0.5
+    idle.nil?
+
+    Cleanup
+    slave.close
+    master.close
+  end
+
   test "read_key answers nil on an input at its end, as on a tick without a key" do
     Given "an input whose other end is closed"
     reader, writer = IO.pipe

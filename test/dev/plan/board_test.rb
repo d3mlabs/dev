@@ -405,35 +405,56 @@ class Dev::Plan::BoardTest < Minitest::Test
     back_to_top.scroll == 0
   end
 
-  test "Key.parse: #{bytes.inspect} is #{key.inspect}" do
+  test "Key.scan: #{bytes.inspect} is #{keys.inspect}" do
     Expect
-    Dev::Plan::Key.parse(bytes) == key
+    Dev::Plan::Key.scan(bytes) == keys
 
     Where
-    bytes   | key
-    "\e[A"  | Key::Up
-    "\eOA"  | Key::Up
-    "\e[B"  | Key::Down
-    "\e[C"  | Key::Right
-    "\eOD"  | Key::Left
-    "\r"    | Key::Enter
-    "\n"    | Key::Enter
-    " "     | Key::Space
-    "\e"    | Key::Escape
-    "q"     | Key::Quit
-    "o"     | Key::Open
-    "O"     | Key::OpenPullRequest
-    "h"     | Key::Hold
-    "r"     | Key::Resume
-    "p"     | Key::Pause
-    "b"     | Key::Build
-    "l"     | Key::Log
-    "f"     | Key::Refresh
-    "x"     | Key::Rework
-    "a"     | Key::Assign
-    "u"     | Key::Release
-    "z"     | nil
-    "\e[Z"  | nil
+    bytes   | keys
+    "\e[A"  | [Key::Up]
+    "\eOA"  | [Key::Up]
+    "\e[B"  | [Key::Down]
+    "\e[C"  | [Key::Right]
+    "\eOD"  | [Key::Left]
+    "\r"    | [Key::Enter]
+    "\n"    | [Key::Enter]
+    " "     | [Key::Space]
+    "\e"    | [Key::Escape]
+    "q"     | [Key::Quit]
+    "o"     | [Key::Open]
+    "O"     | [Key::OpenPullRequest]
+    "h"     | [Key::Hold]
+    "r"     | [Key::Resume]
+    "p"     | [Key::Pause]
+    "b"     | [Key::Build]
+    "l"     | [Key::Log]
+    "f"     | [Key::Refresh]
+    "x"     | [Key::Rework]
+    "a"     | [Key::Assign]
+    "u"     | [Key::Release]
+    "z"     | []
+    "\e[Z"  | []
+    ""      | []
+  end
+
+  # What one read delivers when keys arrive faster than a tick: a wheel
+  # notch's three arrows, a held arrow's repeats, a letter after an
+  # arrow, Escape before one. Every key is kept, in order; the bytes of
+  # a key the board has no use for are skipped and the keys around them
+  # kept.
+  test "Key.scan cuts a read of several keys into each of them, in order: #{bytes.inspect} is #{keys.inspect}" do
+    Expect
+    Dev::Plan::Key.scan(bytes) == keys
+
+    Where
+    bytes              | keys
+    "\e[A\e[A\e[A"     | [Key::Up, Key::Up, Key::Up]
+    "\e[B\eOB\e[B"     | [Key::Down, Key::Down, Key::Down]
+    "\e[Bq"            | [Key::Down, Key::Quit]
+    "\e\e[A"           | [Key::Escape, Key::Up]
+    "\e[A\e"           | [Key::Up, Key::Escape]
+    "h\e[Zr"           | [Key::Hold, Key::Resume]
+    "\e[A" * 20        | [Key::Up] * 20
   end
 
   # The findings, as the board keeps the stream's `check` events (dev#1226).
