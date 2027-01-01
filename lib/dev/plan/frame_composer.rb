@@ -222,11 +222,14 @@ module Dev
 
       private
 
-      # One entry as a row: the node's — its state, its ref, the title
-      # with its plan when that is no row of the board, a sub-plan's
-      # `N of M`, the link — with the reason behind ↳ and each finding
-      # behind its glyph under it; or the PR row under a built node
-      # (dev#1180): the PR's standing, its ref and its caption.
+      # One entry as a row: the node's — its state, its driver in the
+      # column beside it (plans#139, *the driver is a column, not a
+      # state*), its ref, the title with its plan when that is no row of
+      # the board, a sub-plan's `N of M`, the link — with the reason
+      # behind ↳ and each finding behind its glyph under it; or the PR
+      # row under a built node (dev#1180): the PR's standing, its ref and
+      # its caption. A node the board's driver does not drive is dimmed,
+      # and the PR row under it with it.
       #
       # @param model [BoardModel]
       # @param stream [StreamFacts]
@@ -236,15 +239,20 @@ module Dev
       # @return [Frame::Row]
       sig { params(model: BoardModel, stream: StreamFacts, board: Board, entry: Board::Entry, focused: T::Boolean).returns(Frame::Row) }
       def row(model, stream, board, entry, focused:)
+        row = entry.row
+        dimmed = model.anothers?(row)
         pull_request = entry.pull_request
         if pull_request
-          return Frame::Row.new(mark: pull_request.standing, ref: pull_request.ref.relative_to(@from), caption: pull_request.caption, depth: entry.depth, focused: focused)
+          return Frame::Row.new(
+            mark: pull_request.standing, ref: pull_request.ref.relative_to(@from), caption: pull_request.caption, depth: entry.depth, focused: focused,
+            dimmed: dimmed,
+          )
         end
 
-        row = entry.row
         reason = row.reason
         Frame::Row.new(
-          mark: row.state, ref: row.ref.relative_to(@from), caption: caption(model, row), depth: entry.depth, focused: focused, fold: fold(model, board, row),
+          mark: row.state, driver: DriverIdentity.cell(row.driver), ref: row.ref.relative_to(@from), caption: caption(model, row), depth: entry.depth,
+          focused: focused, fold: fold(model, board, row), dimmed: dimmed,
           sublines: [reason && "#{TerminalRow::SUBLINE_MARK}#{reason}", *stream.findings_of(row.ref).map { |finding| finding_line(finding) }].compact,
         )
       end
@@ -368,8 +376,7 @@ module Dev
       end
 
       # The footer over a plan the board's driver does not drive
-      # (dev#1300): whose it is, in the words `graph` names a node's
-      # driver by, or that it is nobody's and `b` claims it.
+      # (dev#1300): whose it is, or that it is nobody's and `b` claims it.
       #
       # @param standing [BoardModel::Standing] observing, or unowned
       # @return [String] `observing — driver alice, nothing dispatched here`, or `no driver — b claims and drives`

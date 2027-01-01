@@ -1874,7 +1874,8 @@ module Dev
         result = ui.spin("Driving from #{issue}") { @board_acts.drive(issue, identity: identity, reach: reach) }
         driver = result.is_a?(BoardActs::Refused) ? result.driver : nil
         if driver
-          derived = Derivation::Derived.new(state: State::DrivenBy, driver: driver)
+          # The refused ref's row, as the marks derive it, its driver column naming whose it is (plans#139).
+          derived = Derivation.new(reach: reach).of(issue)
           listener.call(BuildEvent::NodeState.new(node: reach.node(issue), derived: derived, run: nil, external: false, driver: driver))
         end
         done = acted(result)
@@ -2344,7 +2345,7 @@ module Dev
       # @return [String] `built 2 · failed 1`, the states counted, in the tally's order; `nothing` when none
       sig { params(tally: T::Hash[String, T.untyped]).returns(String) }
       def tally_counts(tally)
-        counts = BuildEvent::Tally::COUNTED.values.filter_map do |key|
+        counts = BuildEvent::Tally::COUNTED_KEYS.filter_map do |key|
           refs = T.cast(tally.fetch(key, []), T::Array[String])
           "#{key.tr("_", " ")} #{refs.size}" unless refs.empty?
         end

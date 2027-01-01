@@ -3,7 +3,6 @@
 
 require "set"
 require_relative "closure"
-require_relative "driver_identity"
 require_relative "issue_ref"
 require_relative "node"
 require_relative "reach"
@@ -37,23 +36,20 @@ module Dev
     # (dev#1291); a blocker that is not done,
     # not built, not closed as not planned → blocked, naming each; the
     # `manual` label → manual; a repo the executor cannot run →
-    # placeholder; then, under an identity, a leaf whose driver is not
-    # the identity → driven-by, the driver its reason — another login's,
-    # or nobody's when no node up to the root has a driving assignee
-    # (plans#139, *the driver is the assignee*; dev#1295) — so no relay
-    # starts a node it does not drive; else ready. A sub-plan derives
-    # from its nodes: done when all are finished, else the hold, the
-    # `failed` label, its blockers, then what its nodes are doing —
-    # running, queued, failed, busy, built (every node built or
-    # finished), ready when a leaf under it is, driven-by when one is
-    # and none is ready, else ready. A sub-plan has no run of its own
-    # to read (plans#139, *one driver per tree*): the one driver drives
-    # its leaves, and the sub-plan's row is the sum of theirs.
+    # placeholder; else ready. A sub-plan derives from its nodes: done
+    # when all are finished, else the hold, the `failed` label, its
+    # blockers, then what its nodes are doing — running, queued, failed,
+    # busy, built (every node built or finished), else ready: a leaf
+    # under it is. A sub-plan has no run of its own to read (plans#139,
+    # *one driver per tree*): the one driver drives its leaves, and the
+    # sub-plan's row is the sum of theirs.
     #
-    # The identity is the relay's (`DriverIdentity`): what `build` and
-    # `open` derive as. Without one — `graph`, a pass's preflight, a
-    # board's readback — the driver rule is not applied: there is no
-    # relay to be another's, and the states read as the marks alone say.
+    # Who drives a node is no state (plans#139, *the driver is a column,
+    # not a state*): `ready` means ready for its driver, whoever that
+    # is, and reads the same on every surface — the identity deriving
+    # is never read here. The driver is `Reach#driver_of`, a column
+    # beside the state; a relay starts the ready leaves it drives as a
+    # filter over them (`Orchestrator#scheduled`).
     #
     # Whether a blocker lets its dependents proceed is this derivation's
     # rule too (`satisfies_dependents?`, dev#1180): a finished blocker
@@ -109,20 +105,12 @@ module Dev
         # The leaf's pass succeeded and left its mark on GitHub, which
         # the store has yet to show (dev#1291): the reason of `unmarked`.
         UNSEEN_MARK = "its pass succeeded — the PR or completed closure it left is not yet read"
-        # No node from this one up to its root has a driving assignee
-        # (plans#139, dev#1295): the reason of a `driven-by` nobody drives.
-        NO_DRIVER = "no driver — not driven until one is assigned"
         # A hand asked the rework — the `rework` label on the node: the
         # reason of a `rework` the label derives.
         REWORK_ASKED = "rework asked"
 
         sig { returns(State) }
         attr_reader :state
-
-        # @return [DriverIdentity, nil] for a `driven-by` node, the
-        #   identity that drives it; nil when nobody does
-        sig { returns(T.nilable(DriverIdentity)) }
-        attr_reader :driver
 
         # @return [String, nil] OWN_HOLD or PLAN_HOLD for a held node
         sig { returns(T.nilable(String)) }
@@ -150,26 +138,23 @@ module Dev
         sig do
           params(
             state: State, hold: T.nilable(String), waits_on: T::Array[Wait], caveat: T.nilable(String), rework: T.nilable(ReworkRule::Verdict),
-            driver: T.nilable(DriverIdentity), asked: T::Boolean,
+            asked: T::Boolean,
           ).void
         end
-        def initialize(state:, hold: nil, waits_on: [], caveat: nil, rework: nil, driver: nil, asked: false)
+        def initialize(state:, hold: nil, waits_on: [], caveat: nil, rework: nil, asked: false)
           @state = state
           @hold = hold
           @waits_on = waits_on
           @caveat = caveat
           @rework = rework
-          @driver = driver
           @asked = asked
         end
 
         # The reason in words: `held by its plan`, `blocked by a (held by
         # its plan), b (ready)` — refs spelled from `from` when given —
-        # the unmarked leaf's unseen mark, the driven-by node's driver
-        # (`driven by `login``, the login in backticks as the marks write
-        # it; `no driver — …` when nobody drives it), the hand's ask
-        # (`rework asked`), the rework verdict (`rework 1 of 3 — PR ❌
-        # red`, `rework cap spent — 3 of 3, PR still ❌ red`, `taken by
+        # the unmarked leaf's unseen mark, the hand's ask (`rework
+        # asked`), the rework verdict (`rework 1 of 3 — PR ❌ red`,
+        # `rework cap spent — 3 of 3, PR still ❌ red`, `taken by
         # `login``), or the done node's caveat.
         #
         # @param from [String, nil] "owner/repo" to shorten refs against
@@ -178,7 +163,6 @@ module Dev
         def reason(from: nil)
           return hold if hold
           return UNSEEN_MARK if state == State::Unmarked
-          return driven_by_reason if state == State::DrivenBy
           return REWORK_ASKED if asked
 
           verdict = rework
@@ -186,15 +170,6 @@ module Dev
           return caveat if waits_on.empty?
 
           "blocked by " + waits_on.map { |wait| "#{from ? wait.ref.relative_to(from) : wait.ref} (#{wait.why})" }.join(", ")
-        end
-
-        private
-
-        # @return [String] who drives the node, or that nobody does
-        sig { returns(String) }
-        def driven_by_reason
-          identity = driver
-          identity ? "driven by `#{identity.login}`" : NO_DRIVER
         end
       end
 
@@ -206,22 +181,12 @@ module Dev
       #   the driver's cap and identity; nil derives no `rework` — a
       #   built node on a 💥/❌ PR stays `built`, as for `graph` and for
       #   a driver whose passes are not this machine's
-      # @param identity [DriverIdentity, nil] the relay deriving (dev#1295):
-      #   a ready leaf another identity drives, or nobody does, derives
-      #   `driven-by`; nil applies no driver rule — `graph`, a pass's
-      #   preflight and the board read the marks alone
-      sig do
-        params(
-          reach: Reach, runs: T::Hash[IssueRef, Run], placeholders: T::Set[IssueRef], rework: T.nilable(ReworkRule),
-          identity: T.nilable(DriverIdentity),
-        ).void
-      end
-      def initialize(reach:, runs: {}, placeholders: Set.new, rework: nil, identity: nil)
+      sig { params(reach: Reach, runs: T::Hash[IssueRef, Run], placeholders: T::Set[IssueRef], rework: T.nilable(ReworkRule)).void }
+      def initialize(reach:, runs: {}, placeholders: Set.new, rework: nil)
         @reach = reach
         @runs = runs
         @placeholders = placeholders
         @rework = rework
-        @identity = identity
         @derived = T.let({}, T::Hash[IssueRef, Derived])
         @visiting = T.let(Set.new, T::Set[IssueRef])
       end
@@ -293,26 +258,7 @@ module Dev
         return Derived.new(state: State::Manual) if node.manual?
         return Derived.new(state: State::Placeholder) if @placeholders.include?(node.ref)
 
-        driven_by_another(node) || Derived.new(state: State::Ready)
-      end
-
-      # Under an identity, a leaf it does not drive (plans#139, *the
-      # driver is the assignee*): the driver is another login's — a
-      # developer's laptop, or the build user's while this relay is a
-      # developer's — or nobody's, a tree no one was handed. Without an
-      # identity there is no relay to be another's, and no leaf is.
-      #
-      # @param node [Node] a leaf that would otherwise be ready
-      # @return [Derived, nil] nil when the identity drives the leaf, or no rule applies
-      sig { params(node: Node).returns(T.nilable(Derived)) }
-      def driven_by_another(node)
-        identity = @identity
-        return nil if identity.nil?
-
-        driver = @reach.driver_of(node.ref)
-        return nil if driver == identity
-
-        Derived.new(state: State::DrivenBy, driver: driver)
+        Derived.new(state: State::Ready)
       end
 
       # A node on an open PR: `built`, or on a 💥/❌ PR `rework` when a
@@ -400,11 +346,11 @@ module Dev
         nil
       end
 
-      # What a sub-plan's nodes are doing, once nothing holds or blocks it.
-      # A sub-plan with a ready leaf is ready — this relay has work under
-      # it; one whose only startable leaves another drives is driven-by,
-      # carrying the first such leaf's driver: under *one driver per
-      # tree* they share it.
+      # What a sub-plan's nodes are doing, once nothing holds or blocks
+      # it. A sub-plan is ready when a leaf under it is, whoever drives
+      # that leaf (plans#139, *the driver is a column, not a state*):
+      # the leaf's driver is its own column, and the sub-plan's row is
+      # the sum of its nodes' states alone.
       #
       # @param children [Array<Derived>] its nodes, derived
       # @return [Derived]
@@ -419,10 +365,6 @@ module Dev
         # running one does: the one driver of the tree reworks it (plans#139).
         return Derived.new(state: State::Rework) if states.include?(State::Rework)
         return Derived.new(state: State::Built) if states.all? { |state| state.finished? || state == State::Built }
-        return Derived.new(state: State::Ready) if states.include?(State::Ready)
-
-        driven = children.find { |child| child.state == State::DrivenBy }
-        return Derived.new(state: State::DrivenBy, driver: driven.driver) if driven
 
         Derived.new(state: State::Ready)
       end

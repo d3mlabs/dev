@@ -24,9 +24,15 @@ module Dev
     # | unmarked    | ⌛    | a leaf whose latest run succeeded and whose mark — a PR, a completed closure — the store has yet to show (dev#1291) |
     # | blocked     | ⛔    | a blocker that is not done, not built and not closed as not planned |
     # | manual      | ✋    | the `manual` label, open, nothing left to wait for            |
-    # | ready       | 🟢    | open, unblocked, nothing dispatched: what the driver dispatches next |
-    # | driven-by   | 🪪    | would be ready, but another identity drives it — the driving assignee on it or its nearest ancestor — or nobody does (plans#139, dev#1295) |
+    # | ready       | 🟢    | open, unblocked, nothing dispatched: ready for its driver, whoever that is — the same on every surface |
     # | placeholder | ⚠️    | the node's repo cannot run it (no stub, no runner) — the executor's verdict |
+    #
+    # A node's state is the node's own fact (plans#139, *the driver is a
+    # column, not a state*): who drives it — the driving assignee on it
+    # or its nearest ancestor — is a column beside the state on `graph`
+    # and the board and the `driver` of every `state` event, never a
+    # state of its own, and a driver starts the ready leaves it drives
+    # as a filter over `ready`.
     class State < T::Enum
       extend T::Sig
 
@@ -44,7 +50,6 @@ module Dev
         Blocked = new("blocked")
         Manual = new("manual")
         Ready = new("ready")
-        DrivenBy = new("driven-by")
         Placeholder = new("placeholder")
       end
 
@@ -56,8 +61,7 @@ module Dev
       # @return [String] one emoji, a variation selector included where
       #   the glyph carries one (🛠️, ⏸️, ⚠️); done is ✅, the mark the
       #   node's comment ends on, and built keeps 🛠️ — the two read apart;
-      #   unmarked is ⌛, the sand run through, beside running's ⏳;
-      #   driven-by is 🪪, whose the node is — the mark's `Driver` line
+      #   unmarked is ⌛, the sand run through, beside running's ⏳
       sig { returns(String) }
       def glyph
         case self
@@ -74,7 +78,6 @@ module Dev
         when Blocked then "⛔"
         when Manual then "✋"
         when Ready then "🟢"
-        when DrivenBy then "🪪"
         when Placeholder then "⚠️"
         else T.absurd(self)
         end

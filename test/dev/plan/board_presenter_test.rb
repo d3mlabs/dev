@@ -989,11 +989,13 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  # plans#139, *driving is claiming* (dev#1300): `open` claims nothing —
-  # over another identity's plan the board observes, over nobody's the
-  # footer says `b` claims. Observe mode is no flag: the model derives
-  # under the record's identity, and the footer reads the same fact.
-  test "open over a plan another identity drives is observe mode: every node a driven-by row naming them, the footer naming the owner in graph's words, " \
+  # plans#139, *driving is claiming* (dev#1300), *the driver is a column,
+  # not a state* (dev#1383): `open` claims nothing — over another
+  # identity's plan the board observes, over nobody's the footer says
+  # `b` claims. Observe mode is no flag: every row carries its driver
+  # in the column and is dimmed when it is not the record's identity,
+  # its state its own, and the footer reads the same fact.
+  test "open over a plan another identity drives is observe mode: every node a ready row naming them in the driver column, dimmed, the footer naming the owner, " \
        "b refused naming them, h and r still the label's writes" do
     Given "alice's plan, opened paused"
     dir = Dir.mktmpdir("dev-plan-board-")
@@ -1013,17 +1015,21 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     presenter.on_key(Key::Resume)
     resumed = view.last_frame
 
-    Then "the rows derive as the driver's pass derives them; the footer is the owner until a key speaks, and again after"
-    listed(opened) == [["plans#1", State::DrivenBy, "The plan — 0 of 1"], ["demo#10", State::DrivenBy, "Base"]]
-    opened.rows.map(&:sublines) == [[self.class.subline("driven by `alice`")], [self.class.subline("driven by `alice`")]]
+    Then "the rows derive as the driver's pass derives them, alice in every driver column and every row dimmed; the footer is the owner until a key speaks, and again after"
+    listed(opened) == [["plans#1", State::Ready, "The plan — 0 of 1"], ["demo#10", State::Ready, "Base"]]
+    opened.rows.map(&:driver) == ["alice", "alice"]
+    opened.rows.map(&:dimmed) == [true, true]
+    opened.rows.map(&:sublines) == [[], []]
     opened.footer == "observing — #{Dev::Plan::DriverIdentity.new(login: "alice").caption}, nothing dispatched here"
     opened.footer == "observing — driver alice, nothing dispatched here"
     opened.keys == PAUSED_PLAN_KEYS
     refused.footer == "plans#1 is driven by `alice`"
     moved.footer == opened.footer
     held.rows.fetch(1).mark == State::Held
+    held.rows.fetch(1).dimmed
     held.footer == "held demo#10"
-    resumed.rows.fetch(1).mark == State::DrivenBy
+    resumed.rows.fetch(1).mark == State::Ready
+    resumed.rows.fetch(1).dimmed
     resumed.footer == "resumed demo#10 — lifted held"
     issues.writes == HOLD_WRITE + LIFT_HELD
     issues.assignees(ref("plans#1")) == []
@@ -1033,7 +1039,7 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
-  test "open over a plan nobody drives starts paused with the footer saying b claims and drives; the leaf a driven-by row of nobody's" do
+  test "open over a plan nobody drives starts paused with the footer saying b claims and drives; the leaf a ready row with — in the driver column, dimmed" do
     Given
     dir = Dir.mktmpdir("dev-plan-board-")
     presenter, view, record = presenter_over(dir, plan: leaf_plan(assignees: []), parent: [pause_event(true)], parent_runs: [])
@@ -1045,9 +1051,28 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     Then
     view.last_frame.footer == "no driver — b claims and drives"
     view.last_frame.keys == PAUSED_PLAN_KEYS
-    listed(view.last_frame) == [["plans#1", State::DrivenBy, "The plan — 0 of 1"], ["demo#10", State::DrivenBy, "Base"]]
-    view.last_frame.rows.fetch(1).sublines == [self.class.subline(Dev::Plan::Derivation::Derived::NO_DRIVER)]
+    listed(view.last_frame) == [["plans#1", State::Ready, "The plan — 0 of 1"], ["demo#10", State::Ready, "Base"]]
+    view.last_frame.rows.map(&:driver) == [Dev::Plan::DriverIdentity::NONE_CELL, Dev::Plan::DriverIdentity::NONE_CELL]
+    view.last_frame.rows.map(&:dimmed) == [true, true]
+    view.last_frame.rows.fetch(1).sublines == []
     record.paused?
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "open over the identity's own plan: the login in every driver column, no row dimmed" do
+    Given
+    dir = Dir.mktmpdir("dev-plan-board-")
+    presenter, view, _record = presenter_over(dir, plan: leaf_plan(assignees: [DRIVER_LOGIN]), parent: [pause_event(false)], parent_runs: [])
+
+    When
+    presenter.on_snapshot
+
+    Then
+    listed(view.last_frame) == [["plans#1", State::Ready, "The plan — 0 of 1"], ["demo#10", State::Ready, "Base"]]
+    view.last_frame.rows.map(&:driver) == [DRIVER_LOGIN, DRIVER_LOGIN]
+    view.last_frame.rows.map(&:dimmed) == [false, false]
 
     Cleanup
     FileUtils.rm_rf(dir)

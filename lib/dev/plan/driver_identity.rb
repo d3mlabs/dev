@@ -50,8 +50,12 @@ module Dev
       BUILD_USER_LOGIN = "d3mlabs-buildhost"
       # What a surface says of a node nobody drives — no driving assignee
       # on it or any ancestor — where it would name the driver (`caption`):
-      # `graph`'s rows and the board's footer say it in these words.
+      # the board's footer says it in these words.
       NO_DRIVER = "no driver"
+      # What the driver column shows of a node nobody drives (plans#139,
+      # *the driver is a column, not a state*): `graph`'s rows and the
+      # board's carry the driver beside the state — a login, or this.
+      NONE_CELL = "—"
       # Where the identity is declared, as a refusal names it.
       SETTING = T.let(
         "#{Dev::Settings::PLAN_DRIVER_KEY} (#{Dev::Settings::KNOWN_KEYS.fetch(Dev::Settings::PLAN_DRIVER_KEY)}, the user file, or the system file " \
@@ -103,6 +107,18 @@ module Dev
           login && new(login: login)
         end
 
+        # The driver column's cell for a node (plans#139, *the driver is
+        # a column, not a state*): the driving login, or `—` for a node
+        # nobody drives — one spelling for `graph`'s rows and the board's,
+        # so a reader of either knows the other's.
+        #
+        # @param driver [DriverIdentity, nil] the node's driver, nil when nobody drives it
+        # @return [String] the login, or NONE_CELL
+        sig { params(driver: T.nilable(DriverIdentity)).returns(String) }
+        def cell(driver)
+          driver ? driver.login : NONE_CELL
+        end
+
         # Whether a login is a machine's — the org's build user or a bot's
         # — as against a person's: what a node's requester is derived
         # apart from, and what is never asked for a review (dev#1298).
@@ -138,10 +154,10 @@ module Dev
         login
       end
 
-      # How a surface names whose a node is (plans#139, *the driver is
-      # the assignee*): `graph`'s rows say it of every node (dev#1295),
-      # and the board's footer of the plan it observes (dev#1300) — one
-      # spelling, so a reader of either knows the other's.
+      # How a footer names whose a plan is (plans#139, *the driver is
+      # the assignee*): the board's footer says it of the plan it
+      # observes (dev#1300); the rows carry the login alone, in the
+      # driver column (`cell`).
       #
       # @return [String] `driver <login>`
       sig { returns(String) }

@@ -28,12 +28,14 @@ module BoardStreamFixtures
 
   # A node's `state` event. `sub_plan` is `nodes`' sign as the driver
   # writes both off one fact (`Node#plan?`): a sub-plan named without a
-  # count has one node, so the row reads as a plan either way.
-  def state(ref_text, state, plan:, title: "Node", sub_plan: false, nodes: sub_plan ? 1 : 0, external: false, reason: nil, pr: nil, pull_request: nil, run: nil)
+  # count has one node, so the row reads as a plan either way. `driver`
+  # is the login driving the node (dev#1295), nil for nobody.
+  def state(ref_text, state, plan:, title: "Node", sub_plan: false, nodes: sub_plan ? 1 : 0, external: false, reason: nil, pr: nil, pull_request: nil,
+    run: nil, driver: nil)
     {
       "schema" => "dev-plan-build/1", "event" => "state", "ref" => ref(ref_text).to_s, "plan" => ref(plan).to_s, "title" => title,
       "state" => state, "glyph" => Dev::Plan::State.deserialize(state).glyph, "reason" => reason, "pr" => pr || pull_request&.fetch("url"),
-      "pull_request" => pull_request, "run" => run, "external" => external, "sub_plan" => sub_plan, "nodes" => nodes,
+      "pull_request" => pull_request, "run" => run, "external" => external, "sub_plan" => sub_plan, "nodes" => nodes, "driver" => driver,
     }
   end
 

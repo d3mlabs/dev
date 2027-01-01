@@ -456,8 +456,10 @@ module Dev
       # them. Every node carries its `driver` (plans#139, *the driver is
       # the assignee*; dev#1295): the login of the identity that drives
       # it, read from its assignees and its ancestors', null when nobody
-      # does — so the stream says whose each node is, and a `driven-by`
-      # state is the driver's refusal to start another's.
+      # does — so the stream says whose each node is. The driver is a
+      # column, not a state: a `ready` node another identity drives is
+      # `ready` on the stream as on every surface, and the driver that
+      # starts nothing of it is read off `driver` alone.
       class NodeState < BuildEvent
         # What a PR's line under its node is set in by: one level, as a
         # sub-plan's nodes are on the board.
@@ -566,9 +568,12 @@ module Dev
       # runs are GitHub's, the nodes whose run continues there, under
       # `continuing` (dev#1213) — and, when the driver ends on an error
       # it did not expect, the error's message under `error`, so the
-      # build's last word is never missing (dev#1222). The nodes another
-      # identity drives, or nobody does, count as `driven_by` beside the
-      # held (dev#1295): work under the scope this driver left to them.
+      # build's last word is never missing (dev#1222). The ready leaves
+      # another identity drives, or nobody does, count as `driven_by`
+      # beside the held (dev#1295): work under the scope this driver left
+      # to them — a count the driver derives over the ready leaves, not
+      # a state of theirs (plans#139, *the driver is a column, not a
+      # state*).
       class Tally < BuildEvent
         # The states the tally names, in the order it names them, with
         # the key each takes in the JSON.
@@ -578,12 +583,19 @@ module Dev
             State::Failed => "failed",
             State::Busy => "busy",
             State::Held => "held",
-            State::DrivenBy => "driven_by",
             State::NoChanges => "not_planned",
             State::Manual => "manual",
           }.freeze,
           T::Hash[State, String],
         )
+        # Each counted state by its key.
+        STATE_OF_KEY = T.let(COUNTED.invert.freeze, T::Hash[String, State])
+        # The key of the ready leaves the driver does not drive — not a
+        # state: the leaf's state is `ready`, its driver another's or nobody.
+        DRIVEN_BY_KEY = "driven_by"
+        # Every counted key, in the row's order: the states, the leaves
+        # left to other drivers beside the held.
+        COUNTED_KEYS = T.let(%w[built failed busy held driven_by not_planned manual].freeze, T::Array[String])
         # The key of the nodes a stopped driver ended mid-flight — not a
         # state: the node's state is what the last pass derived.
         STOPPED_KEY = "stopped"
@@ -591,7 +603,7 @@ module Dev
         # GitHub — not a state either: the run goes on without the driver.
         CONTINUING_KEY = "continuing"
         # Every key naming refs, in the row's order.
-        REF_KEYS = T.let([*COUNTED.values, STOPPED_KEY, CONTINUING_KEY].freeze, T::Array[String])
+        REF_KEYS = T.let([*COUNTED_KEYS, STOPPED_KEY, CONTINUING_KEY].freeze, T::Array[String])
         # What the row calls a key when not the key itself.
         ROW_LABELS = T.let({ CONTINUING_KEY => "continuing on GitHub" }.freeze, T::Hash[String, String])
         # What the row opens with when something is counted.
@@ -603,6 +615,7 @@ module Dev
 
         # @param plan [String] the scope the driver built
         # @param states [Hash{IssueRef => State}] every node of the reach, by its final state
+        # @param driven_by [Array<IssueRef>] the ready leaves another identity drives, or nobody does
         # @param stopped [Array<IssueRef>] the nodes whose pass the driver ended on a stop
         # @param continuing [Array<IssueRef>] the nodes whose run a stopped driver left to GitHub
         # @param worktrees [Hash{IssueRef => Pathname}] the worktree each failed or stopped pass kept, by node
@@ -610,14 +623,15 @@ module Dev
         # @param error [String, nil] the message of the error the driver ended on; nil when it ended on its own
         sig do
           params(
-            plan: String, states: T::Hash[IssueRef, State], stopped: T::Array[IssueRef], continuing: T::Array[IssueRef],
-            worktrees: T::Hash[IssueRef, Pathname], logs: T::Hash[IssueRef, Pathname], error: T.nilable(String),
+            plan: String, states: T::Hash[IssueRef, State], driven_by: T::Array[IssueRef], stopped: T::Array[IssueRef],
+            continuing: T::Array[IssueRef], worktrees: T::Hash[IssueRef, Pathname], logs: T::Hash[IssueRef, Pathname], error: T.nilable(String),
           ).void
         end
-        def initialize(plan:, states:, stopped: [], continuing: [], worktrees: {}, logs: {}, error: nil)
+        def initialize(plan:, states:, driven_by: [], stopped: [], continuing: [], worktrees: {}, logs: {}, error: nil)
           super()
           @plan = plan
           @states = states
+          @driven_by = driven_by
           @stopped = stopped
           @continuing = continuing
           @worktrees = worktrees
@@ -638,7 +652,7 @@ module Dev
           def from_h(hash)
             states = COUNTED.flat_map { |state, key| refs_in(hash, key).map { |ref| [ref, state] } }.to_h
             new(
-              plan: hash.fetch("plan").to_s, states: states, stopped: refs_in(hash, STOPPED_KEY),
+              plan: hash.fetch("plan").to_s, states: states, driven_by: refs_in(hash, DRIVEN_BY_KEY), stopped: refs_in(hash, STOPPED_KEY),
               continuing: refs_in(hash, CONTINUING_KEY), worktrees: paths_in(hash, "worktrees"), logs: paths_in(hash, "logs"),
               error: T.cast(hash[ERROR_KEY], T.nilable(String)),
             )
@@ -675,6 +689,10 @@ module Dev
           @states.select { |_ref, derived| derived == state }.keys
         end
 
+        # @return [Array<IssueRef>] the ready leaves left to other drivers, or to nobody
+        sig { returns(T::Array[IssueRef]) }
+        attr_reader :driven_by
+
         # @return [Array<IssueRef>] the nodes whose pass a stop ended
         sig { returns(T::Array[IssueRef]) }
         attr_reader :stopped
@@ -690,9 +708,7 @@ module Dev
         sig { override.returns(T::Hash[String, T.untyped]) }
         def fields
           counted = { "plan" => @plan }
-            .merge(COUNTED.to_h { |state, key| [key, refs(state).map(&:to_s)] })
-            .merge(STOPPED_KEY => @stopped.map(&:to_s))
-            .merge(CONTINUING_KEY => @continuing.map(&:to_s))
+            .merge(REF_KEYS.to_h { |key| [key, refs_under(key).map(&:to_s)] })
             .merge("worktrees" => @worktrees.to_h { |ref, path| [ref.to_s, path.to_s] })
             .merge("logs" => @logs.to_h { |ref, path| [ref.to_s, path.to_s] })
           error = @error
@@ -703,8 +719,8 @@ module Dev
         # one, closes it.
         sig { override.params(from: String).returns(TerminalRow) }
         def row(from:)
-          named = COUNTED.map { |state, key| [key, refs(state)] } << [STOPPED_KEY, @stopped] << [CONTINUING_KEY, @continuing]
-          parts = named.filter_map do |key, refs|
+          parts = REF_KEYS.filter_map do |key|
+            refs = refs_under(key)
             "#{ROW_LABELS.fetch(key, key.tr("_", " "))}: #{refs.map { |ref| named_ref(ref, from) }.join(", ")}" unless refs.empty?
           end
           ended = @error ? " — #{ERROR_KEY}: #{@error}" : ""
@@ -714,6 +730,19 @@ module Dev
         end
 
         private
+
+        # @param key [String] one of REF_KEYS
+        # @return [Array<IssueRef>] the refs the key names
+        # @raise [KeyError] a key that is none of them
+        sig { params(key: String).returns(T::Array[IssueRef]) }
+        def refs_under(key)
+          case key
+          when DRIVEN_BY_KEY then @driven_by
+          when STOPPED_KEY then @stopped
+          when CONTINUING_KEY then @continuing
+          else refs(STATE_OF_KEY.fetch(key))
+          end
+        end
 
         # @return [String] the ref — with the worktree its pass kept when
         #   one did, and the log the pass wrote beside it

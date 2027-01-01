@@ -335,8 +335,8 @@ module Dev
       #   the subtree nobody drives, the moment it would start it
       #   (plans#139, *driving is claiming*) — the assignee write through
       #   the issues port; nil claims nothing, and such a blocker stays
-      #   `driven-by` nobody — a dry driver's, and a bare build's, which
-      #   never leaves the subtree
+      #   nobody's — a dry driver's, and a bare build's, which never
+      #   leaves the subtree
       sig do
         params(
           graph_reader: GraphReader,
@@ -738,7 +738,11 @@ module Dev
       # in — a node whose pass the stop ended was running, which no
       # count names, so it appears under `stopped` alone, with the
       # worktree and log its ended pass left; one whose run the stop
-      # left to GitHub, under `continuing` alone.
+      # left to GitHub, under `continuing` alone. The ready leaves this
+      # driver does not drive — another identity's, or nobody's — are
+      # counted as `driven_by` (plans#139): the driver is a column, not
+      # a state, so the count is a filter over the ready leaves, never
+      # a state of theirs.
       #
       # @param plan [IssueRef] the ref the build stands on
       # @param pass [Pass, nil] the last pass; none when the stop came before the first ended
@@ -754,9 +758,19 @@ module Dev
         return BuildEvent::Tally.new(plan: plan.to_s, states: {}, stopped: stopped) if pass.nil?
 
         BuildEvent::Tally.new(
-          plan: pass.reach.scope, states: pass.states, stopped: stopped, continuing: continuing, worktrees: pass.worktrees, logs: pass.logs,
-          error: error&.message,
+          plan: pass.reach.scope, states: pass.states, driven_by: left_to_others(pass), stopped: stopped, continuing: continuing,
+          worktrees: pass.worktrees, logs: pass.logs, error: error&.message,
         )
+      end
+
+      # The ready leaves among a pass's members this driver does not
+      # drive: what the scope holds for another identity, or for nobody.
+      #
+      # @param pass [Pass]
+      # @return [Array<IssueRef>]
+      sig { params(pass: Pass).returns(T::Array[IssueRef]) }
+      def left_to_others(pass)
+        pass.reach.leaves(pass.members).select { |ref| pass.state(ref) == State::Ready && pass.reach.driver_of(ref) != @driver }
       end
 
       sig { params(event: BuildEvent).void }
@@ -827,7 +841,7 @@ module Dev
       sig { params(reach: Reach, runs: T::Hash[IssueRef, Run]).returns(Derivation) }
       def derivation_of(reach, runs)
         placeholders = reach.nodes.values.select { |node| node.open? && !node.plan? && !@executor.runnable?(node.repo) }
-        Derivation.new(reach: reach, runs: runs, placeholders: placeholders.map(&:ref).to_set, rework: @rework_rule, identity: @driver)
+        Derivation.new(reach: reach, runs: runs, placeholders: placeholders.map(&:ref).to_set, rework: @rework_rule)
       end
 
       # @param reach [Reach]
@@ -843,10 +857,11 @@ module Dev
       # driver is the assignee*): every leaf among the members whose
       # driver is this identity — the leaf itself, or every leaf under the
       # plan at any depth, and under `reach` every upstream leaf the reach
-      # followed. A leaf another identity drives, or nobody does, is a row
-      # — `driven-by`, naming them — and never a dispatch (dev#1295). A
-      # sub-plan is a member and a row, derived from its nodes, and never
-      # started.
+      # followed. A leaf another identity drives, or nobody does, derives
+      # as any leaf does — `ready` when it is — and is a row whose driver
+      # column names them, never a dispatch (dev#1295): the driver is a
+      # filter over the ready leaves, not a state of theirs. A sub-plan
+      # is a member and a row, derived from its nodes, and never started.
       #
       # @param reach [Reach]
       # @return [Array<IssueRef>]
@@ -868,14 +883,14 @@ module Dev
 
       # Each blocker outside the subtree the pass would start and nobody
       # drives, claimed for this identity at that moment (plans#139,
-      # *driving is claiming*): the leaf derived `driven-by` nobody — it
-      # would be ready — assigned through the claim, the assignees read
-      # back onto the reach, and the pass derived again over it, so the
-      # states said and the starts made read the claim. A readback that
-      # names another relay leaves the leaf theirs: `driven-by` them,
-      # never started here. Nothing without a claim to make (a dry
-      # driver), under a bare build (which never leaves the subtree), or
-      # with nothing to claim.
+      # *driving is claiming*): the ready leaf with no driver assigned
+      # through the claim, the assignees read back onto the reach, and
+      # the pass derived again over it, so the states said and the starts
+      # made read the claim. A readback that names another relay leaves
+      # the leaf theirs: their login in its driver column, never started
+      # here. Nothing without a claim to make (a dry driver), under a
+      # bare build (which never leaves the subtree), or with nothing to
+      # claim.
       #
       # @param reach [Reach]
       # @param runs [Hash{IssueRef => Run}]
@@ -890,7 +905,7 @@ module Dev
         claim = @claim
         return [reach, derived] if claim.nil? || !@reach
 
-        unowned = upstream_leaves(reach).select { |ref| derived.fetch(ref).state == State::DrivenBy && derived.fetch(ref).driver.nil? }
+        unowned = upstream_leaves(reach).select { |ref| derived.fetch(ref).state == State::Ready && reach.driver_of(ref).nil? }
         return [reach, derived] if unowned.empty?
 
         claimed = unowned.reduce(reach) { |graph, ref| graph.with_node(graph.node(ref).with_assignees(claim.call(ref, @driver))) }

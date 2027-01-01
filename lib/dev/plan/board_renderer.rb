@@ -16,14 +16,24 @@ module Dev
     # title, the last the keys, the one above it the footer; the body
     # between is the screen's: the board's notes and the rows of its
     # page in `graph`'s columns — the focus mark, the tree indent, the
-    # fold mark, the state cell, the ref, the caption — each subline at
-    # the title column, each line cut at the edge, never wrapped, since
-    # a wrapped row would push the ones below off the screen; a node's
+    # fold mark, the state cell, the driver cell, the ref, the caption —
+    # each subline at the title column, each line cut at the edge, never
+    # wrapped, since a wrapped row would push the ones below off the
+    # screen, and a row the board's driver does not drive drawn dim
+    # (plans#139, *the driver is a column, not a state*); a node's
     # details as facts wrapped under their label and findings wrapped
     # under their glyph; a pass's log as the last lines that fit. The
     # words are the presenter's; this is where they go.
     class BoardRenderer
       extend T::Sig
+
+      # One line of a screen's body before it is cut to width, and
+      # whether it is drawn dim: the dim is put on after the cut, so its
+      # escape codes never count as cells.
+      class Line < T::Struct
+        const :text, String
+        const :dimmed, T::Boolean, default: false
+      end
 
       FOCUSED = "❯ "
       UNFOCUSED = "  "
@@ -32,6 +42,9 @@ module Dev
       LEAF = "  "
       # What each level of the tree is set in by.
       INDENT = "  "
+      # How a dimmed line is drawn: faint on, then normal intensity back at its end.
+      DIM = "\e[2m"
+      DIM_OFF = "\e[22m"
       # Where a pass's log is shown before the pass wrote anything.
       NO_LOG = "(no output yet)"
       # The details screen's label column: each fact's name, padded to it.
@@ -52,8 +65,8 @@ module Dev
         screen = frame.screen
         body = case screen
         when Frame::Screen::Board then board_body(frame)
-        when Frame::Screen::Details then details_body(frame)
-        when Frame::Screen::Log then log_body(frame)
+        when Frame::Screen::Details then details_body(frame).map { |text| Line.new(text: text) }
+        when Frame::Screen::Log then log_body(frame).map { |text| Line.new(text: text) }
         else T.absurd(screen)
         end
         fitted(frame, body)
@@ -61,42 +74,58 @@ module Dev
 
       private
 
-      # The lines of a screen: title, body padded to the body's height, footer, keys — each cut to width.
+      # The lines of a screen: title, body padded to the body's height, footer, keys — each cut to width, the dim ones drawn so.
       #
       # @param frame [Frame]
-      # @param body [Array<String>] the screen's lines under the title
+      # @param body [Array<Line>] the screen's lines under the title
       # @return [Array<String>]
-      sig { params(frame: Frame, body: T::Array[String]).returns(T::Array[String]) }
+      sig { params(frame: Frame, body: T::Array[Line]).returns(T::Array[String]) }
       def fitted(frame, body)
         shown = body.take(frame.body_height)
-        shown += [""] * (frame.body_height - shown.size)
-        [frame.title, *shown, frame.footer, frame.keys].take([frame.height, 1].max).map { |line| DisplayWidth.fit(line, frame.width) }
+        shown += Array.new(frame.body_height - shown.size) { Line.new(text: "") }
+        chrome = [Line.new(text: frame.title), *shown, Line.new(text: frame.footer), Line.new(text: frame.keys)]
+        chrome.take([frame.height, 1].max).map { |line| drawn(line, frame.width) }
+      end
+
+      # @param line [Line]
+      # @param width [Integer] the cells the line has
+      # @return [String] the text cut to the width, wrapped in the dim codes when the line is dimmed
+      sig { params(line: Line, width: Integer).returns(String) }
+      def drawn(line, width)
+        text = DisplayWidth.fit(line.text, width)
+        line.dimmed ? "#{DIM}#{text}#{DIM_OFF}" : text
       end
 
       # The board: the notes under the title, set in from the edge as
-      # the rows are, then the page's rows, the ref column as wide as
-      # the widest ref among every row shown, on the page or off it.
+      # the rows are, then the page's rows, the driver and ref columns
+      # each as wide as the widest among every row shown, on the page or
+      # off it.
       #
       # @param frame [Frame]
-      # @return [Array<String>]
-      sig { params(frame: Frame).returns(T::Array[String]) }
+      # @return [Array<Line>]
+      sig { params(frame: Frame).returns(T::Array[Line]) }
       def board_body(frame)
+        driver_width = frame.rows.map { |row| row.driver.size }.max || 0
         ref_width = frame.rows.map { |row| row.ref.size }.max || 0
-        frame.notes.map { |note| "#{UNFOCUSED}#{note}" } + frame.page.flat_map { |row| row_lines(row, ref_width) }
+        notes = frame.notes.map { |note| Line.new(text: "#{UNFOCUSED}#{note}") }
+        notes + frame.page.flat_map { |row| row_lines(row, driver_width, ref_width) }
       end
 
       # One row's lines: the focus mark, the tree indent, the fold mark,
-      # then `graph`'s columns — the state cell, the ref, the caption;
-      # each subline at the title column.
+      # then `graph`'s columns — the state cell, the driver cell, the
+      # ref, the caption; each subline at the title column; every line
+      # dim when the row is.
       #
       # @param row [Frame::Row]
+      # @param driver_width [Integer] the driver column's width
       # @param ref_width [Integer] the ref column's width
-      # @return [Array<String>] as many as `row.height`
-      sig { params(row: Frame::Row, ref_width: Integer).returns(T::Array[String]) }
-      def row_lines(row, ref_width)
+      # @return [Array<Line>] as many as `row.height`
+      sig { params(row: Frame::Row, driver_width: Integer, ref_width: Integer).returns(T::Array[Line]) }
+      def row_lines(row, driver_width, ref_width)
         lead = "#{row.focused ? FOCUSED : UNFOCUSED}#{INDENT * row.depth}#{fold_mark(row.fold)}"
-        title_column = " " * (lead.size + @state_column.width + 1 + ref_width + 2)
-        ["#{lead}#{cell(row.mark)} #{row.ref.ljust(ref_width)}  #{row.caption}", *row.sublines.map { |subline| "#{title_column}#{subline}" }]
+        title_column = " " * (lead.size + @state_column.width + 1 + driver_width + 2 + ref_width + 2)
+        first = "#{lead}#{cell(row.mark)} #{row.driver.ljust(driver_width)}  #{row.ref.ljust(ref_width)}  #{row.caption}"
+        [first, *row.sublines.map { |subline| "#{title_column}#{subline}" }].map { |text| Line.new(text: text, dimmed: row.dimmed) }
       end
 
       # @param mark [State, PullRequest::Standing] a node's state, or the PR row's standing

@@ -102,22 +102,23 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     "running, with a run" | State::Running | nil               | []                                                           | nil     | "local:abcd" | false    | nil                          | "⏳ running     dev#7  Node — local:abcd"
   end
 
-  # dev#1295: every state event says whose the node is; a `driven-by` one
-  # is the driver's refusal to start another's node, the login its reason.
-  test "a state event carries the node's driver as `driver` — #{label}" do
+  # dev#1295: every state event says whose the node is; dev#1383: the
+  # driver is a column, not a state — a `ready` node is `ready` whoever
+  # drives it, its driver on the event and no reason.
+  test "a state event carries the node's driver as `driver`, the state its own whoever drives it — #{label}" do
     Given
-    derived = Dev::Plan::Derivation::Derived.new(state: state, driver: driver)
+    derived = Dev::Plan::Derivation::Derived.new(state: State::Ready)
     event = Dev::Plan::BuildEvent::NodeState.new(node: node("dev#7"), derived: derived, run: nil, external: false, driver: driver)
 
     Expect
-    event.line(from: DEV) == line
-    JSON.parse(event.json).values_at("state", "driver", "reason") == [state.serialize, login, reason]
+    event.line(from: DEV) == "🟢 ready       dev#7  Node"
+    JSON.parse(event.json).values_at("state", "driver", "reason") == ["ready", login, nil]
 
     Where
-    label                     | state           | driver                                        | login   | reason                                         | line
-    "ready, the driver's own" | State::Ready    | Dev::Plan::DriverIdentity.new(login: "bob")   | "bob"   | nil                                            | "🟢 ready       dev#7  Node"
-    "driven by another login" | State::DrivenBy | Dev::Plan::DriverIdentity.new(login: "alice") | "alice" | "driven by `alice`"                            | "🪪 driven-by   dev#7  Node\n                      ↳ driven by `alice`"
-    "driven by nobody"        | State::DrivenBy | nil                                           | nil     | "no driver — not driven until one is assigned" | "🪪 driven-by   dev#7  Node\n                      ↳ no driver — not driven until one is assigned"
+    label                     | driver                                        | login
+    "the driver's own"        | Dev::Plan::DriverIdentity.new(login: "bob")   | "bob"
+    "driven by another login" | Dev::Plan::DriverIdentity.new(login: "alice") | "alice"
+    "driven by nobody"        | nil                                           | nil
   end
 
   # dev#1180: a built node's PR is a row of its own under the node's line,
@@ -210,16 +211,19 @@ class Dev::Plan::BuildEventTest < Minitest::Test
     states = {
       ref("dev#1") => State::Built, ref("dev#2") => State::Failed, ref("dev#3") => State::Busy, ref("dev#4") => State::Held,
       ref("dev#5") => State::NoChanges, ref("dev#6") => State::Manual, ref("dev#7") => State::Done, ref("dev#8") => State::Blocked,
-      ref("dev#9") => State::DrivenBy,
+      ref("dev#9") => State::Ready,
     }
     worktrees = { ref("dev#2") => Pathname("/src/dev/.git/dev/worktrees/2") }
     logs = { ref("dev#1") => Pathname("/state/dev/plan-builds/20261223T100000Z-ab12/1.log"), ref("dev#2") => Pathname("/state/dev/plan-builds/20261223T100000Z-ab12/2.log") }
-    full = Dev::Plan::BuildEvent::Tally.new(plan: "d3mlabs/plans#1", states: states, worktrees: worktrees, logs: logs)
+    full = Dev::Plan::BuildEvent::Tally.new(plan: "d3mlabs/plans#1", states: states, driven_by: [ref("dev#9")], worktrees: worktrees, logs: logs)
     empty = Dev::Plan::BuildEvent::Tally.new(plan: "d3mlabs/plans#1", states: { ref("dev#7") => State::Done })
 
-    Expect "the failed node's line names its log beside the worktree; a built node's log is in the JSON alone; the driven-by node counts beside the held (dev#1295)"
+    Expect "the failed node's line names its log beside the worktree; a built node's log is in the JSON alone; the ready leaf left to another driver counts as driven by beside the held, its state its own (dev#1295, dev#1383)"
     full.line(from: DEV) == "tally — built: dev#1 · failed: dev#2 (worktree: /src/dev/.git/dev/worktrees/2, " \
       "log: /state/dev/plan-builds/20261223T100000Z-ab12/2.log) · busy: dev#3 · held: dev#4 · driven by: dev#9 · not planned: dev#5 · manual: dev#6"
+    full.driven_by == [ref("dev#9")]
+    Dev::Plan::BuildEvent::Tally.from_h(JSON.parse(full.json)).to_h == full.to_h
+    Dev::Plan::BuildEvent::Tally::REF_KEYS == %w[built failed busy held driven_by not_planned manual stopped continuing]
     JSON.parse(full.json) == {
       "schema" => "dev-plan-build/1", "event" => "tally", "plan" => "d3mlabs/plans#1", "built" => ["d3mlabs/dev#1"],
       "failed" => ["d3mlabs/dev#2"], "busy" => ["d3mlabs/dev#3"], "held" => ["d3mlabs/dev#4"], "driven_by" => ["d3mlabs/dev#9"],

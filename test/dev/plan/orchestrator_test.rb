@@ -151,14 +151,15 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     dispatch_event.line(from: "d3mlabs/dev") == "{{v}} dispatched dev#10 of plans#1 — #{executor.dispatches.fetch(0).id}"
   end
 
-  # plans#139, *the driver is the assignee* (dev#1295): a relay starts
-  # the leaves whose driver is its identity and no other. The driver is
-  # read from the assignees, inherited down the tree, so a leaf under the
-  # root alone is the root's driver's; a leaf a developer took, or a
-  # whole sub-plan handed to one, is theirs — a `driven-by` row naming
-  # them, never a dispatch; a leaf under a plan nobody was handed is
-  # nobody's — its row says so.
-  test "a pass starts the leaves this identity drives alone: one assigned to another login, a subtree assigned to one, and a plan with no driver are rows, never dispatches" do
+  # plans#139, *the driver is the assignee* (dev#1295), *the driver is a
+  # column, not a state* (dev#1383): a relay starts the ready leaves
+  # whose driver is its identity and no other — a filter over `ready`,
+  # never a state. The driver is read from the assignees, inherited down
+  # the tree, so a leaf under the root alone is the root's driver's; a
+  # leaf a developer took, or a whole sub-plan handed to one, is theirs —
+  # a `ready` row whose `driver` names them, never a dispatch; a leaf
+  # under a plan nobody was handed is nobody's — its `driver` is null.
+  test "a pass starts the leaves this identity drives alone: one assigned to another login, a subtree assigned to one, and a plan with no driver are ready rows, never dispatches" do
     Given "the root the driver's; dev#12 a developer's own; the sub-plan plans#2 another developer's with dev#21 under it; plans#3 nobody's with dev#30 under it"
     store = FakePlanStore.new
       .add("plans#1", title: "Plan", assignees: DRIVEN)
@@ -175,37 +176,45 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     pass = orchestrator.reconcile(ref("plans#1"))
     nobodys = orchestrator.reconcile(ref("plans#3"))
 
-    Then "the inheriting leaf alone is dispatched; the others read driven-by with their driver, the sub-plan the sum of its leaf"
+    Then "the inheriting leaf alone is dispatched; the others read ready with their driver in the column and no reason, the sub-plan the sum of its leaf"
     dispatched_refs(executor) == refs("dev#10")
     states_of(events).slice("d3mlabs/dev#10", "d3mlabs/dev#12", "d3mlabs/dev#21", "d3mlabs/plans#2", "d3mlabs/dev#30") == {
-      "d3mlabs/dev#10" => "running", "d3mlabs/dev#12" => "driven-by", "d3mlabs/dev#21" => "driven-by", "d3mlabs/plans#2" => "driven-by",
-      "d3mlabs/dev#30" => "driven-by"
+      "d3mlabs/dev#10" => "running", "d3mlabs/dev#12" => "ready", "d3mlabs/dev#21" => "ready", "d3mlabs/plans#2" => "ready",
+      "d3mlabs/dev#30" => "ready"
     }
     events.select { |event| event.kind == "state" }.to_h { |event| [event.fields.fetch("ref"), event.fields.fetch("driver")] } == {
       "d3mlabs/dev#10" => "d3mlabs-buildhost", "d3mlabs/dev#12" => "jpduchesne", "d3mlabs/dev#21" => "alice", "d3mlabs/plans#2" => "alice",
       "d3mlabs/dev#30" => nil
     }
+    events.select { |event| event.kind == "state" }.map { |event| event.fields.fetch("state") }.none?("driven-by")
     events.select { |event| event.kind == "state" }.to_h { |event| [event.fields.fetch("ref"), event.fields.fetch("reason")] }.values_at(
       "d3mlabs/dev#12", "d3mlabs/plans#2", "d3mlabs/dev#30"
-    ) == ["driven by `jpduchesne`", "driven by `alice`", "no driver — not driven until one is assigned"]
-    pass.states.values_at(ref("dev#12"), ref("dev#21")) == [State::DrivenBy, State::DrivenBy]
-    nobodys.states == { ref("dev#30") => State::DrivenBy }
+    ) == [nil, nil, nil]
+    pass.states.values_at(ref("dev#12"), ref("dev#21")) == [State::Ready, State::Ready]
+    nobodys.states == { ref("dev#30") => State::Ready }
   end
 
-  test "the tally counts the nodes left to other drivers as `driven by`, beside the held" do
+  test "the tally counts the ready leaves left to other drivers — or to nobody — as `driven by`, beside the held; a ready leaf of the identity's is never among them" do
     Given
     store = FakePlanStore.new
       .add("plans#1", title: "Plan", assignees: DRIVEN)
       .add("dev#10", title: "Held", parent: "plans#1", labels: ["held"])
+      .add("dev#11", title: "Another's, held", parent: "plans#1", assignees: ["jpduchesne"], labels: ["held"])
       .add("dev#12", title: "Another's", parent: "plans#1", assignees: ["jpduchesne"])
+      .add("plans#3", title: "Nobody's plan")
+      .add("dev#30", title: "Under nobody's plan", parent: "plans#3")
     orchestrator, _events = build(store, FakePlanExecutor.new)
+    over_nobodys, _nobodys_events = build(store, FakePlanExecutor.new)
 
     When
     tally = orchestrator.run(ref("plans#1"), watch: false)
+    nobodys = over_nobodys.run(ref("plans#3"), watch: false)
 
-    Then
-    tally.line(from: "d3mlabs/dev") == "tally — held: dev#10 · driven by: dev#12"
-    tally.fields.values_at("held", "driven_by") == [["d3mlabs/dev#10"], ["d3mlabs/dev#12"]]
+    Then "the held ones are held whoever drives them; the ready one another drives is driven by"
+    tally.line(from: "d3mlabs/dev") == "tally — held: dev#10, dev#11 · driven by: dev#12"
+    tally.fields.values_at("held", "driven_by") == [["d3mlabs/dev#10", "d3mlabs/dev#11"], ["d3mlabs/dev#12"]]
+    tally.driven_by == refs("dev#12")
+    nobodys.line(from: "d3mlabs/dev") == "tally — driven by: dev#30"
   end
 
   test "every pass runs under the tick lock the driver is built with: handed the plan's ref around the whole pass — its read and its dispatches inside — and its answer is the pass's (plans#139)" do
@@ -1221,14 +1230,14 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     issues.writes == []
     departures == { ref("plans#105") => departure(waits_on: { ref("ai-flow#252") => Dev::Plan::DriverIdentity.new(login: "alice") }) }
     dispatched_refs(executor) == refs("ai-flow#231")
-    pass.state(ref("ai-flow#252")) == State::DrivenBy
+    pass.state(ref("ai-flow#252")) == State::Ready
     theirs = events.find { |event| event.kind == "state" && event.fields.fetch("ref") == "d3mlabs/ai-flow#252" }
-    theirs.fields.values_at("state", "driver", "external", "reason") == ["driven-by", "alice", true, "driven by `alice`"]
+    theirs.fields.values_at("state", "driver", "external", "reason") == ["ready", "alice", true, nil]
     waiting = events.find { |event| event.kind == "state" && event.fields.fetch("ref") == "d3mlabs/ai-flow#253" }
-    waiting.fields.fetch("reason") == "blocked by d3mlabs/ai-flow#231 (ready), d3mlabs/ai-flow#252 (driven-by)"
+    waiting.fields.fetch("reason") == "blocked by d3mlabs/ai-flow#231 (ready), d3mlabs/ai-flow#252 (ready)"
   end
 
-  test "a claim whose readback names another relay — one that claimed first — leaves the blocker theirs: driven-by them, never started here" do
+  test "a claim whose readback names another relay — one that claimed first — leaves the blocker theirs: ready with their login as its driver, never started here" do
     Given "carol's laptop drives 95; bob's claimed 252 between the read and the write, and GitHub lists the earlier assignee first"
     carol = Dev::Plan::DriverIdentity.new(login: "carol")
     issues = FakePlanIssues.new
@@ -1253,12 +1262,12 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
     issues.writes == [[:assign, "d3mlabs/ai-flow#252", "carol"]]
     issues.assignees(ref("ai-flow#252")) == ["bob", "carol"]
     dispatched_refs(executor) == refs("ai-flow#231")
-    pass.state(ref("ai-flow#252")) == State::DrivenBy
-    states_of(events).fetch("d3mlabs/ai-flow#252") == "driven-by"
+    pass.state(ref("ai-flow#252")) == State::Ready
+    states_of(events).fetch("d3mlabs/ai-flow#252") == "ready"
     events.find { |event| event.kind == "state" && event.fields.fetch("ref") == "d3mlabs/ai-flow#252" }.fields.fetch("driver") == "bob"
   end
 
-  test "without a claim to make — a dry or a bare driver — a blocker nobody drives stays driven-by nobody: #{label}" do
+  test "without a claim to make — a dry or a bare driver — a blocker nobody drives stays ready with no driver, never started: #{label}" do
     Given
     store = FakePlanStore.new
       .add("plans#95", title: "Carve ai-flow", assignees: DRIVEN)
@@ -1275,7 +1284,8 @@ class Dev::Plan::OrchestratorTest < Minitest::Test
 
     Then
     issues.writes == []
-    pass.state(ref("ai-flow#252")) == State::DrivenBy
+    pass.state(ref("ai-flow#252")) == State::Ready
+    pass.reach.driver_of(ref("ai-flow#252")).nil?
     dispatched_refs(executor) == dispatched.map { |text| ref(text) }
 
     Where

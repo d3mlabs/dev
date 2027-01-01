@@ -37,17 +37,23 @@ module Dev
 
       # One row of the board screen as shown: what the state column
       # marks it with — a node's state, or the standing of the PR row
-      # under a built node — the ref shortened, the caption after it,
-      # how deep in the tree it sits, whether the cursor is on it, its
-      # fold mark, and the sublines under it — the reason behind ↳, each
-      # finding behind its glyph — each a line of its own.
+      # under a built node — the driver column's cell beside it (a node's
+      # driver, `—` for none; blank on a PR row), the ref shortened, the
+      # caption after it, how deep in the tree it sits, whether the cursor
+      # is on it, its fold mark, whether it is dimmed — a node the board's
+      # driver does not drive, and the PR row under one (plans#139, *the
+      # driver is a column, not a state*) — and the sublines under it —
+      # the reason behind ↳, each finding behind its glyph — each a line
+      # of its own.
       class Row < T::Struct
         const :mark, T.any(State, PullRequest::Standing)
+        const :driver, String, default: ""
         const :ref, String
         const :caption, String
         const :depth, Integer
         const :focused, T::Boolean
         const :fold, Fold, default: Fold::Leaf
+        const :dimmed, T::Boolean, default: false
         const :sublines, T::Array[String], default: []
       end
 

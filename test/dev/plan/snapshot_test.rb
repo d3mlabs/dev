@@ -98,32 +98,39 @@ class Dev::Plan::SnapshotTest < Minitest::Test
     snapshot("plans#9").ready == []
   end
 
-  test "the terminal lines spell refs from the scope's owner, externals labelled with their plan, each node's driver named before its link (dev#1295)" do
+  # plans#139, *the driver is a column, not a state* (dev#1383): each
+  # node's driver is a column beside the state — the login, `—` for
+  # nobody — in place of the `— driver <login>` / `— no driver` suffix.
+  test "the terminal lines spell refs from the scope's owner, externals labelled with their plan, each node's driver in the column beside the state (dev#1295, dev#1383)" do
     Given
     lines = Dev::Plan::GraphRenderer.new.lines(snapshot("plans#1", check: true))
 
     Expect
-    lines[0] == "🛠️ built       dev#1      Base — driver d3mlabs-buildhost — https://github.com/d3mlabs/dev/pull/9"
-    lines[1] == "⏸️ held        ai-flow#4  Elsewhere (plans#9) — no driver"
-    lines[2] == "                          ↳ held by its plan"
-    lines[3] == "✋ manual      dev#2      Mid — driver me"
-    lines[4] == "⛔ blocked     dev#3      Top — driver d3mlabs-buildhost"
-    lines[5] == "                          ↳ blocked by dev#2 (manual), ai-flow#4 (held by its plan)"
+    lines[0] == "🛠️ built       d3mlabs-buildhost  dev#1      Base — https://github.com/d3mlabs/dev/pull/9"
+    lines[1] == "⏸️ held        —                  ai-flow#4  Elsewhere (plans#9)"
+    lines[2] == "                                             ↳ held by its plan"
+    lines[3] == "✋ manual      me                 dev#2      Mid"
+    lines[4] == "⛔ blocked     d3mlabs-buildhost  dev#3      Top"
+    lines[5] == "                                             ↳ blocked by dev#2 (manual), ai-flow#4 (held by its plan)"
     lines[6] == "ready: nothing"
     lines[7..].all? { |line| line.start_with?("{{i}} notice: ") }
+    lines.none? { |line| line.include?("— driver ") || line.include?("— no driver") }
   end
 
-  test "the ref column starts at one offset on every line, the glyphs' widths and selectors notwithstanding" do
+  test "the driver and ref columns start at one offset on every line, the glyphs' widths and selectors notwithstanding" do
     Given
     column = Dev::Plan::StateColumn.new
     lines = Dev::Plan::GraphRenderer.new.lines(snapshot("plans#1")).reject { |line| line.start_with?(" ") }.first(4)
+    drivers = ["d3mlabs-buildhost", "—", "me", "d3mlabs-buildhost"]
     refs = ["dev#1", "ai-flow#4", "dev#2", "dev#3"]
 
     When
-    offsets = lines.zip(refs).map { |line, ref| Dev::Plan::DisplayWidth.cells(T.must(line[0...line.index(ref)])) }
+    driver_offsets = lines.zip(drivers).map { |line, driver| Dev::Plan::DisplayWidth.cells(T.must(line[0...line.index(driver)])) }
+    ref_offsets = lines.zip(refs).map { |line, ref| Dev::Plan::DisplayWidth.cells(T.must(line[0...line.index(ref)])) }
 
     Then
-    offsets.uniq == [column.width + 1]
+    driver_offsets.uniq == [column.width + 1]
+    ref_offsets.uniq == [column.width + 1 + "d3mlabs-buildhost".size + 2]
     lines.map { |line| line.count("\u{FE0F}") } == [1, 1, 0, 0]
   end
 
@@ -131,7 +138,7 @@ class Dev::Plan::SnapshotTest < Minitest::Test
     Given "a terminal too narrow for the built row's link and the blocked row's reasons"
     renderer = Dev::Plan::GraphRenderer.new
     snap = snapshot("plans#1", check: true)
-    width = 60
+    width = 80
 
     When
     lines = renderer.lines(snap, width: width)
@@ -139,20 +146,20 @@ class Dev::Plan::SnapshotTest < Minitest::Test
 
     Then
     lines.first(8) == [
-      "🛠️ built       dev#1      Base — driver d3mlabs-buildhost —",
-      "                          https://github.com/d3mlabs/dev/pull/9",
-      "⏸️ held        ai-flow#4  Elsewhere (plans#9) — no driver",
-      "                          ↳ held by its plan",
-      "✋ manual      dev#2      Mid — driver me",
-      "⛔ blocked     dev#3      Top — driver d3mlabs-buildhost",
-      "                          ↳ blocked by dev#2 (manual),",
-      "                            ai-flow#4 (held by its plan)",
+      "🛠️ built       d3mlabs-buildhost  dev#1      Base —",
+      "                                             https://github.com/d3mlabs/dev/pull/9",
+      "⏸️ held        —                  ai-flow#4  Elsewhere (plans#9)",
+      "                                             ↳ held by its plan",
+      "✋ manual      me                 dev#2      Mid",
+      "⛔ blocked     d3mlabs-buildhost  dev#3      Top",
+      "                                             ↳ blocked by dev#2 (manual),",
+      "                                               ai-flow#4 (held by its plan)",
     ]
     lines.count { |line| line.include?("🛠️") } == 1
     lines.all? { |line| Dev::Plan::DisplayWidth.cells(CLI::UI.fmt(line, enable_color: false)) <= width || line.lstrip.start_with?("https://") }
     lines.select { |line| line.start_with?("{{i}} ") }.size == unwrapped.count { |line| line.start_with?("{{i}} ") }
     lines.select { |line| line.start_with?("  ") && !line.start_with?("   ") }.all? { |line| !line.include?("{{") }
-    renderer.rows(snap).map(&:indent).uniq == [26, 7, 2]
+    renderer.rows(snap).map(&:indent).uniq == [45, 7, 2]
   end
 
   test "the renderer calls out the ready set and marks failures with the x glyph" do
@@ -167,7 +174,7 @@ class Dev::Plan::SnapshotTest < Minitest::Test
     lines = Dev::Plan::GraphRenderer.new.lines(snap)
 
     Then
-    lines.first(2) == ["⛔ blocked     dev#1  Leaf — no driver", "                      ↳ blocked by other/private#3 (cannot be read)"]
+    lines.first(2) == ["⛔ blocked     —  dev#1  Leaf", "                         ↳ blocked by other/private#3 (cannot be read)"]
     lines.include?("ready: nothing")
     lines.include?("{{x}} failure: other/private#3 cannot be read: other/private#3 cannot be read")
     snap.failed?
@@ -180,7 +187,7 @@ class Dev::Plan::SnapshotTest < Minitest::Test
     snap = Dev::Plan::Snapshot.new(reach: reach, derived: Dev::Plan::Derivation.new(reach: reach).call, checks: [])
 
     Expect
-    Dev::Plan::GraphRenderer.new.lines(snap) == ["🟢 ready       dev#1  Leaf — no driver", "ready: dev#1"]
+    Dev::Plan::GraphRenderer.new.lines(snap) == ["🟢 ready       —  dev#1  Leaf", "ready: dev#1"]
     snap.to_h["ready"] == ["d3mlabs/dev#1"]
     snap.to_h["critical_path"] == ["d3mlabs/dev#1"]
   end
@@ -196,6 +203,9 @@ class Dev::Plan::SnapshotTest < Minitest::Test
       ["d3mlabs/plans#9", "held", nil, true],
       ["d3mlabs/plans#1", "ready", nil, true],
     ]
-    Dev::Plan::GraphRenderer.new.lines(snap).first(2) == ["⏸️ held        plans#9  Other — sub-plan of 1 — no driver", "                        ↳ held"]
+    Dev::Plan::GraphRenderer.new.lines(snap).first(2) == [
+      "⏸️ held        —                  plans#9  Other — sub-plan of 1",
+      "                                           ↳ held",
+    ]
   end
 end
