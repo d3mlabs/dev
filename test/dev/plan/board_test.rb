@@ -344,6 +344,8 @@ class Dev::Plan::BoardTest < Minitest::Test
     "l"     | Key::Log
     "f"     | Key::Refresh
     "x"     | Key::Rework
+    "a"     | Key::Assign
+    "u"     | Key::Release
     "z"     | nil
     "\e[Z"  | nil
   end

@@ -49,6 +49,8 @@ module Dev
       BUILD_KEY = "b build"
       REFRESH_KEY = "f refresh"
       REWORK_KEY = "x rework"
+      ASSIGN_KEY = "a assign"
+      RELEASE_KEY = "u release"
       OPEN_KEY = "o open link"
       QUIT_KEY = "q detach"
       BACK_KEY = "esc back"
@@ -383,10 +385,11 @@ module Dev
       # The board's keys line: what every row answers — move, Enter (the
       # details of a leaf, the fold of a sub-plan, the page of a PR row),
       # the folds, the link, detach — with the acts that apply: `h` on a
-      # node row that is not held, `r` on a held or failed one, `x` on a
-      # node whose PR is 💥 or ❌ and on that PR row while the driver
-      # runs (dev#1335), `p` while a running driver drives and `b` while
-      # it is paused (dev#1226), `f` while it runs (dev#1281).
+      # node row that is not held, `r` on a held or failed one, `a` and
+      # `u` on any node row (plans#139, dev#1299), `x` on a node whose
+      # PR is 💥 or ❌ and on that PR row while the driver runs
+      # (dev#1335), `p` while a running driver drives and `b` while it
+      # is paused (dev#1226), `f` while it runs (dev#1281).
       #
       # @param entry [Board::Entry, nil] the focused row
       # @param status [BuildRecord::Status]
@@ -394,8 +397,10 @@ module Dev
       # @return [String]
       sig { params(entry: T.nilable(Board::Entry), status: BuildRecord::Status, paused: T::Boolean).returns(String) }
       def board_keys(entry, status, paused)
-        [MOVE_KEYS, enter_key(entry), FOLD_KEYS, mark_key(entry), rework_key(entry, status), *driver_keys(status, paused), OPEN_KEY, QUIT_KEY]
-          .compact.join(KEY_SEPARATOR)
+        [
+          MOVE_KEYS, enter_key(entry), FOLD_KEYS, mark_key(entry), *hand_keys(entry), rework_key(entry, status), *driver_keys(status, paused),
+          OPEN_KEY, QUIT_KEY,
+        ].compact.join(KEY_SEPARATOR)
       end
 
       # @param entry [Board::Entry, nil] the focused row
@@ -415,6 +420,16 @@ module Dev
         return nil if entry.nil? || entry.pull_request?
 
         [State::Held, State::Failed].include?(entry.row.state) ? RESUME_KEY : HOLD_KEY
+      end
+
+      # @param entry [Board::Entry, nil] the focused row
+      # @return [Array<String>] `a` and `u` on a node row — its issue handed to the build user,
+      #   its driver released (plans#139, dev#1299); nothing on a PR row
+      sig { params(entry: T.nilable(Board::Entry)).returns(T::Array[String]) }
+      def hand_keys(entry)
+        return [] if entry.nil? || entry.pull_request?
+
+        [ASSIGN_KEY, RELEASE_KEY]
       end
 
       # @param entry [Board::Entry, nil] the focused row

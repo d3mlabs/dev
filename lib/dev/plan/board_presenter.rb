@@ -16,6 +16,7 @@ require_relative "graph_reader"
 require_relative "issue_ref"
 require_relative "key"
 require_relative "local_store"
+require_relative "reach"
 require_relative "run"
 require_relative "store"
 require_relative "stream_facts"
@@ -84,7 +85,11 @@ module Dev
     # (dev#1335): `BoardActs#rework` into that driver's record, the
     # act's word the footer, no row changed by the key — the row reads
     # ⏳ from the run record once the driver dispatches, and the PR's
-    # standing from GitHub after. Everything else is the record's.
+    # standing from GitHub after. `a` hands the focused node to the
+    # org's build user and `u` releases its driver (plans#139, dev#1299):
+    # `BoardActs#assign` and `#release`, the assignee writes and their
+    # readbacks onto the model, the act's word the footer, no hold
+    # touched. Everything else is the record's.
     #
     # A board over a plan the driver does not drive is in observe mode
     # (plans#139, *driving is claiming*; dev#1300) — no flag, but what
@@ -93,8 +98,8 @@ module Dev
     # another identity drives is a `driven-by` row naming them, their
     # runs listed by name off the records, and nothing dispatches; the
     # footer names the owner, `b` is refused naming them, and `h`, `r`
-    # still write the label. Over a plan nobody drives the footer says
-    # `b` claims — `open` claimed nothing.
+    # still write the label, `a`, `u` the assignee. Over a plan nobody
+    # drives the footer says `b` claims — `open` claimed nothing.
     class BoardPresenter
       extend T::Sig
 
@@ -115,7 +120,7 @@ module Dev
 
       # @param view [BoardView] what shows the frames and answers the keys
       # @param record [BuildRecord] the driver watched
-      # @param acts [BoardActs] what `h`, `r`, `p`, `b` and `x` act through
+      # @param acts [BoardActs] what `h`, `r`, `p`, `b`, `x`, `a` and `u` act through
       # @param records [BuildRecords] where every node's latest run is read: the machine's run records
       # @param drivers [Class] what `q` stops the driver through, by its pid
       # @param plans_dir [Pathname] the pulled plan files the model derives from: the driver's, unless told
@@ -378,6 +383,8 @@ module Dev
         when Key::Build then build
         when Key::Refresh then refresh
         when Key::Rework then rework(entry)
+        when Key::Assign then assign(entry)
+        when Key::Release then release(entry)
         else @board = @board.press(key, @model)
         end
       end
@@ -587,6 +594,58 @@ module Dev
         end
 
         @notice = @acts.rework(entry.row.ref, record: @record).line(from: from)
+      end
+
+      # `a`: the focused node's issue — a plan's root, a sub-plan's, a
+      # leaf's — handed to the org's build user (plans#139, *the driver
+      # is the assignee*; dev#1299): `BoardActs#assign`, the readback
+      # onto the model, the driver woken, the act's word the footer. No
+      # hold is lifted. Nothing on a PR row; rows read off the stream
+      # have no assignees to read, and the footer says what pulls them.
+      #
+      # @param entry [Board::Entry, nil] the focused row
+      # @return [void]
+      sig { params(entry: T.nilable(Board::Entry)).void }
+      def assign(entry)
+        return if entry.nil? || entry.pull_request?
+
+        reach = reach_for(entry.row.ref, "assign")
+        return if reach.nil?
+
+        @notice = @acts.assign(entry.row.ref, reach: reach, model: @model, record: @record).line(from: from)
+      end
+
+      # `u`: the focused node's driver released (dev#1299) — the driving
+      # identity among its own assignees taken off, so a node inherits
+      # its plan's driver again and a root becomes nobody's:
+      # `BoardActs#release`, the readback onto the model, the driver
+      # woken, the act's word the footer. Nothing on a PR row; rows read
+      # off the stream have no assignees to read.
+      #
+      # @param entry [Board::Entry, nil] the focused row
+      # @return [void]
+      sig { params(entry: T.nilable(Board::Entry)).void }
+      def release(entry)
+        return if entry.nil? || entry.pull_request?
+
+        reach = reach_for(entry.row.ref, "release")
+        return if reach.nil?
+
+        @notice = @acts.release(entry.row.ref, reach: reach, model: @model, record: @record).line(from: from)
+      end
+
+      # The reach an assignee act reads the row's own assignees off — the
+      # model's — or, for rows read off the stream, none and the footer's
+      # word on what pulls the files.
+      #
+      # @param ref [IssueRef] the focused row's issue
+      # @param verb [String] the act's word for the footer: `assign`, `release`
+      # @return [Reach, nil]
+      sig { params(ref: IssueRef, verb: String).returns(T.nilable(Reach)) }
+      def reach_for(ref, verb)
+        reach = @model.reach
+        @notice = "cannot #{verb} — no plan files to read #{ref.relative_to(from)}'s assignees from; `f` refreshes them" if reach.nil?
+        reach
       end
 
       # A flag act's word for the footer: the refusal, when it was one —

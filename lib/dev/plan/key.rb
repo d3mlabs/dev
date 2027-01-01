@@ -8,8 +8,10 @@ module Dev
     # as CR or LF, Space, Escape alone, and the letters: `q` and `o`, and
     # the acts dev#1226 gave the board — `h` holds, `r` resumes, `p`
     # pauses, `b` builds, `l` opens a log, `O` a PR — `f`, which wakes
-    # the driver for a pass now (dev#1281), and `x`, which asks it for a
-    # rework of a node's 💥/❌ PR (dev#1335). Anything else is no key.
+    # the driver for a pass now (dev#1281), `x`, which asks it for a
+    # rework of a node's 💥/❌ PR (dev#1335), and the hand-off pair
+    # (plans#139, dev#1299): `a` hands a row's issue to the org's build
+    # user, `u` releases its driver. Anything else is no key.
     class Key < T::Enum
       extend T::Sig
 
@@ -31,6 +33,8 @@ module Dev
         OpenPullRequest = new("O")
         Refresh = new("f")
         Rework = new("x")
+        Assign = new("a")
+        Release = new("u")
       end
 
       # The bytes each key arrives as. A terminal sends an arrow as
@@ -54,6 +58,8 @@ module Dev
           "O" => OpenPullRequest,
           "f" => Refresh,
           "x" => Rework,
+          "a" => Assign,
+          "u" => Release,
         }.freeze,
         T::Hash[String, Key],
       )

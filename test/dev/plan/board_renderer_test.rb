@@ -36,7 +36,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     Dev::Plan::BoardModel.new(rows: stream.rows)
   end
 
-  def lines(stream, board, width: 100, height: 10, status: Status::Running, paused: stream.paused?, notice: nil)
+  def lines(stream, board, width: 120, height: 10, status: Status::Running, paused: stream.paused?, notice: nil)
     renderer.lines(composer.board(model_of(stream), stream, board, status: status, paused: paused, notice: notice, width: width, height: height))
   end
 
@@ -45,7 +45,7 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
   end
 
   # The board's keys line on a leaf row that is not held, the driver driving.
-  LEAF_KEYS = "↑↓ move · ⏎ details · ← → fold · h hold · p pause · f refresh · o open link · q detach"
+  LEAF_KEYS = "↑↓ move · ⏎ details · ← → fold · h hold · a assign · u release · p pause · f refresh · o open link · q detach"
   PULL_REQUEST_KEYS = "↑↓ move · ⏎ open · ← → fold · p pause · f refresh · o open link · q detach"
   LOG_KEYS = "esc back · q detach"
 
@@ -515,17 +515,17 @@ class Dev::Plan::BoardRendererTest < Minitest::Test
     Where
     label                                   | row        | status            | paused | keys
     "h on a node not held, p while driving" | "ready"    | Status::Running   | false  | LEAF_KEYS
-    "r on a held row"                       | "held"     | Status::Running   | false  | "↑↓ move · ⏎ details · ← → fold · r resume · p pause · f refresh · o open link · q detach"
-    "r on a failed row"                     | "failed"   | Status::Running   | false  | "↑↓ move · ⏎ details · ← → fold · r resume · p pause · f refresh · o open link · q detach"
-    "b while paused"                        | "ready"    | Status::Running   | true   | "↑↓ move · ⏎ details · ← → fold · h hold · b build · f refresh · o open link · q detach"
-    "neither p, b nor f once the driver ended" | "ready" | Status::Finished  | false  | "↑↓ move · ⏎ details · ← → fold · h hold · o open link · q detach"
-    "nor for an abandoned one"              | "ready"    | Status::Abandoned | false  | "↑↓ move · ⏎ details · ← → fold · h hold · o open link · q detach"
-    "Enter folds a sub-plan; h holds it"    | "sub-plan" | Status::Running   | false  | "↑↓ move · ⏎ fold · ← → fold · h hold · p pause · f refresh · o open link · q detach"
+    "r on a held row"                       | "held"     | Status::Running   | false  | "↑↓ move · ⏎ details · ← → fold · r resume · a assign · u release · p pause · f refresh · o open link · q detach"
+    "r on a failed row"                     | "failed"   | Status::Running   | false  | "↑↓ move · ⏎ details · ← → fold · r resume · a assign · u release · p pause · f refresh · o open link · q detach"
+    "b while paused"                        | "ready"    | Status::Running   | true   | "↑↓ move · ⏎ details · ← → fold · h hold · a assign · u release · b build · f refresh · o open link · q detach"
+    "neither p, b nor f once the driver ended" | "ready" | Status::Finished  | false  | "↑↓ move · ⏎ details · ← → fold · h hold · a assign · u release · o open link · q detach"
+    "nor for an abandoned one"              | "ready"    | Status::Abandoned | false  | "↑↓ move · ⏎ details · ← → fold · h hold · a assign · u release · o open link · q detach"
+    "Enter folds a sub-plan; h holds it"    | "sub-plan" | Status::Running   | false  | "↑↓ move · ⏎ fold · ← → fold · h hold · a assign · u release · p pause · f refresh · o open link · q detach"
     "a PR row: Enter opens, no mark"        | "pr"       | Status::Running   | false  | PULL_REQUEST_KEYS
-    "x on a node whose PR is ❌ (dev#1335)"  | "red"      | Status::Running   | false  | "↑↓ move · ⏎ details · ← → fold · h hold · x rework · p pause · f refresh · o open link · q detach"
-    "x on a node whose PR is 💥"             | "conflicting" | Status::Running | false | "↑↓ move · ⏎ details · ← → fold · h hold · x rework · p pause · f refresh · o open link · q detach"
+    "x on a node whose PR is ❌ (dev#1335)"  | "red"      | Status::Running   | false  | "↑↓ move · ⏎ details · ← → fold · h hold · a assign · u release · x rework · p pause · f refresh · o open link · q detach"
+    "x on a node whose PR is 💥"             | "conflicting" | Status::Running | false | "↑↓ move · ⏎ details · ← → fold · h hold · a assign · u release · x rework · p pause · f refresh · o open link · q detach"
     "x on the ❌ PR's row"                   | "red pr"   | Status::Running   | false  | "↑↓ move · ⏎ open · ← → fold · x rework · p pause · f refresh · o open link · q detach"
-    "no x once the driver ended"            | "red"      | Status::Finished  | false  | "↑↓ move · ⏎ details · ← → fold · h hold · o open link · q detach"
+    "no x once the driver ended"            | "red"      | Status::Finished  | false  | "↑↓ move · ⏎ details · ← → fold · h hold · a assign · u release · o open link · q detach"
     "no rows yet"                           | nil        | Status::Running   | false  | "↑↓ move · ⏎ details · ← → fold · p pause · f refresh · o open link · q detach"
   end
 

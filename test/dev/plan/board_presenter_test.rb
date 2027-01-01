@@ -35,20 +35,22 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
   State = Dev::Plan::State
   # The title names the driver's status and dispatch id: the ref is its own row's (dev#1282).
   BOARD_TITLE = "running · 20261223T100000Z-0001"
-  LEAF_KEYS = "↑↓ move · ⏎ details · ← → fold · h hold · p pause · f refresh · o open link · q detach"
-  PLAN_KEYS = "↑↓ move · ⏎ fold · ← → fold · h hold · p pause · f refresh · o open link · q detach"
-  HELD_LEAF_KEYS = "↑↓ move · ⏎ details · ← → fold · r resume · p pause · f refresh · o open link · q detach"
-  PAUSED_LEAF_KEYS = "↑↓ move · ⏎ details · ← → fold · h hold · b build · f refresh · o open link · q detach"
-  PAUSED_PLAN_KEYS = "↑↓ move · ⏎ fold · ← → fold · h hold · b build · f refresh · o open link · q detach"
-  HELD_PLAN_KEYS = "↑↓ move · ⏎ fold · ← → fold · r resume · p pause · f refresh · o open link · q detach"
+  LEAF_KEYS = "↑↓ move · ⏎ details · ← → fold · h hold · a assign · u release · p pause · f refresh · o open link · q detach"
+  PLAN_KEYS = "↑↓ move · ⏎ fold · ← → fold · h hold · a assign · u release · p pause · f refresh · o open link · q detach"
+  HELD_LEAF_KEYS = "↑↓ move · ⏎ details · ← → fold · r resume · a assign · u release · p pause · f refresh · o open link · q detach"
+  PAUSED_LEAF_KEYS = "↑↓ move · ⏎ details · ← → fold · h hold · a assign · u release · b build · f refresh · o open link · q detach"
+  PAUSED_PLAN_KEYS = "↑↓ move · ⏎ fold · ← → fold · h hold · a assign · u release · b build · f refresh · o open link · q detach"
+  HELD_PLAN_KEYS = "↑↓ move · ⏎ fold · ← → fold · r resume · a assign · u release · p pause · f refresh · o open link · q detach"
   PULL_REQUEST_KEYS = "↑↓ move · ⏎ open · ← → fold · p pause · f refresh · o open link · q detach"
   # The keys on a built node whose PR is 💥 or ❌, and on that PR row: `x` asks its rework (dev#1335).
-  REWORK_LEAF_KEYS = "↑↓ move · ⏎ details · ← → fold · h hold · x rework · p pause · f refresh · o open link · q detach"
+  REWORK_LEAF_KEYS = "↑↓ move · ⏎ details · ← → fold · h hold · a assign · u release · x rework · p pause · f refresh · o open link · q detach"
   REWORK_PULL_REQUEST_KEYS = "↑↓ move · ⏎ open · ← → fold · x rework · p pause · f refresh · o open link · q detach"
   REWORK_ASKED = "rework asked for demo#10 — the row follows at the driver's next pass"
   NOT_REWORKABLE = "demo#10 has a PR whose standing is mergeable, not conflicting or red — nothing to rework"
   DETAILS_KEYS = "l log · o open issue · O open PR · esc back · q detach"
   PAUSED = "paused — nothing dispatched until b"
+  # The org's build user, whom `a` hands a row to (dev#1299).
+  BUILD_USER = Dev::Plan::DriverIdentity::BUILD_USER_LOGIN
   # The rows of the board over `board_plan`, as the first frame lists them: each ref, its depth and its fold —
   # each plan the build follows open at the top of its tree, the sub-plan folded.
   BOARD_ROWS = [
@@ -170,6 +172,12 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     "f in the details is nothing"                | [Key::Enter]                        | Key::Refresh          | Screen::Details | nil        | ""        | []                                            | nil
     "x on a node whose PR is a base is refused"  | []                                  | Key::Rework           | Screen::Board   | "demo#10"  | NOT_REWORKABLE | []                                       | nil
     "x in the details is nothing"                | [Key::Enter]                        | Key::Rework           | Screen::Details | nil        | ""        | []                                            | nil
+    "a on a PR row is nothing"                   | [Key::Down]                         | Key::Assign           | Screen::Board   | "demo#110" | "driving" | []                                            | nil
+    "a hands the node to the build user"         | []                                  | Key::Assign           | Screen::Board   | "demo#10"  | "handed demo#10 to `#{BUILD_USER}`" | []                  | nil
+    "a in the details is nothing"                | [Key::Enter]                        | Key::Assign           | Screen::Details | nil        | ""        | []                                            | nil
+    "u on a PR row is nothing"                   | [Key::Down]                         | Key::Release          | Screen::Board   | "demo#110" | "driving" | []                                            | nil
+    "u on a node inheriting its driver"          | []                                  | Key::Release          | Screen::Board   | "demo#10"  | "demo#10 has no driver of its own to release" | []        | nil
+    "u in the details is nothing"                | [Key::Enter]                        | Key::Release          | Screen::Details | nil        | ""        | []                                            | nil
     "q with a pass in flight detaches"           | []                                  | Key::Quit             | Screen::Board   | "demo#10"  | "driving" | []                                            | Outcome::Detached
     "esc in the details goes back to the board"  | [Key::Enter]                        | Key::Escape           | Screen::Board   | "demo#10"  | "driving" | []                                            | nil
     "l in the details opens the log"             | [Key::Enter]                        | Key::Log              | Screen::Log     | nil        | ""        | []                                            | nil
@@ -568,7 +576,7 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     presenter.on_key(Key::Rework)
 
     Then
-    before.keys == "↑↓ move · ⏎ details · ← → fold · h hold · o open link · q detach"
+    before.keys == "↑↓ move · ⏎ details · ← → fold · h hold · a assign · u release · o open link · q detach"
     view.last_frame.footer == "no driver of plans#1 is running — build #{PARENT_ID} is finished; `dev plan open plans#1 --local` starts one"
     !record.rework_requested?(ref("demo#10"))
     record.woken_at.nil?
@@ -1077,6 +1085,88 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     FileUtils.rm_rf(dir)
   end
 
+  # plans#139, *the driver is the assignee* (dev#1299): `a` hands the
+  # focused row's issue to the org's build user and `u` releases its
+  # driver — `BoardActs#assign` and `#release`, the assignee writes and
+  # their readbacks onto the model, the hold untouched either way.
+  test "a on a held plan's root hands the plan to the build user: the footer says so, the store reads the assignee beside its owner, the hold stands, the driver is woken" do
+    Given "alice's plan, held"
+    dir = Dir.mktmpdir("dev-plan-board-")
+    issues = FakeLabelStore.new.seed(ref("plans#1"), "held")
+    issues.seed_assignee(ref("plans#1"), "alice")
+    presenter, view, record = presenter_over(dir, plan: leaf_plan(assignees: ["alice"], plan_labels: ["held"]), issues: issues)
+    before = view.last_frame
+
+    When
+    presenter.on_key(Key::Assign)
+
+    Then "one write, of the assignee — no label touched — and the rows still held; the keys line still offers r"
+    view.last_frame.footer == "handed plans#1 to `#{BUILD_USER}`"
+    issues.writes == [[:assign, "#{PLANS}#1", BUILD_USER]]
+    issues.assignees(ref("plans#1")) == ["alice", BUILD_USER]
+    issues.labels(ref("plans#1")) == ["held"]
+    before.rows.all? { |row| row.mark == State::Held }
+    view.last_frame.rows.all? { |row| row.mark == State::Held }
+    view.last_frame.keys == HELD_PLAN_KEYS
+    record.woken_at.is_a?(Time)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "u on a node handed to the build user releases it, then u on the root releases the operator: each said on the footer, each an unassign read back" do
+    Given "the operator's plan; demo#10 handed to the build user, its own driver"
+    dir = Dir.mktmpdir("dev-plan-board-")
+    plan = FakePlanStore.new
+      .add("plans#1", title: "The plan", assignees: [DRIVER_LOGIN])
+      .add("demo#10", title: "Base", parent: "plans#1", assignees: [BUILD_USER])
+    issues = FakeLabelStore.new
+    issues.seed_assignee(ref("plans#1"), DRIVER_LOGIN)
+    issues.seed_assignee(ref("demo#10"), BUILD_USER)
+    presenter, view, record = presenter_over(dir, plan: plan, issues: issues)
+
+    When
+    presenter.on_key(Key::Down)
+    presenter.on_key(Key::Release)
+    node_released = view.last_frame
+    presenter.on_key(Key::Up)
+    presenter.on_key(Key::Release)
+
+    Then
+    node_released.footer == "released demo#10 from `#{BUILD_USER}`"
+    view.last_frame.footer == "released plans#1 from `#{DRIVER_LOGIN}`"
+    issues.writes == [[:unassign, "#{DEMO}#10", BUILD_USER], [:unassign, "#{PLANS}#1", DRIVER_LOGIN]]
+    issues.assignees(ref("demo#10")) == []
+    issues.assignees(ref("plans#1")) == []
+    record.woken_at.is_a?(Time)
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+  end
+
+  test "#{key.inspect} over rows read off the stream — no plan files pulled — has no assignees to read, and says what pulls them" do
+    Given "a record whose driver predates the files"
+    dir = Dir.mktmpdir("dev-plan-board-")
+    issues = FakeLabelStore.new
+    presenter, view, = presenter_over(dir, plan: nil, issues: issues)
+    row = focused(view.last_frame)
+
+    When
+    presenter.on_key(key)
+
+    Then
+    view.last_frame.footer == "cannot #{verb} — no plan files to read #{row}'s assignees from; `f` refreshes them"
+    issues.writes == []
+
+    Cleanup
+    FileUtils.rm_rf(dir)
+
+    Where
+    key          | verb
+    Key::Assign  | "assign"
+    Key::Release | "release"
+  end
+
   test "b with a failure finding standing is refused: the footer counts the failures and points at the ✗ rows; the flag stays — #{failures.size} failure(s)" do
     Given
     dir = Dir.mktmpdir("dev-plan-board-")
@@ -1142,7 +1232,7 @@ class Dev::Plan::BoardPresenterTest < Minitest::Test
     view.last_frame.rows.map(&:ref) == UNFOLDED_ROWS
     view.last_frame.rows.fetch(3).caption == "Sub-plan — 1 of 2"
     view.last_frame.rows.fetch(3).mark == State::Ready
-    view.last_frame.keys == "↑↓ move · ⏎ fold · ← → fold · h hold · o open link · q detach"
+    view.last_frame.keys == "↑↓ move · ⏎ fold · ← → fold · h hold · a assign · u release · o open link · q detach"
     presenter.parting_lines(outcome, width: 80) == []
 
     Cleanup
