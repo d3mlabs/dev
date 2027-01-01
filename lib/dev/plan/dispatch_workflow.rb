@@ -2,23 +2,26 @@
 # frozen_string_literal: true
 
 require "pathname"
+require_relative "../lifecycle/carried_workflow"
 require_relative "../lifecycle/shipped_workflow"
-require_relative "mirror"
 
 module Dev
   module Plan
     # The contract of the plan workflow dev ships
     # (`share/workflows/dev-plan.yml`, the stub whose one job calls the body
     # at dev's series tag): the file name a repo carries it under, the
-    # marker that makes the repo's copy dev's to update, the inputs a
+    # command that renders the repo's copy under dev's marker, the inputs a
     # dispatch sends, and the environment the body hands the verb — spelled
     # once here. Unlike the lifecycle stub, this one is written by dev:
-    # `dev plan init` mirrors it, and a copy carrying the marker is
+    # `dev plan init` renders it, and a copy carrying the marker is
     # refreshed on the next `init`.
     class DispatchWorkflow
       extend T::Sig
 
       FILE_NAME = "dev-plan.yml"
+      # The command that renders and refreshes the repo's copy, as its
+      # marker names it (Lifecycle::WorkflowMarker).
+      REFRESH = "dev plan init"
       # The body the stub's one job `uses:` at dev's series tag, in dev's own
       # `.github/workflows/`. It is not at the stub's path, unlike the
       # lifecycle body, because dev adopts its own plan workflow: a driver
@@ -33,10 +36,6 @@ module Dev
       # The stub's one trigger: what a driver sends, and what a listing of
       # the workflow's runs is narrowed to.
       EVENT = "workflow_dispatch"
-
-      # Ownership marker, the first line of the shipped file: present = a
-      # dev-managed mirror `init` may overwrite; absent = repo-owned.
-      MARKER = "# mirrored from dev share/workflows/dev-plan.yml — do not hand-edit; run `dev plan init` to update"
 
       # The `workflow_dispatch` inputs, in the stub's order.
       PLAN_INPUT = "plan"
@@ -121,13 +120,13 @@ module Dev
         @shipped.source
       end
 
-      # The project's copy as `dev plan init` manages it: dev's file,
-      # verbatim, owned by whoever holds the marker.
+      # The project's copy as `dev plan init` manages it: dev's template at
+      # the running dev's version, owned by whoever holds the marker.
       #
-      # @return [Dev::Plan::Mirror]
-      sig { returns(Mirror) }
-      def mirror
-        Mirror.new(path: path, rendered: source.read, marker: MARKER)
+      # @return [Lifecycle::CarriedWorkflow]
+      sig { returns(Lifecycle::CarriedWorkflow) }
+      def carried
+        @shipped.carried
       end
     end
   end

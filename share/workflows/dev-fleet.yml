@@ -1,12 +1,12 @@
-# mirrored from dev share/workflows/dev-fleet.yml — do not hand-edit; run `dev fleet init` to update
 #
 # The fleet workflow stub dev ships (plans#105; dev#1084): the job `dev
 # deploy runners` dispatches on this fleet repo, once per host the plan
 # declares, landing on that host's management slot — the one runner it
 # enrolled here by `dev runner join`, labelled `fleet` and `host-<name>`
 # — to run `dev runner apply` (or `plan`, for a `--dry-run`) as the
-# operator. `dev fleet init` writes this file; a copy carrying the
-# marker above is dev's to update, one without it is the repo's. The job
+# operator. `dev fleet init` renders this file under the marker line
+# above, which names the dev version it was rendered from; a copy
+# carrying the marker is dev's to update, one without it is the repo's. The job
 # is dev's generic fleet workflow, by reference: `@v0` is dev's gh
 # channel's series head — the `^0` constraint in the one syntax Actions
 # resolves — moved only by `dev deploy gh` from an immutable dev release,

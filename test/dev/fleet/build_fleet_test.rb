@@ -185,7 +185,7 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
     # A fleet repo carries the workflow its deploy dispatches, as `dev
     # fleet init` leaves it; a build without it warns (tested below).
     @workflow = Dev::Fleet::DeployWorkflow.new(root: @project)
-    @workflow.mirror.write
+    @workflow.carried.write(refresh: Dev::Fleet::DeployWorkflow::REFRESH)
     git_origin(@project, "git@github.com:d3mlabs/fleet.git")
     @lock_store = Dev::Deps::LockfileStore.new(dir: @project.to_s)
     @lock_store.write(Dev::Deps::Lockfile.new([ai_flow_pin]))
@@ -288,16 +288,16 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
     When
     build
 
-    Then "and a fleet repo carrying the current mirror is warned of nothing"
+    Then "and a fleet repo carrying the current render is warned of nothing"
     @out.string == "built fleet → #{stage}\n"
     (stage / Dev::Fleet::Plan::FILE_NAME).read == EXPECTED_PLAN
     @ui.rows.none? { |kind, _text, _depth| kind == :note }
   end
 
-  test "a fleet repo whose workflow mirror is stale — an older dev's render under the marker — builds, and the build warns naming `dev fleet init`" do
-    Given "the archive installed; the mirror as an older dev rendered it"
+  test "a fleet repo whose workflow copy is stale — an older dev's render under the marker — builds, and the build warns naming `dev fleet init`" do
+    Given "the archive installed; the copy as an older dev rendered it"
     install_archive("reviewer.yml" => REVIEWER_YML)
-    @workflow.path.write("#{Dev::Fleet::DeployWorkflow::MARKER}\nname: an older render\n")
+    @workflow.path.write("# carried from dev 0.0.1 — do not hand-edit; run `dev fleet init` to refresh\nname: an older render\n")
 
     When
     build
@@ -311,7 +311,7 @@ class Dev::Fleet::BuildFleetTest < Minitest::Test
     Given
     install_archive("reviewer.yml" => REVIEWER_YML)
 
-    When "built without the mirror, then with a repo-owned workflow at its path"
+    When "built without the copy, then with a repo-owned workflow at its path"
     @workflow.path.delete
     build
     missing = @ui.rows

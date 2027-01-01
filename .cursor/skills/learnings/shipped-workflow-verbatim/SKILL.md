@@ -9,15 +9,15 @@ description: >-
 # A shipped workflow is a verbatim stub; its body lives in dev at the series tag
 
 A workflow dev ships (`share/workflows/*.yml`) is one file every adopting
-project commits byte-for-byte at `.github/workflows/<name>`, and the verb
-that needs it checks the copy through `Lifecycle::ShippedWorkflow`:
-missing, it refuses with the `cp` named; present but not the bytes this
-dev ships, it refuses as stale with the same `cp`. One path, one refusal
-shape, and no adopter runs a copy the dispatching dev did not ship. How
-the bytes get there is the verb's: the lifecycle stubs by the `cp` a
-refusal names, the plan stub by `dev plan init` as a marker-owned mirror
-(`Plan::Mirror` refreshes a copy whose first line is dev's marker, never
-one without it) — a reviewed, committed write either way.
+project commits at `.github/workflows/<name>`; the verb that needs it
+checks the copy through `Lifecycle::ShippedWorkflow`: missing, it refuses
+with the `cp` named; under dev's marker line (`# carried from dev
+<version> — …`, `Lifecycle::WorkflowMarker`) but not this dev's render,
+it refuses as stale naming the version found against the running dev's;
+without the marker the copy is the repo's own and runs as it is (dev#1317).
+The bytes get there by the `cp` a refusal names (lifecycle stubs) or by
+`dev plan init` / `dev fleet init` (`Lifecycle::CarriedWorkflow` refreshes
+a copy under the marker, never one without it) — a reviewed, committed write.
 
 What the copy contains is as little as possible: the triggers, the inputs,
 the `permissions:` (a called workflow cannot raise them) and one job that
@@ -36,5 +36,5 @@ forwards; the body reads `vars.RUBYGEMS_OWNER`, omitting it when unset.
 
 learned-from: dev#609 (verbatim copy, `ShippedWorkflow`); dev#766 (the body
 moved behind `@v0` after three re-copy rounds in one month, one adopter
-missed, the stale copy failing as a 403); dev#1076 (the plan stub mirror)
+missed, the stale copy failing as a 403); dev#1076 (plan stub mirror); dev#1317
 date: 2026-12-20

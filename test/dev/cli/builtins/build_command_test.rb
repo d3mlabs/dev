@@ -298,7 +298,7 @@ class Dev::Cli::Builtins::BuildCommandTest < Minitest::Test
     execute(command, "cellbound-3d-dev", "--runner", "linux-pool")
 
     Then
-    raises Dev::Lifecycle::LifecycleWorkflow::WorkflowMissingError
+    raises Dev::Lifecycle::ShippedWorkflow::WorkflowMissingError
     @remote.dispatched_verbs.nil?
     @remote.sync.synced == []
   end

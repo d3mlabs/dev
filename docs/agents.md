@@ -52,7 +52,7 @@ pull refuses, naming both.
 | `dev plan stop <ref> \| <dispatch id>` | Stop a detached build — the newest build of a ref, or a build by its dispatch id — as Ctrl-C at its watcher would: the driver ends its passes (a dispatched driver leaves its runs to GitHub) and writes its tally, which is printed. A build whose driver is not running is refused. See [The board](#the-board). |
 | `dev plan hold <ref>` / `dev plan resume <ref>` | Put the `held` label on an issue / take `held` and `failed` off it, saying which. A held node never runs; a held plan holds every node under it; a node whose pass failed carries `failed` until `resume` clears it. The hold is the owner's pause and the split's review gate (`split --apply` holds an unheld plan before its first node); `new` and `link` set none — an unassigned plan is not driven, so there is nothing to park. `build <ref>` lifts both marks on its ref alone. |
 | `dev plan apply-workflows <pr> [--dry]` | Push the workflow patch a dispatched pass withheld — the changes under `.github/workflows/**` it could not push as the App — onto the PR's head with your credentials, and lift the `workflows-patch` label; `<pr>` is `owner/repo#n`, `repo#n`, `n` or the PR's URL. `--dry` prints the patch and the files it touches. See [The workflow patch](#the-workflow-patch). |
-| `dev plan init` | Write or refresh the plan workflow stub at `.github/workflows/dev-plan.yml` (see [The plan workflow stub](#the-plan-workflow-stub)). Only a file still carrying dev's marker comment is overwritten; drop the marker to own it. Review with `git diff`, then commit. |
+| `dev plan init` | Write or refresh the plan workflow stub at `.github/workflows/dev-plan.yml` (see [The plan workflow stub](#the-plan-workflow-stub)). Only a file whose first line is dev's marker is overwritten; drop the marker to own it. Review with `git diff`, then commit. |
 
 `--org` targets the org plans repo (the `plans_repo` setting) instead of
 the current repo. It is sugar: on `new` and `link <file>` it is
@@ -147,8 +147,8 @@ prints nothing after the pushed line.
 `.github/workflows/dev-plan.yml` is the job a `dev plan build` driver
 dispatches on the repo, once per leaf of a plan that lands here, at any
 depth — one driver drives the whole tree, and a sub-plan is derived,
-never started. The stub is dev's
-`share/workflows/dev-plan.yml` verbatim, as the lifecycle stub is: the
+never started. The stub is dev's `share/workflows/dev-plan.yml` under
+dev's marker line (below), as the lifecycle stub is without one: the
 `workflow_dispatch` inputs, `run-name`, `concurrency`, read-only
 `permissions`, and one job `uses:
 d3mlabs/dev/.github/workflows/dev-plan-body.yml@v0` forwarding the inputs
@@ -157,6 +157,29 @@ and the adopter's ai-flow secrets (`AI_FLOW_APP_ID`,
 carrying the `runner` label. dev is an adopter too: its own
 `.github/workflows/dev-plan.yml` is the stub `dev plan init` wrote, which
 is why the body is not at the stub's path as the lifecycle body is.
+
+The stub's first line is the marker that says whose the copy is
+(`Lifecycle::WorkflowMarker`, one grammar for every workflow a package
+ships into an adopter's tree — plans#131):
+
+```text
+# carried from dev 0.9.56 — do not hand-edit; run `dev plan init` to refresh
+```
+
+It names the package the file came from, the version of that package it
+was rendered from, and the command that refreshes it, so a reader needs
+no lock to know what the file is. `dev plan init` renders dev's template
+(`share/workflows/dev-plan.yml`, which carries no marker itself) under
+the line at the running dev's version, and reads a copy back as one of
+three states (`Lifecycle::CarriedWorkflow`): **missing** — written;
+**marked** — dev's, with the package and version read out, rewritten
+when it is not this dev's render (another version's, or edited under the
+marker); **unmarked** — the repo's own, never written, refused or
+reported. A copy under the line dev wrote before the marker named a
+version (`# mirrored from dev …`) reads as marked and stale one release,
+so `init` refreshes it rather than leaves it as the repo's. A release
+bumps dev's version, so the line in every adopter's copy is behind until
+`dev plan init` runs there again.
 
 Inputs (`Dev::Plan::DispatchWorkflow`, all ten of GitHub's ten — the
 next input retires one first): `plan` and `node` as `owner/repo#n` (both

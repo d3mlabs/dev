@@ -56,11 +56,14 @@ The template is dev's: `dev plan new` scaffolds every templated plan from
 the bundle the installed dev ships, in whichever repo the plan lands, and
 reads nothing under a repo's `.github/ISSUE_TEMPLATE/`. The plan workflow
 stub `.github/workflows/dev-plan.yml` is the one file `dev plan init`
-writes, owned by its `# mirrored from dev …` first line: the job a
-`dev plan build` driver dispatches this repo's nodes as. It is dev's
-`share/workflows/dev-plan.yml` verbatim — a repo-specific fact is an input
-or a `vars.*` read in the body, never an edit to the copy; a copy without
-the marker is the repo's and `init` leaves it alone.
+writes, owned by its first line — `# carried from dev <version> — do not
+hand-edit; run `dev plan init` to refresh`, the marker naming the package,
+the version it was rendered from and the command that refreshes it: the
+job a `dev plan build` driver dispatches this repo's nodes as. It is
+dev's `share/workflows/dev-plan.yml` rendered under that line — a
+repo-specific fact is an input or a `vars.*` read in the body, never an
+edit to the copy; a copy without the marker is the repo's and `init`
+leaves it alone.
 
 ## One template at every level: Scope's In, Out, Provides, Consumes
 

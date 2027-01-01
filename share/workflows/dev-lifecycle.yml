@@ -1,9 +1,10 @@
 # The lifecycle workflow stub dev ships (dev#192, K7, milestone B; dev#766).
 #
 # A project copies this file verbatim to `.github/workflows/dev-lifecycle.yml`
-# and commits it; a remote dispatch that finds it missing, or different
-# from the one this dev ships, refuses before anything is pushed and names
-# the `cp`. The job is dev's generic lifecycle workflow, by reference:
+# and commits it; a remote dispatch that finds it missing refuses before
+# anything is pushed and names the `cp`, and one that finds a copy dev
+# rendered under its marker line at another dev version refuses naming
+# both versions. The job is dev's generic lifecycle workflow, by reference:
 # `@v0` is dev's gh channel's series head — the `^0` constraint in the one
 # syntax Actions resolves — moved only by `dev deploy gh` from an immutable
 # dev release, never by a merge to main. A major bump is an edit here. The

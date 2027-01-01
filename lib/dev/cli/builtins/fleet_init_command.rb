@@ -38,8 +38,9 @@ module Dev
             raise UnexpectedArgumentError, "fleet init takes no argument: got #{args.positionals.map(&:inspect).join(", ")}"
           end
 
-          Dev::Fleet::DeployWorkflow.new(root: context.project!.root).mirror.converge(
+          Dev::Fleet::DeployWorkflow.new(root: context.project!.root).carried.converge(
             ui: context.ui, title: "Fleet workflow stub", created: "commit it so `dev deploy runners` can reach this fleet's hosts.",
+            refresh: Dev::Fleet::DeployWorkflow::REFRESH,
           )
         end
       end

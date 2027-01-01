@@ -166,8 +166,8 @@ module Dev
         #
         # @raise [DispatchFromJobError] inside an Actions job
         # @raise [Lifecycle::VerbInvocation::UnspeakableWordError]
-        # @raise [Lifecycle::LifecycleWorkflow::WorkflowMissingError]
-        # @raise [Lifecycle::LifecycleWorkflow::WorkflowStaleError]
+        # @raise [Lifecycle::ShippedWorkflow::WorkflowMissingError]
+        # @raise [Lifecycle::ShippedWorkflow::WorkflowStaleError]
         sig(:final) { override.params(invocation: Lifecycle::VerbInvocation).void }
         def assert_ready!(invocation)
           if @inside_job
