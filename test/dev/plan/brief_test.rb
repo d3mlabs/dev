@@ -174,6 +174,25 @@ class Dev::Plan::BriefTest < Minitest::Test
     text.include?("`typecheck`, `style` and `coverage`")
   end
 
+  # dev#1377: the decisions record is the plan's, written once by its docs
+  # node; a pass appending there conflicts with every other PR of the
+  # plan. The rule sits in the work rule beside the editor, git and URL
+  # sentences, so the rework pass's fix loop carries it too.
+  test "the work rule keeps the pass out of docs/DECISIONS.md — the decision is the plan's Key decisions, written into the record once by the plan's docs node — and leaves the node's reference docs to the pass; a rework's fix loop carries the same sentence" do
+    When
+    build, = assemble(store, trusted: EVERYONE)
+    rework_text, = assemble(store, trusted: EVERYONE, bases: [], rework: rework)
+
+    Then "one rule, its sentences in order: the editor tool, git, the checkout, GitHub URLs, then the record"
+    build.include?(
+      "never as local filesystem paths. Do not edit `docs/DECISIONS.md`: the decision this node builds under is its plan's " \
+        "Key decisions, and the plan's docs node carries them into the record once; the reference prose under `docs/` that " \
+        "the node's In names is still yours to write.",
+    )
+    build.index("Edit files with your editor tool") < build.index("Do not edit `docs/DECISIONS.md`")
+    rework_text.include?("Do not edit `docs/DECISIONS.md`")
+  end
+
   # dev#1244: the pass's two ends, told to the agent in the brief's last
   # paragraph; the line it names is the one `Completion` reads.
   test "the instructions end on the pass's two ends: a PR from the changes, or a completed closure on a `Complete:` line; work elsewhere or work not done is not a completion, and the pass fails" do

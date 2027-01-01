@@ -58,12 +58,18 @@ module Dev
         String,
       )
 
-      # How the agent works in the tree, whatever the pass.
+      # How the agent works in the tree, whatever the pass. The decisions
+      # record is the plan's to write, once, through its docs node
+      # (dev#1377): a pass appending an amendment there conflicts with
+      # every other open PR of its plan at the same lines, and each
+      # conflict spends a rework pass.
       WORK_RULE = "Edit files with your editor tool — a shell that rewrites files (a `python3 - <<EOF` script, `sed -i`) " \
         "hides the change from the stream and fails silently when its match misses; the shell is for running things. Do " \
         "not create commits, branches, or PRs — the surrounding tooling owns git. Work only inside this checkout. In any " \
         "text destined for GitHub, reference files as GitHub URLs (https://github.com/<owner>/<repo>/blob/HEAD/<path>), " \
-        "never as local filesystem paths."
+        "never as local filesystem paths. Do not edit `docs/DECISIONS.md`: the decision this node builds under is its " \
+        "plan's Key decisions, and the plan's docs node carries them into the record once; the reference prose under " \
+        "`docs/` that the node's In names is still yours to write."
 
       # What a rework's agent is told instead (dev#1333): the tree it is
       # handed is the PR's branch, rebased; what it leaves is pushed there.

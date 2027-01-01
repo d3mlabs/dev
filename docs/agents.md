@@ -614,7 +614,13 @@ tree's otherwise), over any copy the agent's session discovered. And
 they keep file edits on the agent's editor tool: a shell that rewrites
 a file hides the change from the stream and fails silently when its
 match misses (the permission policy treats both the same — an unforced
-pass allows only the read-only tool kinds).
+pass allows only the read-only tool kinds). And they keep the pass out
+of `docs/DECISIONS.md`: the decision a node builds under is its plan's
+Key decisions, already in the brief, and the plan's docs node carries
+them into the record once — two passes of one plan appending at the
+same spot conflict as each merges, and each conflict spends a rework
+pass. The reference prose under `docs/` that the node's In names is the
+pass's to write as before.
 
 **The model** is the first of: `--model` (the dispatch input, a `dev
 plan build --model` passed through), the node body's `Model:` line, the
