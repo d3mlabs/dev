@@ -233,6 +233,45 @@ class Dev::Deps::DSLTest < Minitest::Test
       "a target of SML is SML, or SML-<role>[-<platform>] (SML-server-linux64)"
   end
 
+  test "a row's carries: :workflows acknowledges running the package's process, typed and not an option (dev#1318)" do
+    When "a gh row carrying the package's workflows"
+    config = Dev::Deps.define do
+      group :build do
+        gh "d3mlabs/ai-flow", "^1", assets: "ai-flow-*.zip", carries: :workflows
+      end
+    end
+
+    Then "the row carries it as a Carry, and the declaration never sees it"
+    decl = config.declarations[0]
+    decl.carries == [Dev::Deps::Carry::Workflows]
+    decl.carries?(Dev::Deps::Carry::Workflows)
+    !decl.options.key?("carries")
+  end
+
+  test "a row without carries: carries nothing, and carries: takes a list, spelled as symbols or strings (dev#1318)" do
+    When
+    config = Dev::Deps.define do
+      gh "d3mlabs/ai-flow", "^1"
+      gh "d3mlabs/other", "^1", carries: ["workflows", :workflows]
+    end
+
+    Then "nothing for the bare row; the list read and deduplicated for the other"
+    config.declarations[0].carries == []
+    !config.declarations[0].carries?(Dev::Deps::Carry::Workflows)
+    config.declarations[1].carries == [Dev::Deps::Carry::Workflows]
+  end
+
+  test "carries: naming something a row cannot carry is refused at manifest load, naming what it can (dev#1318)" do
+    When "a row carrying a thing dev has no carry for"
+    Dev::Deps.define do
+      gh "d3mlabs/ai-flow", "^1", carries: :skills
+    end
+
+    Then
+    e = raises Dev::Deps::GroupDSL::UnknownCarryError
+    e.message == "gh \"ai-flow\": carries: names \"skills\", which a row cannot carry — a row carries :workflows"
+  end
+
   test "steam() locks its one depot under a target name: the row's targets:, or the dedicated server's default platform (dev#838)" do
     When "declaring a depot #{description}"
     config = Dev::Deps.define do
